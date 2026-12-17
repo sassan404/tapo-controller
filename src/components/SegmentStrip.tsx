@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Palette } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
-import { animateSegments, canAnimate, SegmentAnimation, SegmentColor } from '../segmentAnimation';
+import { AnimatedSegment, animateSegments, canAnimate, SegmentAnimation, SegmentColor } from '../segmentAnimation';
 import { Brush, getStripChanges } from '../stripChanges';
 import { MotionControls } from './MotionControls';
 
@@ -57,7 +57,7 @@ function scaledColor({ hue, saturation, brightness }: Brush, overallBrightness: 
 function limitationReason(view: SegmentView) {
   if (view.segment_count === 1) return 'This strip has no segment support.';
   if (view.source === 'off') return 'Turn the strip on to paint it.';
-  if (view.can_change_motion) return view.design ? null : 'Choose Still to paint.';
+  if (view.can_change_motion) return null;
   // A color cycle without a motion can be painted, but not moved
   if (view.design) return 'This is a color cycle. Paint it or choose a color or white first to use a motion.';
   let running = 'A scene';
@@ -85,15 +85,8 @@ function positionsOnLine(grid: HTMLDivElement, start: GridPoint, end: GridPoint)
   });
 }
 
-function SegmentCells({ segments, animation, disabled, brush, overallBrightness, onPaint }: {
-  segments: SegmentColor[];
-  animation: SegmentAnimation | null;
-  disabled: boolean;
-  /** Makes the segments paintable. */
-  brush?: Brush;
-  overallBrightness: number;
-  onPaint: (stroke: Stroke) => void;
-}) {
+/** Moves the colors as the strip might. They stand still without a known motion. */
+function useAnimatedSegments(segments: SegmentColor[], animation: SegmentAnimation | null): AnimatedSegment[] {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const motion = canAnimate(animation) ? animation.motion : null;
 
@@ -105,6 +98,32 @@ function SegmentCells({ segments, animation, disabled, brush, overallBrightness,
     }, FRAME_MILLISECONDS);
     return () => clearInterval(frames);
   }, [motion]);
+
+  return canAnimate(animation)
+    ? animateSegments(segments, animation, elapsedSeconds)
+    : segments.map(color => ({ color, level: 1 }));
+}
+
+function MotionPreview({ segments, animation }: { segments: SegmentColor[]; animation: SegmentAnimation }) {
+  return (
+    <div className="flex h-full rounded overflow-hidden bg-zinc-800">
+      {useAnimatedSegments(segments, animation).map(({ color, level }, index) => (
+        <span key={index} className="flex-1" style={segmentStyle(color, level)} />
+      ))}
+    </div>
+  );
+}
+
+function SegmentCells({ segments, animation, disabled, brush, overallBrightness, onPaint }: {
+  segments: SegmentColor[];
+  animation: SegmentAnimation | null;
+  disabled: boolean;
+  /** Makes the segments paintable. */
+  brush?: Brush;
+  overallBrightness: number;
+  onPaint: (stroke: Stroke) => void;
+}) {
+  const shownSegments = useAnimatedSegments(segments, animation);
 
   // The ref is always current, while the state can lag behind fast pointer events
   const activeStroke = useRef<ActiveStroke | null>(null);
@@ -155,10 +174,6 @@ function SegmentCells({ segments, animation, disabled, brush, overallBrightness,
       onPaint({ positions, brush: stroke.brush });
     }
   };
-
-  const shownSegments = canAnimate(animation)
-    ? animateSegments(segments, animation, elapsedSeconds)
-    : segments.map(color => ({ color, level: 1 }));
 
   return (
     <div onPointerDown={startStroke} onPointerMove={continueStroke} onPointerUp={continueStroke}
@@ -241,7 +256,7 @@ export function SegmentStrip({ ip, brush, brightness, onBrightnessRead }: {
 
   if (!view && !readFailed) return null;
 
-  const segmentsDisabled = !view?.design || readNeeded || unconfirmedMotion !== null;
+  const segmentsDisabled = !view?.design || readNeeded;
   const hasUnconfirmed = unconfirmed.size > 0 || unconfirmedMotion !== null;
   // The design also replaces the unpainted segments, as painting turns a white strip into colors
   const shownSegments = hasUnconfirmed && view?.design
@@ -250,11 +265,10 @@ export function SegmentStrip({ ip, brush, brightness, onBrightnessRead }: {
 
   let shownAnimation = view?.animation ?? null;
   let isAnimated = view?.animated;
-  let limitation = view && limitationReason(view);
+  const limitation = view && limitationReason(view);
   if (unconfirmedMotion) {
     isAnimated = unconfirmedMotion.motion !== 'none';
     shownAnimation = isAnimated ? { ...unconfirmedMotion, carousel_colors: [] } : null;
-    limitation = isAnimated ? 'Choose Still to paint.' : null;
   }
 
   return (
@@ -276,8 +290,14 @@ export function SegmentStrip({ ip, brush, brightness, onBrightnessRead }: {
           {view && <span className="text-sm font-medium text-amber-400">{view.source === 'off' ? 'Off' : `${view.brightness}%`}</span>}
         </div>
       </div>
+      {/* Always takes up its space, as a preview that appears during a stroke must not move the segments */}
+      {brush && view && shownSegments && (
+        <div aria-hidden="true" className="mt-3 h-2 pointer-events-none">
+          {canAnimate(shownAnimation) && <MotionPreview segments={shownSegments} animation={shownAnimation} />}
+        </div>
+      )}
       {view && shownSegments && (
-        <SegmentCells segments={shownSegments} animation={shownAnimation} disabled={segmentsDisabled}
+        <SegmentCells segments={shownSegments} animation={brush ? null : shownAnimation} disabled={segmentsDisabled}
           brush={brush} overallBrightness={brightness} onPaint={paintStroke} />
       )}
       {brush && view && (

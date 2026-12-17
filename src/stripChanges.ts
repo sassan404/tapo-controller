@@ -18,7 +18,7 @@ export interface MotionChoice {
 interface StripChangesState {
   /** Painted colors by position, counting from 0, that no read has confirmed yet. */
   unconfirmed: ReadonlyMap<number, Brush>;
-  /** The newest choice that no read has confirmed yet. It blocks painting. */
+  /** The newest choice that no read has confirmed yet. */
   unconfirmedMotion: MotionChoice | null;
   /** Whether changes are being sent or waiting. A read from this time can be outdated. */
   busy: boolean;
@@ -62,14 +62,14 @@ class StripChanges {
   }
 
   paint(positions: number[], brush: Brush) {
-    if (this.readNeeded || this.waitingMotion || this.sentMotion) return;
+    if (this.readNeeded) return;
     this.changeError = '';
     for (const position of positions) this.waitingStrokes.set(position, brush);
     if (!this.sendingChanges) this.sendChanges();
     this.publish();
   }
 
-  /** Waits for the strokes painted before it and replaces a choice that is still waiting. */
+  /** Replaces a choice that is still waiting. */
   chooseMotion(choice: MotionChoice) {
     this.changeError = '';
     this.lastSpeed = choice.speed;
@@ -118,7 +118,7 @@ class StripChanges {
     let action = '';
     try {
       while (this.waitingStrokes.size > 0 || this.waitingMotion) {
-        // A waiting motion blocks painting, so every waiting stroke is older
+        // Painting keeps the motion and a motion change keeps the colors, so their order does not matter
         if (this.waitingStrokes.size > 0) {
           action = 'Painting';
           const strokes = this.waitingStrokes;
