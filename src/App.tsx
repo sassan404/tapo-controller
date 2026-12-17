@@ -5,6 +5,7 @@ import { TitleBar } from './components/TitleBar';
 import { getStripChanges } from './stripChanges';
 import { Power, Sun, Wifi, Lock, Mail, Loader2, LogOut, Thermometer, Sparkles, Search, Plus, Trash2, RefreshCw, ChevronLeft, Settings } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { isEnabled, enable, disable } from '@tauri-apps/plugin-autostart';
 
 interface DeviceInfo {
@@ -23,6 +24,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState('');
+  const [warning, setWarning] = useState('');
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -61,8 +63,8 @@ export default function App() {
     try {
       const data: { devices: DeviceInfo[] } = await invoke('list_devices');
       setDevices(data.devices);
-      if (data.devices.length > 0 && !selectedDevice) {
-        setSelectedDevice(data.devices[0].ip);
+      if (data.devices.length > 0) {
+        setSelectedDevice(current => current ?? data.devices[0].ip);
       }
     } catch (err) {
       console.error('Failed to load devices:', err);
@@ -85,15 +87,16 @@ export default function App() {
     isEnabled().then(setAutoStart).catch(() => {});
 
     // Load saved credentials
-    invoke<{ email: string; password: string; rememberMe: boolean } | null>('get_saved_credentials')
+    invoke<{ email: string; rememberMe: boolean }>('get_saved_credentials')
       .then((creds) => {
-        if (creds) {
-          setEmail(creds.email || '');
-          setPassword(creds.password || '');
-          setRememberMe(creds.rememberMe || false);
-        }
+        setEmail(creds.email);
+        setRememberMe(creds.rememberMe);
       })
       .catch(() => {});
+
+    // Saved devices connect in the background after the start
+    const listening = listen('devices-reconnected', loadDevices);
+    return () => { listening.then(stopListening => stopListening()); };
   }, []);
 
   // Load device info when selected device changes
@@ -118,9 +121,11 @@ export default function App() {
     setConnecting(true);
     setError('');
     try {
-      await invoke('login', { req: { email, password, device_ip: null } });
-      // Save credentials
-      await invoke('save_credentials_local', { req: { email, password, rememberMe } });
+      const result = await invoke<{ warning: string | null }>('login', { req: { email, password, rememberMe } });
+      setPassword('');
+      setWarning(result.warning ?? '');
+      // Without the saved devices, the next screen would have no way back to them
+      await loadDevices();
       setLoggedIn(true);
       // Go straight to device discovery
       setShowAddDevice(true);
@@ -137,7 +142,7 @@ export default function App() {
     setConnecting(true);
     setError('');
     try {
-      await invoke('login', { req: { email, password, device_ip: deviceIp } });
+      await invoke('add_device', { ip: deviceIp });
       setShowAddDevice(false);
       setDeviceIp('');
       await loadDevices();
@@ -150,7 +155,9 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    await invoke('logout');
+    const result = await invoke<{ warning: string | null }>('logout');
+    setWarning(result.warning ?? '');
+    setError('');
     setLoggedIn(false);
     setDevices([]);
     setSelectedDevice(null);
@@ -321,6 +328,7 @@ export default function App() {
                 className="w-4 h-4 rounded bg-zinc-900 border-zinc-700 text-violet-600 focus:ring-violet-500 focus:ring-offset-0" />
               <span className="text-sm text-zinc-400">Remember me</span>
             </label>
+            {warning && <p className="text-amber-400 text-xs">{warning}</p>}
             {error && <p className="text-red-400 text-xs">{error}</p>}
             <button type="submit" disabled={connecting}
               className="w-full py-2.5 bg-violet-600 hover:bg-violet-500 rounded-lg text-sm font-medium disabled:opacity-50 flex items-center justify-center gap-2 transition-colors">
@@ -422,11 +430,18 @@ export default function App() {
               </button>
             )}
 
+            {warning && <p className="text-amber-400 text-xs">{warning}</p>}
             {error && <p className="text-red-400 text-xs">{error}</p>}
             <button type="submit" disabled={connecting || !deviceIp}
               className="w-full py-2.5 bg-violet-600 hover:bg-violet-500 rounded-lg text-sm font-medium disabled:opacity-50 flex items-center justify-center gap-2">
               {connecting ? <><Loader2 size={16} className="animate-spin" /> Connecting...</> : 'Add Device'}
             </button>
+            {isFirstDevice && (
+              <button type="button" onClick={handleLogout} disabled={connecting}
+                className="w-full text-xs text-zinc-400 hover:text-violet-400 disabled:opacity-50">
+                Wrong email or password? Sign out
+              </button>
+            )}
           </form>
         </div>
       </div>
@@ -444,7 +459,7 @@ export default function App() {
             <div className="flex items-center justify-between">
               <span className="text-sm text-zinc-500 uppercase tracking-wider">Devices ({devices.length})</span>
               <div className="flex items-center gap-1">
-                <button onClick={() => { setShowAddDevice(true); setDeviceIp(''); setError(''); }}
+                <button onClick={() => { setShowAddDevice(true); setDeviceIp(''); setError(''); setWarning(''); }}
                   className="p-2 text-zinc-400 hover:text-violet-400 hover:bg-zinc-800 rounded-lg transition-colors" title="Add device">
                   <Plus size={16} />
                 </button>

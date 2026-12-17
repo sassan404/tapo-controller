@@ -1,8 +1,11 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use uuid::Uuid;
 use chrono::Local;
+
+use crate::credentials::Login;
 
 // ============ Models ============
 
@@ -29,13 +32,6 @@ pub struct Schedule {
     pub brightness: Option<i32>,
     pub enabled: bool,
     pub created_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Credentials {
-    pub email: String,
-    pub password: String,
-    pub device_ip: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,7 +66,8 @@ impl Storage {
         Self { data_dir }
     }
 
-    fn credentials_path(&self) -> PathBuf {
+    /// Earlier versions kept the email and password here in plain text.
+    fn old_login_path(&self) -> PathBuf {
         self.data_dir.join("credentials.json")
     }
 
@@ -102,22 +99,18 @@ impl Storage {
             .map_err(|e| format!("Write error: {}", e))
     }
 
-    // ============ Credentials ============
+    // ============ Old Login File ============
 
-    pub fn save_credentials(&self, creds: &Credentials) -> Result<(), String> {
-        self.save_json(&self.credentials_path(), creds)
+    /// `None` also for an empty email or password, which adding a device could write.
+    pub fn load_old_login(&self) -> Option<Login> {
+        self.load_json(&self.old_login_path()).filter(Login::is_complete)
     }
 
-    pub fn load_credentials(&self) -> Option<Credentials> {
-        self.load_json(&self.credentials_path())
-    }
-
-    pub fn clear_credentials(&self) -> Result<(), String> {
-        let path = self.credentials_path();
-        if path.exists() {
-            fs::remove_file(&path).map_err(|e| format!("Delete error: {}", e))?;
+    pub fn delete_old_login(&self) -> Result<(), String> {
+        match fs::remove_file(self.old_login_path()) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(format!("Delete error: {}", e)),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     // ============ Presets ============

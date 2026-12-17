@@ -42,7 +42,7 @@
 - **Scheduling** - Automate your lights with time-based schedules
 - **Power Control** - Turn on/off with one click
 - **Auto-reconnect** - Remembers your devices and reconnects on startup
-- **Secure Credentials** - Passwords stored in your OS keychain, not in plain text
+- **Secure Credentials** - Your password is kept in memory, and in your OS keychain only if you tick "Remember me"
 - **System Tray** - Runs in background with quick controls (power, brightness)
 - **Auto-start** - Optionally launch on system startup
 - **Dark Theme** - Modern dark UI with violet accents
@@ -90,10 +90,16 @@ npm run build
 ## Usage
 
 1. **Find your device IP** - Open the Tapo mobile app, select your LED strip, go to Settings > Device Info to find the IP address.
-2. **Connect** - Launch Tapo Controller, enter your Tapo account email, password, and the device IP.
+2. **Connect** - Launch Tapo Controller, sign in with your Tapo account email and password, then enter the device IP. The password is checked when a device connects. If it was mistyped, sign out and sign in again.
 3. **Control** - Adjust colors, brightness, and white temperature using the interactive controls.
 
 You can also use **Device Discovery** to scan your local network instead of entering the IP manually.
+
+### Your Password
+
+The password is never written to a file. With "Remember me" ticked, it is saved in the OS keychain and the app signs you in at the next start. Without it, the app fills in your email and asks for the password. Logging out removes the password from the keychain.
+
+Earlier versions also kept the password in plain text in `data/credentials.json` in the app data folder. The first start of this version deletes that file, after moving the login to the keychain if "Remember me" was ticked.
 
 ### Quick Tips
 
@@ -133,7 +139,7 @@ tapo-controller/
 │   │   ├── storage.rs     # JSON persistence (devices, presets, schedules)
 │   │   ├── scheduler.rs   # Cron-based schedule execution
 │   │   ├── discovery.rs   # Local network device scanning
-│   │   └── credentials.rs # OS keychain integration
+│   │   └── credentials.rs # Login in memory, OS keychain integration
 │   ├── vendor/            # Patched tapo crate, see its README
 │   └── tauri.conf.json    # Tauri app configuration
 ├── docs/                  # Screenshots

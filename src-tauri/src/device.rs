@@ -9,6 +9,7 @@ use tapo::{
     requests::{LightingEffectPreset, SegmentEffect, SegmentEffectType},
     responses::{LightingEffectResult, SegmentEffectRuleResult},
 };
+use crate::credentials::LoginState;
 use crate::segments::{build_segment_view, change_motion, paint_segments, start_painting, PaintedSegment, SegmentSource};
 
 // ============ Device Handle ============
@@ -379,4 +380,23 @@ pub type DeviceManager = Arc<RwLock<HashMap<String, TapoDevice>>>;
 
 pub fn new_device_manager() -> DeviceManager {
     Arc::new(RwLock::new(HashMap::new()))
+}
+
+/// Connects with the login in memory and keeps the device.
+pub async fn connect_device(
+    ip: &str,
+    device_manager: &DeviceManager,
+    login_state: &LoginState,
+) -> Result<DeviceInfo, String> {
+    let login = login_state.read().await.clone().ok_or("Not signed in")?;
+    let mut device = TapoDevice::new(&login.email, &login.password);
+    let info = device.connect(ip).await?;
+
+    // Connecting can take a while, and logging out meanwhile must not leave a device connected
+    let current_login = login_state.read().await;
+    if current_login.as_ref() != Some(&login) {
+        return Err("Signed out while connecting".to_string());
+    }
+    device_manager.write().await.insert(ip.to_string(), device);
+    Ok(info)
 }

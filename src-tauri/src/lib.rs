@@ -8,14 +8,15 @@ mod segments;
 
 use std::sync::Arc;
 use tauri::{
-    Manager,
+    Emitter, Manager,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     WindowEvent,
 };
 use log::info;
 
-use device::{new_device_manager, TapoDevice};
+use credentials::LoginState;
+use device::{connect_device, new_device_manager};
 use storage::Storage;
 use commands::{StorageState, SchedulerState};
 
@@ -23,20 +24,15 @@ use commands::{StorageState, SchedulerState};
 async fn auto_reconnect(
     device_manager: &device::DeviceManager,
     storage: &Storage,
+    login_state: &LoginState,
 ) {
-    if let Some(creds) = storage.load_credentials() {
-        let saved = storage.get_saved_devices();
-        for saved_dev in saved {
-            let mut device = TapoDevice::new(&creds.email, &creds.password);
-            match device.connect(&saved_dev.ip).await {
-                Ok(info) => {
-                    info!("Auto-connected to {} ({})", saved_dev.ip, info.nickname);
-                    let mut dm = device_manager.write().await;
-                    dm.insert(saved_dev.ip.clone(), device);
-                }
-                Err(e) => {
-                    info!("Auto-connect to {} failed: {}", saved_dev.ip, e);
-                }
+    for saved_dev in storage.get_saved_devices() {
+        match connect_device(&saved_dev.ip, device_manager, login_state).await {
+            Ok(info) => {
+                info!("Auto-connected to {} ({})", saved_dev.ip, info.nickname);
+            }
+            Err(e) => {
+                info!("Auto-connect to {} failed: {}", saved_dev.ip, e);
             }
         }
     }
@@ -59,10 +55,15 @@ pub fn run() {
                 .expect("Failed to get app data dir");
             let storage = Arc::new(Storage::new(app_data_dir));
             let device_manager = new_device_manager();
+            let login_state = LoginState::default();
+            // Held until the saved password is read, so that auth_status waits for it
+            let mut startup_login = login_state.clone().try_write_owned()
+                .expect("Nothing else uses the login yet");
 
             // Store state for commands
             app.manage(StorageState(storage.clone()));
             app.manage(device_manager.clone());
+            app.manage(login_state.clone());
 
             // Auto-reconnect and start scheduler in background
             let dm_clone = device_manager.clone();
@@ -70,8 +71,13 @@ pub fn run() {
             let app_handle = app.handle().clone();
 
             tauri::async_runtime::spawn(async move {
+                *startup_login = commands::restore_saved_login(&app_handle, storage_clone.clone()).await;
+                drop(startup_login);
+
                 // Auto-reconnect saved devices
-                auto_reconnect(&dm_clone, &storage_clone).await;
+                auto_reconnect(&dm_clone, &storage_clone, &login_state).await;
+                // The interface may have listed the devices before they were connected
+                app_handle.emit("devices-reconnected", ()).ok();
 
                 // Start scheduler
                 match scheduler::create_scheduler_manager(dm_clone, storage_clone).await {
@@ -184,14 +190,13 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            commands::save_credentials_api,
-            commands::has_credentials,
             commands::login,
             commands::logout,
             commands::auth_status,
             commands::last_ip,
             commands::list_devices,
             commands::delete_device,
+            commands::add_device,
             commands::reconnect_device,
             commands::discover_devices_cmd,
             commands::device_info,
@@ -215,8 +220,6 @@ pub fn run() {
             commands::delete_schedule_cmd,
             commands::toggle_schedule,
             commands::get_saved_credentials,
-            commands::save_credentials_local,
-            commands::clear_credentials_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

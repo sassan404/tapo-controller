@@ -1,16 +1,18 @@
 use std::sync::Arc;
 use tauri::State;
+use tauri::async_runtime::spawn_blocking;
 use serde::{Deserialize, Serialize};
 use tapo::requests::SegmentEffectType;
-use tauri_plugin_store::StoreExt;
+use log::error;
 
-use crate::device::{DeviceManager, TapoDevice, DeviceInfo};
+use crate::device::{connect_device, DeviceManager, TapoDevice, DeviceInfo};
 use crate::segments::{build_segment_view, PaintedSegment, SegmentView};
-use crate::storage::{Storage, Credentials, Preset, Schedule, SavedDevice};
+use crate::storage::{Storage, Preset, Schedule, SavedDevice};
 use crate::scheduler::SchedulerManager;
 use crate::discovery;
 use crate::credentials::{
-    SavedCredentials, save_password_to_keyring, get_password_from_keyring, clear_password_from_keyring,
+    Login, LoginState, SavedCredentials, load_saved_credentials, store_saved_credentials, restore_login,
+    save_password_to_keyring, get_password_from_keyring, clear_password_from_keyring,
 };
 
 // ============ State wrappers ============
@@ -24,13 +26,8 @@ pub struct SchedulerState(pub SchedulerManager);
 pub struct LoginRequest {
     email: String,
     password: String,
-    device_ip: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct SaveCredentialsRequest {
-    email: String,
-    password: String,
+    #[serde(rename = "rememberMe")]
+    remember_me: bool,
 }
 
 #[derive(Deserialize)]
@@ -104,17 +101,15 @@ pub struct CreateScheduleRequest {
     enabled: Option<bool>,
 }
 
-#[derive(Deserialize)]
-pub struct SaveCredentialsLocalRequest {
-    email: String,
-    password: String,
-    #[serde(rename = "rememberMe")]
-    remember_me: bool,
-}
-
 #[derive(Serialize)]
 pub struct SuccessResponse {
     success: bool,
+}
+
+/// `warning` tells the user what the keychain refused.
+#[derive(Serialize)]
+pub struct KeychainResponse {
+    warning: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -134,87 +129,91 @@ pub struct DeviceListItem {
 
 // ============ Auth Commands ============
 
-#[tauri::command]
-pub async fn save_credentials_api(
-    req: SaveCredentialsRequest,
-    storage: State<'_, StorageState>,
-) -> Result<SuccessResponse, String> {
-    storage.0.save_credentials(&Credentials {
-        email: req.email,
-        password: req.password,
-        device_ip: None,
-    })?;
-    Ok(SuccessResponse { success: true })
+/// Finds the login to start with: from the keychain, or once from the old plain text file.
+pub async fn restore_saved_login(app: &tauri::AppHandle, storage: Arc<Storage>) -> Option<Login> {
+    let saved_credentials = load_saved_credentials(app).unwrap_or_else(|e| {
+        error!("{}", e);
+        SavedCredentials::default()
+    });
+    let saved_email = saved_credentials.email.clone();
+
+    let login = spawn_blocking(move || {
+        restore_login(&storage, saved_credentials, save_password_to_keyring, get_password_from_keyring)
+    }).await.ok().flatten()?;
+
+    // The keychain holds only the password, so the next start needs the email that belongs to it
+    if login.email != saved_email {
+        if let Err(e) = store_saved_credentials(app, &login.email, true) {
+            error!("{}", e);
+        }
+    }
+    Some(login)
 }
 
-#[tauri::command]
-pub async fn has_credentials(
-    storage: State<'_, StorageState>,
-) -> Result<serde_json::Value, String> {
-    let has = storage.0.load_credentials().is_some();
-    Ok(serde_json::json!({ "has_credentials": has }))
-}
-
+/// Only keeps the login. The password is checked when a device connects.
 #[tauri::command]
 pub async fn login(
     req: LoginRequest,
-    devices: State<'_, DeviceManager>,
-    storage: State<'_, StorageState>,
-) -> Result<serde_json::Value, String> {
-    // Save credentials
-    storage.0.save_credentials(&Credentials {
-        email: req.email.clone(),
-        password: req.password.clone(),
-        device_ip: req.device_ip.clone(),
-    })?;
+    app: tauri::AppHandle,
+    login_state: State<'_, LoginState>,
+) -> Result<KeychainResponse, String> {
+    let mut current_login = login_state.write().await;
+    store_saved_credentials(&app, &req.email, req.remember_me)?;
+    *current_login = Some(Login { email: req.email, password: req.password.clone() });
 
-    if let Some(ref ip) = req.device_ip {
-        let mut device = TapoDevice::new(&req.email, &req.password);
-        let info = device.connect(ip).await?;
-
-        // Add to device manager
-        {
-            let mut dm = devices.write().await;
-            dm.insert(ip.clone(), device);
+    let keychain_result = spawn_blocking(move || {
+        if req.remember_me {
+            save_password_to_keyring(&req.password)
+        } else {
+            clear_password_from_keyring()
         }
+    }).await.unwrap_or_else(|_| Err("The keychain call stopped unexpectedly".to_string()));
 
-        // Save device info for persistence
-        storage.0.save_device_info(SavedDevice {
-            ip: ip.clone(),
-            nickname: Some(info.nickname.clone()),
-            model: Some(info.model.clone()),
-            added_at: None,
-        })?;
-
-        // Save last IP
-        storage.0.save_last_ip(ip)?;
-
-        Ok(serde_json::json!({ "success": true, "device": info }))
-    } else {
-        Ok(serde_json::json!({ "success": true, "device": null }))
-    }
+    Ok(KeychainResponse {
+        warning: keychain_result.err().map(|e| {
+            error!("{}", e);
+            if req.remember_me {
+                "Your password could not be saved in the system keychain. You are signed in until you close the app."
+            } else {
+                "A password saved earlier could not be removed from the system keychain."
+            }
+        }),
+    })
 }
 
 #[tauri::command]
 pub async fn logout(
+    app: tauri::AppHandle,
     devices: State<'_, DeviceManager>,
-    storage: State<'_, StorageState>,
-) -> Result<SuccessResponse, String> {
-    storage.0.clear_credentials()?;
-    {
-        let mut dm = devices.write().await;
-        dm.clear();
-    }
-    Ok(SuccessResponse { success: true })
+    login_state: State<'_, LoginState>,
+) -> Result<KeychainResponse, String> {
+    let mut current_login = login_state.write().await;
+    *current_login = None;
+    devices.write().await.clear();
+
+    let keychain_result = spawn_blocking(clear_password_from_keyring).await
+        .unwrap_or_else(|_| Err("The keychain call stopped unexpectedly".to_string()));
+
+    Ok(KeychainResponse {
+        warning: keychain_result.err().map(|e| {
+            error!("{}", e);
+            // Otherwise the next start would sign in with the password that is still there
+            let forgotten = load_saved_credentials(&app)
+                .and_then(|saved| store_saved_credentials(&app, &saved.email, false));
+            if let Err(e) = forgotten {
+                error!("{}", e);
+            }
+            "Your password could not be removed from the system keychain."
+        }),
+    })
 }
 
 #[tauri::command]
 pub async fn auth_status(
     devices: State<'_, DeviceManager>,
-    storage: State<'_, StorageState>,
+    login_state: State<'_, LoginState>,
 ) -> Result<serde_json::Value, String> {
-    let creds = storage.0.load_credentials();
-    if creds.is_none() {
+    if login_state.read().await.is_none() {
         return Ok(serde_json::json!({ "authenticated": false, "connected": false }));
     }
 
@@ -300,22 +299,35 @@ pub async fn delete_device(
 }
 
 #[tauri::command]
+pub async fn add_device(
+    ip: String,
+    devices: State<'_, DeviceManager>,
+    login_state: State<'_, LoginState>,
+    storage: State<'_, StorageState>,
+) -> Result<serde_json::Value, String> {
+    let info = connect_device(&ip, &devices, &login_state).await?;
+
+    // Save device info for persistence
+    storage.0.save_device_info(SavedDevice {
+        ip: ip.clone(),
+        nickname: Some(info.nickname.clone()),
+        model: Some(info.model.clone()),
+        added_at: None,
+    })?;
+
+    // Save last IP
+    storage.0.save_last_ip(&ip)?;
+
+    Ok(serde_json::json!({ "success": true, "device": info }))
+}
+
+#[tauri::command]
 pub async fn reconnect_device(
     ip: String,
     devices: State<'_, DeviceManager>,
-    storage: State<'_, StorageState>,
+    login_state: State<'_, LoginState>,
 ) -> Result<serde_json::Value, String> {
-    let creds = storage.0.load_credentials()
-        .ok_or("No credentials saved")?;
-
-    let mut device = TapoDevice::new(&creds.email, &creds.password);
-    let info = device.connect(&ip).await?;
-
-    {
-        let mut dm = devices.write().await;
-        dm.insert(ip, device);
-    }
-
+    let info = connect_device(&ip, &devices, &login_state).await?;
     Ok(serde_json::json!({ "success": true, "device": info }))
 }
 
@@ -734,64 +746,6 @@ pub async fn toggle_schedule(
 #[tauri::command]
 pub async fn get_saved_credentials(
     app: tauri::AppHandle,
-) -> Result<Option<SavedCredentials>, String> {
-    // Try to load from tauri-plugin-store
-    let store = app.store("credentials.json")
-        .map_err(|e| format!("Failed to open store: {}", e))?;
-
-    let email: Option<serde_json::Value> = store.get("email");
-    let remember_me: Option<serde_json::Value> = store.get("rememberMe");
-
-    if let (Some(email_val), Some(remember_val)) = (email, remember_me) {
-        let email: String = email_val.as_str().unwrap_or("").to_string();
-        let remember: bool = remember_val.as_bool().unwrap_or(false);
-
-        if remember && !email.is_empty() {
-            // Get password from OS keyring
-            let password = get_password_from_keyring().unwrap_or_default();
-            return Ok(Some(SavedCredentials {
-                email,
-                password,
-                remember_me: remember,
-            }));
-        }
-    }
-
-    Ok(None)
-}
-
-#[tauri::command]
-pub async fn save_credentials_local(
-    req: SaveCredentialsLocalRequest,
-    app: tauri::AppHandle,
-) -> Result<bool, String> {
-    let store = app.store("credentials.json")
-        .map_err(|e| format!("Failed to open store: {}", e))?;
-
-    store.set("email", serde_json::json!(req.email));
-    store.set("rememberMe", serde_json::json!(req.remember_me));
-
-    if req.remember_me {
-        save_password_to_keyring(&req.password)?;
-    } else {
-        clear_password_from_keyring().ok();
-    }
-
-    store.save().map_err(|e| format!("Failed to save store: {}", e))?;
-    Ok(true)
-}
-
-#[tauri::command]
-pub async fn clear_credentials_cmd(
-    app: tauri::AppHandle,
-) -> Result<bool, String> {
-    let store = app.store("credentials.json")
-        .map_err(|e| format!("Failed to open store: {}", e))?;
-
-    store.delete("email");
-    store.delete("rememberMe");
-    clear_password_from_keyring().ok();
-
-    store.save().map_err(|e| format!("Failed to save store: {}", e))?;
-    Ok(true)
+) -> Result<SavedCredentials, String> {
+    load_saved_credentials(&app)
 }
