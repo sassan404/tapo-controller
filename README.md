@@ -30,6 +30,7 @@
 - **Color Control** - Full HSV color picker with real-time preview
 - **Brightness** - Smooth brightness adjustment (1-100%) that keeps effects running
 - **Segment Display** - Live view of each segment's color, with a preview of custom animations (L920/L930)
+- **Segment Painting** - Pick a color and click a segment to change only that one (L920/L930)
 - **White Temperature** - Warm to cool white (2500K-6500K)
 - **Quick Colors** - 8 preset colors for instant access
 - **Custom Presets** - Save and apply your favorite color/brightness combinations
@@ -124,7 +125,7 @@ tapo-controller/
 │   │   ├── lib.rs         # App setup, tray, auto-reconnect
 │   │   ├── commands.rs    # Tauri command handlers (IPC API)
 │   │   ├── device.rs      # Tapo device abstraction (L900/L920/L930)
-│   │   ├── segments.rs    # Converts segment data for display
+│   │   ├── segments.rs    # Converts segment data and paints segments
 │   │   ├── storage.rs     # JSON persistence (devices, presets, schedules)
 │   │   ├── scheduler.rs   # Cron-based schedule execution
 │   │   ├── discovery.rs   # Local network device scanning

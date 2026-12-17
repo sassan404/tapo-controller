@@ -52,6 +52,15 @@ pub struct ColorRequest {
 }
 
 #[derive(Deserialize)]
+pub struct PaintSegmentsRequest {
+    /// Counting from 0.
+    positions: Vec<usize>,
+    hue: u16,
+    saturation: u16,
+    ip: Option<String>,
+}
+
+#[derive(Deserialize)]
 pub struct TemperatureRequest {
     kelvin: i32,
     ip: Option<String>,
@@ -341,6 +350,27 @@ pub async fn device_segments(
 
     match device {
         Some(device) => Ok(build_segment_view(&device.get_raw_segment_data().await?)),
+        None => Err("Not connected to device".to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn paint_segments(
+    req: PaintSegmentsRequest,
+    devices: State<'_, DeviceManager>,
+) -> Result<SuccessResponse, String> {
+    let connected_devices = devices.read().await;
+    let device = if let Some(ref ip) = req.ip {
+        connected_devices.get(ip)
+    } else {
+        connected_devices.values().next()
+    };
+
+    match device {
+        Some(device) => {
+            device.paint_segments(&req.positions, req.hue, req.saturation).await?;
+            Ok(SuccessResponse { success: true })
+        }
         None => Err("Not connected to device".to_string()),
     }
 }

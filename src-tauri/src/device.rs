@@ -8,7 +8,7 @@ use tapo::{
     requests::LightingEffectPreset,
     responses::{LightingEffectResult, SegmentEffectRuleResult},
 };
-use crate::segments::{build_segment_view, SegmentSource};
+use crate::segments::{build_segment_view, paint_segments, SegmentSource};
 
 // ============ Device Handle ============
 
@@ -244,6 +244,16 @@ impl TapoDevice {
             (Some(DeviceHandle::Rgbic(strip)), SegmentSource::LightingEffect) =>
                 strip.set_lighting_effect_brightness(brightness).await.map_err(|e| format!("{}", e)),
             _ => self.set_brightness(brightness).await,
+        }
+    }
+
+    /// Colors the segments at the given positions, counting from 0, and keeps the others.
+    pub async fn paint_segments(&self, positions: &[usize], hue: u16, saturation: u16) -> Result<(), String> {
+        let design = paint_segments(&self.get_raw_segment_data().await?, positions, hue, saturation)?;
+        match &self.handle {
+            Some(DeviceHandle::Rgbic(strip)) => strip.set_segment_effect(design).await.map_err(|error| format!("{}", error)),
+            Some(DeviceHandle::Rgb(_)) => Err("This strip has no segment support".to_string()),
+            None => Err("Not connected to device".to_string()),
         }
     }
 

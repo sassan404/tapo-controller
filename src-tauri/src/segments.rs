@@ -1,4 +1,6 @@
 use serde::Serialize;
+use tapo::requests::{SegmentEffect, SegmentEffectType};
+use tapo::responses::{LightingEffectResult, SegmentEffectRuleResult};
 
 use crate::device::RawSegmentData;
 
@@ -44,11 +46,111 @@ pub struct SegmentView {
     pub animated: bool,
     /// Known only for custom segment effects.
     pub animation: Option<SegmentAnimation>,
+    /// Whether `paint_segments` accepts the strip's current state.
+    pub paintable: bool,
+}
+
+// The same id every time, as a new one makes the strip blink
+const PAINTED_DESIGN_ID: &str = "TapoController_PaintedSegments";
+const PAINTED_DESIGN_NAME: &str = "Painted segments";
+/// The strip rejects more.
+const MAXIMUM_DISPLAY_COLORS: usize = 4;
+
+/// Hue, saturation, brightness and 0, as the strip stores them. All 0 is off.
+type SegmentState = [u16; 4];
+
+/// Builds the design that gives the chosen positions, counting from 0, a new color
+/// and keeps the other segments and the overall brightness.
+pub fn paint_segments(
+    raw: &RawSegmentData,
+    positions: &[usize],
+    hue: u16,
+    saturation: u16,
+) -> Result<SegmentEffect, String> {
+    let (mut segment_states, brightness) = read_paintable_states(raw)?;
+    if hue > 360 || saturation > 100 {
+        return Err(format!("Invalid color: hue {}, saturation {}", hue, saturation));
+    }
+    if positions.is_empty() {
+        return Err("No segment chosen".to_string());
+    }
+    for &position in positions {
+        let segment_state = segment_states.get_mut(position)
+            .ok_or_else(|| format!("The strip has no segment {}", position.saturating_add(1)))?;
+        *segment_state = [hue, saturation, 100, 0];
+    }
+
+    let mut band_ends = Vec::new();
+    let mut band_states = Vec::new();
+    let mut display_colors = Vec::new();
+    for (position, state) in segment_states.iter().enumerate() {
+        if segment_states.get(position + 1) == Some(state) {
+            continue;
+        }
+        band_ends.push(u8::try_from(position).map_err(|_| "The strip has too many segments".to_string())?);
+        band_states.push(*state);
+        if state[2] > 0 && display_colors.len() < MAXIMUM_DISPLAY_COLORS && !display_colors.contains(state) {
+            display_colors.push(*state);
+        }
+    }
+
+    Ok(SegmentEffect::new(PAINTED_DESIGN_NAME, SegmentEffectType::None, true, true, brightness, display_colors)
+        .with_id(PAINTED_DESIGN_ID)
+        .with_segments(band_ends)
+        .with_states(band_states))
+}
+
+/// Returns one unscaled state per segment and the overall brightness,
+/// or the reason why the strip cannot be painted.
+fn read_paintable_states(raw: &RawSegmentData) -> Result<(Vec<SegmentState>, u8), String> {
+    let segment_count = match raw.segment_count {
+        Some(segment_count) if segment_count > 0 => usize::from(segment_count),
+        _ => return Err("This strip has no segment support".to_string()),
+    };
+    if !raw.device.device_on {
+        return Err("The strip is off".to_string());
+    }
+
+    if let Some(rule) = running_segment_effect_rule(raw) {
+        return match (rule.r#type.as_deref(), rule.states.as_deref()) {
+            (Some("none"), Some(states)) if rule.custom == Some(true) && !states.is_empty() => Ok((
+                arrange_colors(states, rule.segments.as_deref(), segment_count, false, &[0; 4]),
+                rule.brightness.unwrap_or(raw.device.brightness),
+            )),
+            (Some(motion), Some(_)) if motion != "none" => Err("A motion is running".to_string()),
+            _ => Err("A scene is running".to_string()),
+        };
+    }
+    if running_lighting_effect(raw).is_some() {
+        return Err("A scene is running".to_string());
+    }
+
+    let (hue, saturation) = if raw.device.color_temp > 0 {
+        white_as_hue_saturation(raw.device.color_temp)
+    } else {
+        (raw.device.hue.unwrap_or(0), raw.device.saturation.unwrap_or(0))
+    };
+    Ok((vec![[hue, saturation, 100, 0]; segment_count], raw.device.brightness))
+}
+
+/// Approximates a white from 2500 K (warm) to 6500 K (neutral), as states have no color temperature.
+fn white_as_hue_saturation(color_temp: u16) -> (u16, u16) {
+    (28, (6500 - color_temp.clamp(2500, 6500)) * 7 / 400)
+}
+
+/// An effect with an empty id is a placeholder.
+fn running_segment_effect_rule(raw: &RawSegmentData) -> Option<&SegmentEffectRuleResult> {
+    raw.segment_effect_rule.as_ref().filter(|rule| rule.enable && !rule.id.is_empty())
+}
+
+fn running_lighting_effect(raw: &RawSegmentData) -> Option<&LightingEffectResult> {
+    raw.lighting_effect.as_ref().filter(|effect| effect.enable && !effect.id.is_empty())
 }
 
 /// Converts the strip's raw data into one color per segment.
 pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
     let segment_count = usize::from(raw.segment_count.unwrap_or(1).max(1));
+    let paintable = read_paintable_states(raw).is_ok();
 
     if !raw.device.device_on {
         return SegmentView {
@@ -59,11 +161,11 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
             effect_name: None,
             animated: false,
             animation: None,
+            paintable,
         };
     }
 
-    // An effect with an empty id is a placeholder
-    if let Some(rule) = raw.segment_effect_rule.as_ref().filter(|rule| rule.enable && !rule.id.is_empty()) {
+    if let Some(rule) = running_segment_effect_rule(raw) {
         // Built-in presets report neither states nor a type, only their display colors
         let states = rule.states.as_ref().unwrap_or(&rule.display_colors);
         if !states.is_empty() {
@@ -74,12 +176,7 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
                 Some(effect_type) => effect_type != "none",
                 None => colors.len() > 1,
             };
-            let band_ends = rule.segments.as_deref()
-                .filter(|band_ends| are_band_ends(band_ends, colors.len(), segment_count, animated));
-            let segments = match band_ends {
-                Some(band_ends) => paint_bands(&colors, band_ends, segment_count),
-                None => spread_evenly(&colors, segment_count),
-            };
+            let segments = arrange_colors(&colors, rule.segments.as_deref(), segment_count, animated, &DARK);
             let animation = rule.r#type.as_ref().filter(|_| animated).map(|motion| SegmentAnimation {
                 motion: motion.clone(),
                 speed: rule.speed.unwrap_or(DEFAULT_SPEED),
@@ -93,11 +190,12 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
                 effect_name: Some(rule.name.clone()),
                 animated,
                 animation,
+                paintable,
             };
         }
     }
 
-    if let Some(effect) = raw.lighting_effect.as_ref().filter(|effect| effect.enable && !effect.id.is_empty()) {
+    if let Some(effect) = running_lighting_effect(raw) {
         let sequence = effect.sequence.as_ref().unwrap_or(&effect.display_colors);
         if !sequence.is_empty() {
             let colors: Vec<SegmentColor> = sequence.iter()
@@ -111,6 +209,7 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
                 effect_name: Some(effect.name.clone()),
                 animated: effect.r#type.as_deref() != Some("static"),
                 animation: None,
+                paintable,
             };
         }
     }
@@ -133,6 +232,7 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
         effect_name: None,
         animated: false,
         animation: None,
+        paintable,
     }
 }
 
@@ -153,17 +253,31 @@ fn are_band_ends(segments: &[u16], color_count: usize, segment_count: usize, ani
         && (!animated || segments.last().is_some_and(|&last| usize::from(last) + 1 == segment_count))
 }
 
-fn paint_bands(colors: &[SegmentColor], band_ends: &[u16], segment_count: usize) -> Vec<SegmentColor> {
+/// Gives each segment its color, from the bands if `segments` describes them.
+fn arrange_colors<Color: Clone>(
+    colors: &[Color],
+    segments: Option<&[u16]>,
+    segment_count: usize,
+    animated: bool,
+    off: &Color,
+) -> Vec<Color> {
+    match segments.filter(|segments| are_band_ends(segments, colors.len(), segment_count, animated)) {
+        Some(band_ends) => fill_bands(colors, band_ends, segment_count, off),
+        None => spread_evenly(colors, segment_count),
+    }
+}
+
+fn fill_bands<Color: Clone>(colors: &[Color], band_ends: &[u16], segment_count: usize, off: &Color) -> Vec<Color> {
     (0..segment_count)
         .map(|position| {
             band_ends.iter()
                 .position(|&band_end| position <= usize::from(band_end))
-                .map_or(DARK, |band| colors[band].clone())
+                .map_or_else(|| off.clone(), |band| colors[band].clone())
         })
         .collect()
 }
 
-fn spread_evenly(colors: &[SegmentColor], segment_count: usize) -> Vec<SegmentColor> {
+fn spread_evenly<Color: Clone>(colors: &[Color], segment_count: usize) -> Vec<Color> {
     (0..segment_count)
         .map(|position| colors[position * colors.len() / segment_count].clone())
         .collect()
@@ -205,12 +319,15 @@ mod tests {
         })
     }
 
-    fn view(device: Value, segment_count: Value, rule: Value, effect: Value) -> SegmentView {
-        let raw: RawSegmentData = serde_json::from_value(json!({
+    fn raw_data(device: Value, segment_count: Value, rule: Value, effect: Value) -> RawSegmentData {
+        serde_json::from_value(json!({
             "device": device, "segment_count": segment_count,
             "segment_effect_rule": rule, "lighting_effect": effect
-        })).unwrap();
-        build_segment_view(&raw)
+        })).unwrap()
+    }
+
+    fn view(device: Value, segment_count: Value, rule: Value, effect: Value) -> SegmentView {
+        build_segment_view(&raw_data(device, segment_count, rule, effect))
     }
 
     fn color(hue: u16, saturation: u16, brightness: u16) -> SegmentColor {
@@ -353,5 +470,121 @@ mod tests {
         let view = view(device(true, 0), Value::Null, Value::Null, Value::Null);
         assert_eq!(view.segment_count, 1);
         assert_eq!(view.segments, vec![color(31, 61, 1)]);
+    }
+
+    const RED: SegmentState = [0, 100, 100, 0];
+    const GREEN: SegmentState = [120, 100, 100, 0];
+    const BLUE: SegmentState = [240, 100, 100, 0];
+    const OFF: SegmentState = [0, 0, 0, 0];
+
+    fn still_design(segments: Value, states: Value) -> RawSegmentData {
+        raw_data(device(true, 0), json!(50), painted_rule(true, "none", segments, states), haunted_mansion(false))
+    }
+
+    fn paint_blue(raw: &RawSegmentData, positions: &[usize]) -> SegmentEffect {
+        assert!(build_segment_view(raw).paintable);
+        paint_segments(raw, positions, 240, 100).unwrap()
+    }
+
+    fn assert_bands(design: &SegmentEffect, band_ends: &[u8], states: &[SegmentState]) {
+        assert_eq!(design.segments.as_deref(), Some(band_ends));
+        assert_eq!(design.states.as_deref(), Some(states));
+    }
+
+    fn assert_not_paintable(raw: &RawSegmentData, reason: &str) {
+        assert_eq!(paint_segments(raw, &[0], 240, 100), Err(reason.to_string()));
+        assert!(!build_segment_view(raw).paintable);
+    }
+
+    #[test]
+    fn paints_the_first_middle_and_last_segment() {
+        let red = still_design(json!([49]), json!([RED]));
+        assert_bands(&paint_blue(&red, &[0]), &[0, 49], &[BLUE, RED]);
+        assert_bands(&paint_blue(&red, &[24]), &[23, 24, 49], &[RED, BLUE, RED]);
+        assert_bands(&paint_blue(&red, &[49]), &[48, 49], &[RED, BLUE]);
+        assert_bands(&paint_blue(&red, &[0, 24, 49]), &[0, 23, 24, 48, 49], &[BLUE, RED, BLUE, RED, BLUE]);
+    }
+
+    #[test]
+    fn painting_splits_a_band_and_merges_equal_neighbors() {
+        let design = still_design(json!([9, 19, 49]), json!([RED, GREEN, BLUE]));
+        assert_bands(&paint_blue(&design, &[15]), &[9, 14, 15, 19, 49], &[RED, GREEN, BLUE, GREEN, BLUE]);
+        assert_bands(&paint_blue(&design, &[19]), &[9, 18, 49], &[RED, GREEN, BLUE]);
+
+        let gap = still_design(json!([23, 24, 49]), json!([BLUE, RED, BLUE]));
+        assert_bands(&paint_blue(&gap, &[24]), &[49], &[BLUE]);
+    }
+
+    #[test]
+    fn painting_keeps_off_segments_off() {
+        let design = still_design(json!([9, 39]), json!([RED, OFF]));
+        let painted = paint_blue(&design, &[24]);
+        assert_bands(&painted, &[9, 23, 24, 49], &[RED, OFF, BLUE, OFF]);
+        assert_eq!(painted.display_colors, vec![RED, BLUE]);
+    }
+
+    #[test]
+    fn painting_fills_the_strip_with_its_solid_color_or_white_first() {
+        let paint_solid = |color_temp| {
+            let solid = raw_data(device(true, color_temp), json!(50), Value::Null, haunted_mansion(false));
+            let design = paint_blue(&solid, &[24]);
+            assert_eq!(design.brightness, 1);
+            design
+        };
+        assert_bands(&paint_solid(0), &[23, 24, 49], &[[31, 61, 100, 0], BLUE, [31, 61, 100, 0]]);
+        assert_bands(&paint_solid(2500), &[23, 24, 49], &[[28, 70, 100, 0], BLUE, [28, 70, 100, 0]]);
+        assert_bands(&paint_solid(6500), &[23, 24, 49], &[[28, 0, 100, 0], BLUE, [28, 0, 100, 0]]);
+    }
+
+    #[test]
+    fn painted_design_is_custom_enabled_and_always_the_same_one() {
+        let design = still_design(json!([0, 1, 2, 3, 49]),
+            json!([RED, GREEN, [60, 100, 100, 0], [180, 100, 100, 0], [300, 100, 100, 0]]));
+        let painted = paint_blue(&design, &[49]);
+        assert_eq!(painted.r#type, Some(SegmentEffectType::None));
+        assert!(painted.is_custom && painted.enabled);
+        assert_eq!(painted.display_colors.len(), 4);
+        assert_eq!(painted.id, PAINTED_DESIGN_ID);
+        assert_eq!(painted.name, PAINTED_DESIGN_NAME);
+        assert_eq!(painted, paint_blue(&design, &[49]));
+    }
+
+    #[test]
+    fn repeated_paints_keep_the_brightness_of_every_segment() {
+        let mut strip = device(true, 0);
+        strip["brightness"] = json!(7);
+        let mut rule = painted_rule(true, "none", json!([49]), json!([[0, 100, 60, 0]]));
+        for position in 0..10 {
+            let raw = raw_data(strip.clone(), json!(50), rule, haunted_mansion(false));
+            let painted = paint_blue(&raw, &[position]);
+            assert_eq!(painted.brightness, 1);
+            assert_bands(&painted, &[position as u8, 49], &[BLUE, [0, 100, 60, 0]]);
+            // The strip reports back what it was sent
+            rule = serde_json::to_value(&painted).unwrap();
+        }
+    }
+
+    #[test]
+    fn painting_needs_a_lit_strip_without_motion_or_scene() {
+        let running = |rule, effect| raw_data(device(true, 0), json!(50), rule, effect);
+        assert_not_paintable(&raw_data(device(false, 0), json!(50), Value::Null, Value::Null), "The strip is off");
+        assert_not_paintable(&running(painted_rule(true, "flicker", json!([49]), json!([RED])), Value::Null),
+            "A motion is running");
+        assert_not_paintable(&running(preset_rule("cyan", true, json!([[186, 50, 100, 0]])), Value::Null),
+            "A scene is running");
+        assert_not_paintable(&running(Value::Null, haunted_mansion(true)), "A scene is running");
+        assert_not_paintable(&raw_data(device(true, 0), Value::Null, Value::Null, Value::Null),
+            "This strip has no segment support");
+    }
+
+    #[test]
+    fn painting_rejects_invalid_positions_and_colors() {
+        let red = still_design(json!([49]), json!([RED]));
+        assert!(paint_segments(&red, &[], 240, 100).is_err());
+        assert!(paint_segments(&red, &[50], 240, 100).is_err());
+        assert!(paint_segments(&red, &[0, 50], 240, 100).is_err());
+        assert!(paint_segments(&red, &[0], 361, 100).is_err());
+        assert!(paint_segments(&red, &[0], 240, 101).is_err());
+        assert!(paint_segments(&red, &[0], 360, 100).is_ok());
     }
 }

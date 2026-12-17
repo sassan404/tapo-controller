@@ -42,7 +42,7 @@ export default function App() {
   const [color, setColor] = useState<HsvColor>({ h: 200, s: 100, v: 100 });
   const [brightness, setBrightness] = useState(100);
   const [colorTemp, setColorTemp] = useState(4000);
-  const [mode, setMode] = useState<'color' | 'white'>('color');
+  const [mode, setMode] = useState<'color' | 'white' | 'segments'>('color');
 
   const colorTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
   const brightnessTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -227,8 +227,16 @@ export default function App() {
     }, 100);
   };
 
+  const changeMode = (newMode: typeof mode) => {
+    // A delayed update would recolor the whole strip after the switch
+    clearTimeout(colorTimeout.current);
+    clearTimeout(tempTimeout.current);
+    setMode(newMode);
+  };
+
   const handleColorChange = (newColor: HsvColor) => {
     setColor(newColor);
+    if (mode === 'segments') return;
     clearTimeout(colorTimeout.current);
     colorTimeout.current = setTimeout(async () => {
       await invoke('device_color', { req: { hue: Math.round(newColor.h), saturation: Math.round(newColor.s), ip: selectedDevice } });
@@ -256,7 +264,7 @@ export default function App() {
 
   const applyQuickColor = async (h: number, s: number) => {
     setColor({ ...color, h, s });
-    setMode('color');
+    if (mode === 'segments') return;
     await invoke('device_color', { req: { hue: h, saturation: s, ip: selectedDevice } });
   };
 
@@ -524,11 +532,6 @@ export default function App() {
             ))}
           </div>
 
-          {/* Stays mounted while editing, as it also keeps the brightness slider up to date */}
-          <div className={view === 'display' ? '' : 'hidden'}>
-            <SegmentStrip key={openDevice.ip} ip={openDevice.ip} onBrightnessRead={handleBrightnessRead} />
-          </div>
-
           {view === 'edit' && (
             <>
               {/* Brightness */}
@@ -547,17 +550,31 @@ export default function App() {
 
               {/* Mode Tabs */}
               <div className="flex gap-1 p-1 bg-zinc-900/50 rounded-lg">
-                <button onClick={() => setMode('color')}
+                <button onClick={() => changeMode('color')}
                   className={`flex-1 py-2 rounded-md text-sm font-medium transition-colors ${mode === 'color' ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-zinc-200'}`}>
                   Color
                 </button>
-                <button onClick={() => setMode('white')}
+                <button onClick={() => changeMode('white')}
                   className={`flex-1 py-2 rounded-md text-sm font-medium transition-colors ${mode === 'white' ? 'bg-amber-500 text-white' : 'text-zinc-400 hover:text-zinc-200'}`}>
                   White
                 </button>
+                <button onClick={() => changeMode('segments')}
+                  className={`flex-1 py-2 rounded-md text-sm font-medium transition-colors ${mode === 'segments' ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-zinc-200'}`}>
+                  Segments
+                </button>
               </div>
+            </>
+          )}
 
-              {mode === 'color' ? (
+          {/* Stays mounted while editing, as it also keeps the brightness slider up to date */}
+          <div className={view === 'display' || mode === 'segments' ? '' : 'hidden'}>
+            <SegmentStrip key={openDevice.ip} ip={openDevice.ip} onBrightnessRead={handleBrightnessRead}
+              paintColor={view === 'edit' && mode === 'segments' ? { hue: Math.round(color.h), saturation: Math.round(color.s) } : undefined} />
+          </div>
+
+          {view === 'edit' && (
+            <>
+              {mode !== 'white' ? (
                 <>
                   <div className="bg-zinc-900/50 rounded-xl p-4">
                     <HsvColorPicker color={color} onChange={handleColorChange} />
