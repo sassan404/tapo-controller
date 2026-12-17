@@ -6,6 +6,7 @@ use tapo::requests::SegmentEffectType;
 use log::error;
 
 use crate::device::{connect_device, connect_saved_strips, ConnectReason, DeviceManager, TapoDevice, DeviceInfo};
+use crate::scenes::{scenes, Scene};
 use crate::segments::{build_segment_view, PaintedSegment, SegmentView};
 use crate::session::{StripStates, StripStatus};
 use crate::storage::{Storage, Preset, Schedule, SavedDevice};
@@ -66,6 +67,12 @@ pub struct MotionRequest {
 
 #[derive(Deserialize)]
 pub struct StartPaintingRequest {
+    ip: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct StartSceneRequest {
+    key: String,
     ip: Option<String>,
 }
 
@@ -450,6 +457,32 @@ pub async fn start_painting(
     match device {
         Some(device) => {
             device.start_painting().await?;
+            Ok(SuccessResponse { success: true })
+        }
+        None => Err("Not connected to device".to_string()),
+    }
+}
+
+#[tauri::command]
+pub fn list_scenes() -> Vec<Scene> {
+    scenes()
+}
+
+#[tauri::command]
+pub async fn start_scene(
+    req: StartSceneRequest,
+    devices: State<'_, DeviceManager>,
+) -> Result<SuccessResponse, String> {
+    let connected_devices = devices.read().await;
+    let device = if let Some(ref ip) = req.ip {
+        connected_devices.get(ip)
+    } else {
+        connected_devices.values().next()
+    };
+
+    match device {
+        Some(device) => {
+            device.start_scene(&req.key).await?;
             Ok(SuccessResponse { success: true })
         }
         None => Err("Not connected to device".to_string()),

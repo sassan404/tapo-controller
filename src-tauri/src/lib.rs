@@ -4,6 +4,7 @@ mod commands;
 mod scheduler;
 mod discovery;
 mod credentials;
+mod scenes;
 mod segments;
 mod session;
 
@@ -194,6 +195,8 @@ pub fn run() {
             commands::paint_segments,
             commands::set_motion,
             commands::start_painting,
+            commands::list_scenes,
+            commands::start_scene,
             commands::device_power,
             commands::device_brightness,
             commands::device_color,

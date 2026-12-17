@@ -13,6 +13,7 @@ use tapo::{
 };
 use crate::commands::StorageState;
 use crate::credentials::{Login, LoginState};
+use crate::scenes::{start_scene, SceneEffect};
 use crate::segments::{build_segment_view, change_motion, paint_segments, start_painting, PaintedSegment, SegmentSource};
 use crate::session::{sort_error, ErrorKind, RenewalReason, Session, StripError, StripState, StripStates, StripStatus};
 
@@ -221,6 +222,21 @@ impl DeviceHandle {
             DeviceHandle::Rgb(_) => Err("This strip has no segment support".to_string().into()),
         }
     }
+
+    async fn write_scene(&self, scene: SceneEffect, was_off: bool) -> Result<(), StripError> {
+        let DeviceHandle::Rgbic(strip) = self else {
+            return Err("This strip has no segment support".to_string().into());
+        };
+        match scene {
+            SceneEffect::Segment(effect) => strip.set_segment_effect(effect).await?,
+            SceneEffect::Lighting(effect) => strip.set_lighting_effect(effect).await?,
+        }
+        // Only afterwards, so that the strip does not light up in its old colors first
+        if was_off {
+            strip.on().await?;
+        }
+        Ok(())
+    }
 }
 
 impl TapoDevice {
@@ -337,12 +353,21 @@ impl TapoDevice {
         }).await
     }
 
-    /// Replaces a running scene with a still design in its colors.
+    /// Replaces a running scene or color cycle with a design in its colors that can be painted.
     pub async fn start_painting(&self) -> Result<(), String> {
         let _change_guard = self.change_lock.lock().await;
         self.run(|handle| async move {
             let raw = handle.get_raw_segment_data().await?;
             handle.write_design(start_painting(&raw)?).await
+        }).await
+    }
+
+    /// Starts a built-in scene at the current brightness, also when the strip is off.
+    pub async fn start_scene(&self, key: &str) -> Result<(), String> {
+        let _change_guard = self.change_lock.lock().await;
+        self.run(move |handle| async move {
+            let raw = handle.get_raw_segment_data().await?;
+            handle.write_scene(start_scene(&raw, key)?, !raw.device.device_on).await
         }).await
     }
 

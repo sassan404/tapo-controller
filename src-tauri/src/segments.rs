@@ -3,6 +3,7 @@ use tapo::requests::{SegmentEffect, SegmentEffectType};
 use tapo::responses::{LightingEffectResult, SegmentEffectRuleResult};
 
 use crate::device::RawSegmentData;
+use crate::scenes::scene_name;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -42,6 +43,8 @@ pub struct SegmentView {
     pub source: SegmentSource,
     /// The running effect's brightness, or the strip's own without an effect.
     pub brightness: u8,
+    /// Identifies the running effect, as the strip's name for it can differ.
+    pub effect_id: Option<String>,
     pub effect_name: Option<String>,
     pub animated: bool,
     /// Known only for custom segment effects.
@@ -91,10 +94,9 @@ pub fn paint_segments(raw: &RawSegmentData, painted_segments: &[PaintedSegment])
             .ok_or_else(|| format!("The strip has no segment {}", position.saturating_add(1)))?;
         *segment_state = [hue, saturation, brightness, 0];
     }
-    match running_segment_effect_rule(raw).and_then(|rule| Some((known_motion(rule)?, rule.speed))) {
-        Some((motion, speed)) => Ok(build_design(segment_states, overall_brightness, motion)?
-            .with_speed(speed.unwrap_or(DEFAULT_SPEED).clamp(1, 10))
-            .with_carousel(false)),
+    match running_motion(raw) {
+        Some((motion, speed)) =>
+            Ok(build_design(segment_states, overall_brightness, motion)?.with_speed(speed).with_carousel(false)),
         None => build_design(segment_states, overall_brightness, SegmentEffectType::None),
     }
 }
@@ -110,8 +112,9 @@ pub fn change_motion(raw: &RawSegmentData, motion: SegmentEffectType, speed: u8)
     Ok(build_design(segment_states, overall_brightness, motion)?.with_speed(speed).with_carousel(false))
 }
 
-/// Builds the still design that replaces whatever is running, so that the strip can be painted.
+/// Builds the design that replaces whatever is running, so that the strip can be painted.
 /// Keeps the overall brightness and the colors that `build_segment_view` shows, but unscaled.
+/// Also keeps a known motion with its speed, which built-in scenes do not report.
 pub fn start_painting(raw: &RawSegmentData) -> Result<SegmentEffect, String> {
     lit_segment_count(raw)?;
     let overall_brightness = running_segment_effect_rule(raw).and_then(|rule| rule.brightness)
@@ -136,7 +139,8 @@ pub fn start_painting(raw: &RawSegmentData) -> Result<SegmentEffect, String> {
             }
         })
         .collect();
-    Ok(build_design(segment_states, overall_brightness, SegmentEffectType::None)?.with_speed(0).with_carousel(false))
+    let (motion, speed) = running_motion(raw).unwrap_or((SegmentEffectType::None, 0));
+    Ok(build_design(segment_states, overall_brightness, motion)?.with_speed(speed).with_carousel(false))
 }
 
 /// Merges neighboring segments with the same state into bands.
@@ -237,6 +241,12 @@ fn known_motion(rule: &SegmentEffectRuleResult) -> Option<SegmentEffectType> {
     }
 }
 
+/// Returns the running motion, if it is known, and its speed from 1 to 10.
+fn running_motion(raw: &RawSegmentData) -> Option<(SegmentEffectType, u8)> {
+    let rule = running_segment_effect_rule(raw)?;
+    Some((known_motion(rule)?, rule.speed.unwrap_or(DEFAULT_SPEED).clamp(1, 10)))
+}
+
 /// An effect with an empty id is a placeholder.
 fn running_segment_effect_rule(raw: &RawSegmentData) -> Option<&SegmentEffectRuleResult> {
     raw.segment_effect_rule.as_ref().filter(|rule| rule.enable && !rule.id.is_empty())
@@ -262,6 +272,7 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
             segments: vec![DARK; segment_count],
             source: SegmentSource::Off,
             brightness: raw.device.brightness,
+            effect_id: None,
             effect_name: None,
             animated: false,
             animation: None,
@@ -292,7 +303,8 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
                 segments,
                 source: SegmentSource::SegmentEffectRule,
                 brightness: rule.brightness.unwrap_or(raw.device.brightness),
-                effect_name: Some(rule.name.clone()),
+                effect_id: Some(rule.id.clone()),
+                effect_name: Some(scene_name(&rule.id).unwrap_or_else(|| rule.name.clone())),
                 animated,
                 animation,
                 design,
@@ -312,7 +324,8 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
                 segments: spread_evenly(&colors, segment_count),
                 source: SegmentSource::LightingEffect,
                 brightness: effect.brightness.unwrap_or(raw.device.brightness),
-                effect_name: Some(effect.name.clone()),
+                effect_id: Some(effect.id.clone()),
+                effect_name: Some(scene_name(&effect.id).unwrap_or_else(|| effect.name.clone())),
                 animated: effect.r#type.as_deref() != Some("static"),
                 animation: None,
                 design,
@@ -336,6 +349,7 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
         segments: vec![color; segment_count],
         source: SegmentSource::Solid,
         brightness: raw.device.brightness,
+        effect_id: None,
         effect_name: None,
         animated: false,
         animation: None,
@@ -563,6 +577,23 @@ mod tests {
         assert_eq!(view(strip.clone(), json!(50), rule(true), haunted_mansion(false)).brightness, 1);
         assert_eq!(view(strip.clone(), json!(50), rule(false), haunted_mansion(true)).brightness, 1);
         assert_eq!(view(strip, json!(50), rule(false), haunted_mansion(false)).brightness, 7);
+    }
+
+    #[test]
+    fn view_reports_the_running_effects_id_and_readable_name() {
+        let effect = |view: SegmentView| (view.effect_id, view.effect_name);
+        let known = |id: &str, name: &str| (Some(id.to_string()), Some(name.to_string()));
+        let new_year = |enable| {
+            let mut rule = preset_rule("new_year", enable, json!([[0, 87, 100, 0]]));
+            rule["id"] = json!("TapoStrip_0SPC7sLfhBFFpjPin9EjWi");
+            rule
+        };
+        assert_eq!(effect(view(device(true, 0), json!(50), new_year(true), haunted_mansion(false))),
+            known("TapoStrip_0SPC7sLfhBFFpjPin9EjWi", "New Year"));
+        assert_eq!(effect(view(device(true, 0), json!(50), new_year(false), haunted_mansion(true))),
+            known("TapoStrip_4rJ6JwC7I9st3tQ8j4lwlI", "Haunted Mansion"));
+        assert_eq!(effect(view(device(true, 0), json!(50), new_year(false), haunted_mansion(false))), (None, None));
+        assert_eq!(effect(view(device(false, 0), json!(50), new_year(true), haunted_mansion(false))), (None, None));
     }
 
     #[test]
@@ -1042,7 +1073,7 @@ mod tests {
     }
 
     #[test]
-    fn start_painting_replaces_a_color_cycle_and_an_unclear_motion() {
+    fn start_painting_keeps_the_motion_and_speed_of_a_custom_effect() {
         let mut color_cycle = painted_rule(true, "circulating", json!([49]), json!([RED, [120, 100, 60, 0]]));
         color_cycle["brightness"] = json!(30);
         color_cycle["speed"] = json!(7);
@@ -1050,9 +1081,24 @@ mod tests {
         color_cycle["carousel"] = json!(1);
         unclear_motion["segments"] = json!([50]);
         for rule in [color_cycle, unclear_motion] {
-            assert_replaced(&raw_data(device(true, 0), json!(50), rule, haunted_mansion(false)), 30,
-                &[24, 49], &[RED, [120, 100, 60, 0]]);
+            let raw = raw_data(device(true, 0), json!(50), rule, haunted_mansion(false));
+            assert_eq!(build_segment_view(&raw).design, None);
+            let design = start_painting(&raw).unwrap();
+            assert_bands(&design, &[24, 49], &[RED, [120, 100, 60, 0]]);
+            assert_eq!(design.brightness, 30);
+            for moving in [&design, &paint_blue(&strip_running(&design), &[0])] {
+                assert_eq!((&moving.r#type, moving.speed, moving.carousel),
+                    (&Some(SegmentEffectType::Circulating), Some(7), Some(false)));
+            }
         }
+    }
+
+    #[test]
+    fn start_painting_stills_an_unknown_motion() {
+        let mut rule = painted_rule(true, "random", json!([50]), json!([RED, GREEN]));
+        rule["speed"] = json!(7);
+        assert_replaced(&raw_data(device(true, 0), json!(50), rule, haunted_mansion(false)), 1,
+            &[24, 49], &[RED, GREEN]);
     }
 
     #[test]

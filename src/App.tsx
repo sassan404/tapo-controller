@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
 import { HsvColor, HsvColorPicker } from 'react-colorful';
+import { Scenes } from './components/Scenes';
 import { ChangeError, SegmentStrip, segmentStyle } from './components/SegmentStrip';
 import { TitleBar } from './components/TitleBar';
 import { getStripChanges } from './stripChanges';
@@ -38,7 +39,7 @@ export default function App() {
   // Multi-device state
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
-  const [view, setView] = useState<'devices' | 'display' | 'edit'>('devices');
+  const [view, setView] = useState<'devices' | 'display' | 'edit' | 'scenes'>('devices');
   const [showAddDevice, setShowAddDevice] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [autoStart, setAutoStart] = useState(false);
@@ -59,7 +60,6 @@ export default function App() {
   const latestMode = useRef(mode);
   const colorTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
   const tempTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const powerChangeFailed = useRef(false);
   const latestLoad = useRef(0);
 
   /** The last Reconnect of each strip by IP address. */
@@ -242,16 +242,14 @@ export default function App() {
   const togglePower = async () => {
     if (!currentDevice) return;
     const newState = !currentDevice.device_on;
-    powerChangeFailed.current = !await getStripChanges(selectedDevice).sendWholeStripChange('device_power', { on: newState });
+    const powerChanged = await getStripChanges(selectedDevice).sendWholeStripChange('device_power', { on: newState });
     // Reloading an unreachable strip would only wait for it again, so the next read updates the button instead
-    if (!powerChangeFailed.current) await loadDevices();
+    if (powerChanged) await loadDevices();
   };
 
   const handlePowerRead = (ip: string, isOn: boolean) => {
-    const changeFailed = powerChangeFailed.current;
-    powerChangeFailed.current = false;
-    // A list that was loaded while the strip was unreachable does not know its power
-    setDevices(current => (current.some(device => device.ip === ip && (changeFailed || !device.connected))
+    // Scenes and colors turn the strip on, and an unreachable strip was listed without its power
+    setDevices(current => (current.some(device => device.ip === ip && (!device.connected || device.device_on !== isOn))
       ? current.map(device => (device.ip === ip ? { ...device, connected: true, device_on: isOn } : device))
       : current));
   };
@@ -582,7 +580,22 @@ export default function App() {
     );
   }
 
-  // Display and Edit views of the open device
+  const brightnessCard = (
+    <div className="bg-zinc-900/50 rounded-xl p-4">
+      <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center gap-2">
+          <Sun size={14} className="text-amber-400" />
+          <span className="text-sm text-zinc-400">Brightness</span>
+        </div>
+        <span className="text-base font-medium text-amber-400">{brightness}%</span>
+      </div>
+      <input type="range" min="1" max="100" value={brightness}
+        onChange={e => handleBrightness(Number(e.target.value))}
+        className="w-full brightness-slider" />
+    </div>
+  );
+
+  // Display, Edit and Scenes views of the open device
   return (
     <div className="h-screen flex flex-col bg-[#0a0a12]">
       <TitleBar />
@@ -607,7 +620,7 @@ export default function App() {
           {connectionProblem(openDevice)}
 
           <div className="flex gap-6 border-b border-zinc-800">
-            {(['display', 'edit'] as const).map(tab => (
+            {(['display', 'edit', 'scenes'] as const).map(tab => (
               <button key={tab} onClick={() => setView(tab)}
                 className={`pb-2 -mb-px border-b-2 text-sm font-medium capitalize transition-colors ${view === tab ? 'border-violet-500 text-white' : 'border-transparent text-zinc-400 hover:text-zinc-200'}`}>
                 {tab}
@@ -617,19 +630,7 @@ export default function App() {
 
           {view === 'edit' && (
             <>
-              {/* Brightness */}
-              <div className="bg-zinc-900/50 rounded-xl p-4">
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-2">
-                    <Sun size={14} className="text-amber-400" />
-                    <span className="text-sm text-zinc-400">Brightness</span>
-                  </div>
-                  <span className="text-base font-medium text-amber-400">{brightness}%</span>
-                </div>
-                <input type="range" min="1" max="100" value={brightness}
-                  onChange={e => handleBrightness(Number(e.target.value))}
-                  className="w-full brightness-slider" />
-              </div>
+              {brightnessCard}
 
               {/* Mode Tabs */}
               <div className="flex gap-1 p-1 bg-zinc-900/50 rounded-lg">
@@ -665,12 +666,19 @@ export default function App() {
           )}
 
           {/* Stays mounted while editing, as it also keeps the brightness slider up to date */}
-          <div className={view === 'display' || mode === 'segments' ? '' : 'hidden'}>
+          <div className={view !== 'edit' || mode === 'segments' ? '' : 'hidden'}>
             <SegmentStrip key={openDevice.ip} ip={openDevice.ip} brightness={brightness} onBrightnessRead={setBrightness}
               onPowerRead={isOn => handlePowerRead(openDevice.ip, isOn)} onReadFailed={() => handleReadFailed(openDevice.ip)}
               brush={view === 'edit' && mode === 'segments' ? brush : undefined} />
           </div>
           <ChangeError ip={openDevice.ip} />
+
+          {view === 'scenes' && (
+            <>
+              {brightnessCard}
+              <Scenes key={openDevice.ip} ip={openDevice.ip} />
+            </>
+          )}
 
           {view === 'edit' && (
             <>

@@ -10,6 +10,7 @@ interface SegmentView {
   segments: SegmentColor[];
   source: 'off' | 'segment_effect_rule' | 'lighting_effect' | 'solid';
   brightness: number;
+  effect_id: string | null;
   effect_name: string | null;
   animated: boolean;
   animation: SegmentAnimation | null;
@@ -66,8 +67,9 @@ function limitationReason(view: SegmentView) {
   // A color cycle without a motion can be painted, but not moved
   if (view.design) return 'This is a color cycle. Paint it or choose a color or white first to use a motion.';
   let running = 'A scene';
-  if (view.animation) running = view.animation.carousel_colors.length > 0 ? 'A color cycle' : 'An unknown motion';
-  return `${running} is running. "Start painting" replaces it with a still design.`;
+  if (view.animation) running = view.animation.carousel_colors.length > 0 ? 'A color cycle' : 'A motion';
+  const replacement = canAnimate(view.animation) ? 'a design that keeps the motion' : 'a still design';
+  return `${running} is running. "Start painting" replaces it with ${replacement}.`;
 }
 
 function pointerPoint(event: React.PointerEvent<HTMLDivElement>): GridPoint {
@@ -250,7 +252,7 @@ export function SegmentStrip({ ip, brush, brightness, onBrightnessRead, onPowerR
         if (stopped || changes.getState().busy) return;
         setView(latestView);
         setReadFailed(false);
-        changes.confirmRead(latestView.design);
+        changes.confirmRead(latestView);
         onBrightnessRead(latestView.brightness);
         onPowerRead(latestView.source !== 'off');
       } catch {

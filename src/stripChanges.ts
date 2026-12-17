@@ -23,6 +23,7 @@ const WHOLE_STRIP_ACTIONS = {
   device_color: 'Changing the color',
   device_temperature: 'Changing the white',
   start_painting: 'Starting to paint',
+  start_scene: 'Starting the scene',
 };
 
 function isSameColor(first: Brush, second: Brush) {
@@ -31,11 +32,24 @@ function isSameColor(first: Brush, second: Brush) {
     && first.brightness === second.brightness;
 }
 
+/** The parts of a read that matter for the changes. */
+interface StripRead {
+  design: Brush[] | null;
+  effect_id: string | null;
+  segment_count: number;
+}
+
 interface StripChangesState {
   /** Painted colors by position, counting from 0, that no read has confirmed yet. */
   unconfirmed: ReadonlyMap<number, Brush>;
   /** The newest choice that no read has confirmed yet. */
   unconfirmedMotion: MotionChoice | null;
+  /** The key of the newest scene that no read has confirmed yet. */
+  unconfirmedScene: string | null;
+  /** From the last read, as is `hasSegments`. */
+  runningEffectId: string | null;
+  /** Null before the first read. */
+  hasSegments: boolean | null;
   /** Whether changes are being sent or waiting. A read from this time can be outdated. */
   busy: boolean;
   changeError: string;
@@ -50,6 +64,11 @@ class StripChanges {
   private waitingStrokes = new Map<number, Brush>();
   private sentMotion: MotionChoice | null = null;
   private waitingMotion: MotionChoice | null = null;
+  private sentScene: string | null = null;
+  private waitingScene: string | null = null;
+  private sendingScenes = false;
+  private runningEffectId: string | null = null;
+  private hasSegments: boolean | null = null;
   private sendingChanges = false;
   private waitingBrightness: number | null = null;
   private brightnessRequests: Promise<void> | null = null;
@@ -70,7 +89,10 @@ class StripChanges {
     return {
       unconfirmed: new Map([...this.sentStrokes, ...this.waitingStrokes]),
       unconfirmedMotion: this.waitingMotion ?? this.sentMotion,
-      busy: this.sendingChanges || this.brightnessRequests !== null || this.wholeStripRequestCount > 0,
+      unconfirmedScene: this.waitingScene ?? this.sentScene,
+      runningEffectId: this.runningEffectId,
+      hasSegments: this.hasSegments,
+      busy: this.sendingChanges || this.sendingScenes || this.brightnessRequests !== null || this.wholeStripRequestCount > 0,
       changeError: this.changeError,
       readNeeded: this.readNeeded,
       canUndo: this.undoSteps.length > 0,
@@ -108,6 +130,14 @@ class StripChanges {
     this.publish();
   }
 
+  /** Replaces a scene that is still waiting. */
+  startScene(key: string) {
+    this.dropWaitingChanges();
+    this.waitingScene = key;
+    if (!this.sendingScenes) this.sendScenes();
+    this.publish();
+  }
+
   setBrightness(brightness: number) {
     this.changeError = '';
     this.waitingBrightness = brightness;
@@ -137,13 +167,14 @@ class StripChanges {
   dropWaitingChanges() {
     this.waitingStrokes = new Map();
     this.waitingMotion = null;
+    this.waitingScene = null;
     this.undoSteps = [];
     this.changeError = '';
     this.publish();
   }
 
   /** Call it after a read that did not overlap with any change. */
-  confirmRead(design: Brush[] | null) {
+  confirmRead({ design, effect_id: effectId, segment_count: segmentCount }: StripRead) {
     const expectedDesign = this.expectedDesign();
     const isExpected = design && expectedDesign && design.length === expectedDesign.length
       && design.every((color, position) => isSameColor(color, expectedDesign[position]));
@@ -151,6 +182,9 @@ class StripChanges {
     this.readDesign = design;
     this.sentStrokes = new Map();
     this.sentMotion = null;
+    this.sentScene = null;
+    this.runningEffectId = effectId;
+    this.hasSegments = segmentCount > 1;
     this.readNeeded = false;
     this.publish();
   }
@@ -202,6 +236,18 @@ class StripChanges {
       this.readNeeded = true;
     }
     this.sendingChanges = false;
+    this.publish();
+  }
+
+  private async sendScenes() {
+    this.sendingScenes = true;
+    while (this.waitingScene) {
+      this.sentScene = this.waitingScene;
+      // Also clears the waiting scene
+      const started = await this.sendWholeStripChange('start_scene', { key: this.sentScene });
+      if (!started) this.sentScene = null;
+    }
+    this.sendingScenes = false;
     this.publish();
   }
 

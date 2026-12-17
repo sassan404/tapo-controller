@@ -32,7 +32,8 @@
 - **Segment Display** - Live view of each segment's color, with a preview of custom animations (L920/L930)
 - **Segment Painting** - Pick a color, a darker shade or Off, then click or drag across segments, or paint them all, also while a motion runs (L920/L930)
 - **Undo** - Take back up to 50 strokes with a button or Ctrl+Z
-- **Scenes to Designs** - Turn a running scene or color cycle into a still design to paint on (L920/L930)
+- **Scenes** - Start the 72 built-in scenes of the Tapo app with one click, at the current brightness (L920/L930)
+- **Scenes to Designs** - Turn a running scene into a still design to paint on, or a color cycle into one that keeps its motion (L920/L930)
 - **Motions** - Make the painted design flicker, breathe, circulate, chase, bloom or stack at 10 speeds (L920/L930)
 - **White Temperature** - Warm to cool white (2500K-6500K)
 - **Quick Colors** - 8 preset colors for instant access
@@ -134,7 +135,7 @@ tapo-controller/
 │   ├── App.tsx            # Main application component
 │   ├── segmentAnimation.ts # Estimated motion of custom effects
 │   ├── stripChanges.ts    # Sends changes to a strip one at a time
-│   ├── components/        # UI components (TitleBar, SegmentStrip, MotionControls)
+│   ├── components/        # UI components (TitleBar, SegmentStrip, MotionControls, Scenes)
 │   └── styles/            # Tailwind CSS styles
 ├── src-tauri/             # Tauri + Rust backend
 │   ├── src/
@@ -142,6 +143,7 @@ tapo-controller/
 │   │   ├── commands.rs    # Tauri command handlers (IPC API)
 │   │   ├── device.rs      # Tapo device abstraction (L900/L920/L930)
 │   │   ├── session.rs     # Renews expired sessions, stops after a refused login
+│   │   ├── scenes.rs      # Lists and starts the built-in scenes
 │   │   ├── segments.rs    # Converts segment data, paints and moves segments
 │   │   ├── storage.rs     # JSON persistence (devices, presets, schedules)
 │   │   ├── scheduler.rs   # Cron-based schedule execution
