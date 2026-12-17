@@ -59,17 +59,20 @@ const MAXIMUM_DISPLAY_COLORS: usize = 4;
 /// Hue, saturation, brightness and 0, as the strip stores them. All 0 is off.
 type SegmentState = [u16; 4];
 
+const OFF: SegmentState = [0, 0, 0, 0];
+
 /// Builds the design that gives the chosen positions, counting from 0, a new color
-/// and keeps the other segments and the overall brightness.
+/// and keeps the other segments and the overall brightness. Brightness 0 turns them off.
 pub fn paint_segments(
     raw: &RawSegmentData,
     positions: &[usize],
     hue: u16,
     saturation: u16,
+    brightness: u16,
 ) -> Result<SegmentEffect, String> {
-    let (mut segment_states, brightness) = read_paintable_states(raw)?;
-    if hue > 360 || saturation > 100 {
-        return Err(format!("Invalid color: hue {}, saturation {}", hue, saturation));
+    let (mut segment_states, overall_brightness) = read_paintable_states(raw)?;
+    if hue > 360 || saturation > 100 || brightness > 100 {
+        return Err(format!("Invalid color: hue {}, saturation {}, brightness {}", hue, saturation, brightness));
     }
     if positions.is_empty() {
         return Err("No segment chosen".to_string());
@@ -77,7 +80,11 @@ pub fn paint_segments(
     for &position in positions {
         let segment_state = segment_states.get_mut(position)
             .ok_or_else(|| format!("The strip has no segment {}", position.saturating_add(1)))?;
-        *segment_state = [hue, saturation, 100, 0];
+        *segment_state = [hue, saturation, brightness, 0];
+    }
+    // One state for off, so that neighboring off segments merge into one band
+    for state in segment_states.iter_mut().filter(|state| state[2] == 0) {
+        *state = OFF;
     }
 
     let mut band_ends = Vec::new();
@@ -94,7 +101,7 @@ pub fn paint_segments(
         }
     }
 
-    Ok(SegmentEffect::new(PAINTED_DESIGN_NAME, SegmentEffectType::None, true, true, brightness, display_colors)
+    Ok(SegmentEffect::new(PAINTED_DESIGN_NAME, SegmentEffectType::None, true, true, overall_brightness, display_colors)
         .with_id(PAINTED_DESIGN_ID)
         .with_segments(band_ends)
         .with_states(band_states))
@@ -475,7 +482,6 @@ mod tests {
     const RED: SegmentState = [0, 100, 100, 0];
     const GREEN: SegmentState = [120, 100, 100, 0];
     const BLUE: SegmentState = [240, 100, 100, 0];
-    const OFF: SegmentState = [0, 0, 0, 0];
 
     fn still_design(segments: Value, states: Value) -> RawSegmentData {
         raw_data(device(true, 0), json!(50), painted_rule(true, "none", segments, states), haunted_mansion(false))
@@ -483,7 +489,7 @@ mod tests {
 
     fn paint_blue(raw: &RawSegmentData, positions: &[usize]) -> SegmentEffect {
         assert!(build_segment_view(raw).paintable);
-        paint_segments(raw, positions, 240, 100).unwrap()
+        paint_segments(raw, positions, 240, 100, 100).unwrap()
     }
 
     fn assert_bands(design: &SegmentEffect, band_ends: &[u8], states: &[SegmentState]) {
@@ -492,7 +498,7 @@ mod tests {
     }
 
     fn assert_not_paintable(raw: &RawSegmentData, reason: &str) {
-        assert_eq!(paint_segments(raw, &[0], 240, 100), Err(reason.to_string()));
+        assert_eq!(paint_segments(raw, &[0], 240, 100, 100), Err(reason.to_string()));
         assert!(!build_segment_view(raw).paintable);
     }
 
@@ -565,6 +571,46 @@ mod tests {
     }
 
     #[test]
+    fn painting_a_darker_shade_keeps_the_overall_brightness() {
+        let mut rule = painted_rule(true, "none", json!([49]), json!([RED]));
+        rule["brightness"] = json!(50);
+        let red = raw_data(device(true, 0), json!(50), rule, haunted_mansion(false));
+        let painted = paint_segments(&red, &[0], 240, 100, 30).unwrap();
+        assert_bands(&painted, &[0, 49], &[[240, 100, 30, 0], RED]);
+        assert_eq!(painted.brightness, 50);
+    }
+
+    #[test]
+    fn segments_turned_off_merge_with_off_neighbors() {
+        let design = still_design(json!([9, 19, 29, 49]), json!([RED, OFF, [200, 50, 0, 0], BLUE]));
+        for (hue, saturation) in [(0, 0), (240, 100), (360, 1)] {
+            let painted = paint_segments(&design, &[9, 30], hue, saturation, 0).unwrap();
+            assert_bands(&painted, &[8, 30, 49], &[RED, OFF, BLUE]);
+            assert_eq!(painted.display_colors, vec![RED, BLUE]);
+        }
+    }
+
+    #[test]
+    fn painting_every_segment_gives_one_band() {
+        let design = still_design(json!([9, 19, 49]), json!([RED, GREEN, OFF]));
+        let every_position: Vec<usize> = (0..50).collect();
+        assert_bands(&paint_blue(&design, &every_position), &[49], &[BLUE]);
+    }
+
+    #[test]
+    fn every_segment_can_be_off_and_painted_again() {
+        let every_position: Vec<usize> = (0..50).collect();
+        let all_off = paint_segments(&still_design(json!([49]), json!([RED])), &every_position, 240, 100, 0).unwrap();
+        assert_bands(&all_off, &[49], &[OFF]);
+        assert!(all_off.display_colors.is_empty());
+
+        let rule = serde_json::to_value(&all_off).unwrap();
+        let raw = raw_data(device(true, 0), json!(50), rule, haunted_mansion(false));
+        assert_eq!(build_segment_view(&raw).segments, vec![DARK; 50]);
+        assert_bands(&paint_blue(&raw, &[24]), &[23, 24, 49], &[OFF, BLUE, OFF]);
+    }
+
+    #[test]
     fn painting_needs_a_lit_strip_without_motion_or_scene() {
         let running = |rule, effect| raw_data(device(true, 0), json!(50), rule, effect);
         assert_not_paintable(&raw_data(device(false, 0), json!(50), Value::Null, Value::Null), "The strip is off");
@@ -580,11 +626,12 @@ mod tests {
     #[test]
     fn painting_rejects_invalid_positions_and_colors() {
         let red = still_design(json!([49]), json!([RED]));
-        assert!(paint_segments(&red, &[], 240, 100).is_err());
-        assert!(paint_segments(&red, &[50], 240, 100).is_err());
-        assert!(paint_segments(&red, &[0, 50], 240, 100).is_err());
-        assert!(paint_segments(&red, &[0], 361, 100).is_err());
-        assert!(paint_segments(&red, &[0], 240, 101).is_err());
-        assert!(paint_segments(&red, &[0], 360, 100).is_ok());
+        assert!(paint_segments(&red, &[], 240, 100, 100).is_err());
+        assert!(paint_segments(&red, &[50], 240, 100, 100).is_err());
+        assert!(paint_segments(&red, &[0, 50], 240, 100, 100).is_err());
+        assert!(paint_segments(&red, &[0], 361, 100, 100).is_err());
+        assert!(paint_segments(&red, &[0], 240, 101, 100).is_err());
+        assert!(paint_segments(&red, &[0], 240, 100, 101).is_err());
+        assert!(paint_segments(&red, &[0], 360, 100, 100).is_ok());
     }
 }

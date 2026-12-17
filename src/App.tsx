@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
 import { HsvColor, HsvColorPicker } from 'react-colorful';
-import { SegmentStrip } from './components/SegmentStrip';
+import { SegmentStrip, segmentStyle } from './components/SegmentStrip';
 import { TitleBar } from './components/TitleBar';
 import { Power, Sun, Wifi, Lock, Mail, Loader2, LogOut, Thermometer, Sparkles, Search, Plus, Trash2, RefreshCw, ChevronLeft, Settings } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
@@ -43,7 +43,15 @@ export default function App() {
   const [brightness, setBrightness] = useState(100);
   const [colorTemp, setColorTemp] = useState(4000);
   const [mode, setMode] = useState<'color' | 'white' | 'segments'>('color');
+  const [offBrushChosen, setOffBrushChosen] = useState(false);
+  const brush = {
+    hue: Math.round(color.h),
+    saturation: Math.round(color.s),
+    brightness: offBrushChosen ? 0 : Math.round(color.v),
+  };
+  const brushIsOff = brush.brightness === 0;
 
+  const latestMode = useRef(mode);
   const colorTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
   const brightnessTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
   const brightnessChangedAt = useRef(0);
@@ -95,7 +103,8 @@ export default function App() {
       if (device && device.connected) {
         invoke<{ hue: number | null; saturation: number | null }>('device_info', { ip: selectedDevice })
           .then(info => {
-            if (info.hue !== null) {
+            // In Segments mode the picked color is the brush
+            if (info.hue !== null && latestMode.current !== 'segments') {
               setColor(c => ({ ...c, h: info.hue!, s: info.saturation! }));
             }
           })
@@ -231,11 +240,13 @@ export default function App() {
     // A delayed update would recolor the whole strip after the switch
     clearTimeout(colorTimeout.current);
     clearTimeout(tempTimeout.current);
+    latestMode.current = newMode;
     setMode(newMode);
   };
 
   const handleColorChange = (newColor: HsvColor) => {
     setColor(newColor);
+    setOffBrushChosen(false);
     if (mode === 'segments') return;
     clearTimeout(colorTimeout.current);
     colorTimeout.current = setTimeout(async () => {
@@ -263,7 +274,8 @@ export default function App() {
   ];
 
   const applyQuickColor = async (h: number, s: number) => {
-    setColor({ ...color, h, s });
+    setColor({ h, s, v: mode === 'segments' ? 100 : color.v });
+    setOffBrushChosen(false);
     if (mode === 'segments') return;
     await invoke('device_color', { req: { hue: h, saturation: s, ip: selectedDevice } });
   };
@@ -563,13 +575,28 @@ export default function App() {
                   Segments
                 </button>
               </div>
+
+              {mode === 'segments' && (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <div className="w-8 h-8 rounded-lg bg-zinc-800 border border-zinc-700 overflow-hidden">
+                      <div className="h-full" style={segmentStyle(brush, 1)} />
+                    </div>
+                    <span className="text-sm text-zinc-400">Brush: {brushIsOff ? 'Off' : `${brush.brightness}%`}</span>
+                  </div>
+                  <button onClick={() => setOffBrushChosen(true)} aria-pressed={brushIsOff}
+                    className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${brushIsOff ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700'}`}>
+                    Off
+                  </button>
+                </div>
+              )}
             </>
           )}
 
           {/* Stays mounted while editing, as it also keeps the brightness slider up to date */}
           <div className={view === 'display' || mode === 'segments' ? '' : 'hidden'}>
             <SegmentStrip key={openDevice.ip} ip={openDevice.ip} onBrightnessRead={handleBrightnessRead}
-              paintColor={view === 'edit' && mode === 'segments' ? { hue: Math.round(color.h), saturation: Math.round(color.s) } : undefined} />
+              brush={view === 'edit' && mode === 'segments' ? brush : undefined} />
           </div>
 
           {view === 'edit' && (
@@ -577,7 +604,8 @@ export default function App() {
               {mode !== 'white' ? (
                 <>
                   <div className="bg-zinc-900/50 rounded-xl p-4">
-                    <HsvColorPicker color={color} onChange={handleColorChange} />
+                    {/* Pressing the color that is already picked does not call onChange */}
+                    <HsvColorPicker color={color} onChange={handleColorChange} onPointerDown={() => setOffBrushChosen(false)} />
                   </div>
                   <div className="grid grid-cols-8 gap-2">
                     {quickColors.map((c, i) => (

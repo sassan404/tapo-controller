@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Palette } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { animateSegments, canAnimate, SegmentAnimation, SegmentColor } from '../segmentAnimation';
@@ -14,15 +14,34 @@ interface SegmentView {
   paintable: boolean;
 }
 
-interface PaintColor {
+interface Brush {
   hue: number;
   saturation: number;
+  /** 0 turns segments off. */
+  brightness: number;
+}
+
+interface Stroke {
+  /** Counting from 0. */
+  positions: number[];
+  brush: Brush;
+}
+
+/** Relative to the grid, so that scrolling during a stroke does no harm. */
+interface GridPoint {
+  left: number;
+  top: number;
+}
+
+interface ActiveStroke extends Stroke {
+  pointerId: number;
+  lastPoint: GridPoint;
 }
 
 const REFRESH_DELAY_MILLISECONDS = 2000;
 const FRAME_MILLISECONDS = 50;
 
-function segmentStyle(segment: SegmentColor, level: number) {
+export function segmentStyle(segment: SegmentColor, level: number) {
   if (segment.brightness === 0) return undefined;
   const backgroundColor = 'color_temp' in segment
     ? `hsl(30, 100%, ${65 + ((segment.color_temp - 2500) / 4000) * 33}%)`
@@ -37,12 +56,35 @@ function notPaintableReason(view: SegmentView) {
   return `A ${view.animation ? 'motion' : 'scene'} is running. Choose a color or white first to paint segments.`;
 }
 
-function SegmentCells({ segments, animation, disabled, onPaint }: {
+function pointerPoint(event: React.PointerEvent<HTMLDivElement>): GridPoint {
+  const gridBounds = event.currentTarget.getBoundingClientRect();
+  return { left: event.clientX - gridBounds.left, top: event.clientY - gridBounds.top };
+}
+
+/** Finds the cells on the straight line between two points, checking it at every pixel. */
+function positionsOnLine(grid: HTMLDivElement, start: GridPoint, end: GridPoint): number[] {
+  const stepCount = Math.max(1, Math.ceil(Math.hypot(end.left - start.left, end.top - start.top)));
+  const linePoints = Array.from({ length: stepCount + 1 }, (_, step) => ({
+    left: start.left + ((end.left - start.left) * step) / stepCount,
+    top: start.top + ((end.top - start.top) * step) / stepCount,
+  }));
+  return (Array.from(grid.children) as HTMLElement[]).flatMap((cell, position) => {
+    const { offsetLeft, offsetTop, offsetWidth, offsetHeight } = cell;
+    const isOnLine = linePoints.some(({ left, top }) =>
+      left >= offsetLeft && left < offsetLeft + offsetWidth && top >= offsetTop && top < offsetTop + offsetHeight);
+    return isOnLine ? [position] : [];
+  });
+}
+
+function SegmentCells({ segments, animation, disabled, brush, sentStroke, onPaint }: {
   segments: SegmentColor[];
   animation: SegmentAnimation | null;
   disabled: boolean;
-  /** Makes the segments clickable. Positions count from 0. */
-  onPaint?: (position: number) => void;
+  /** Makes the segments paintable. */
+  brush?: Brush;
+  /** Shown until the strip has been read again. */
+  sentStroke: Stroke | null;
+  onPaint: (stroke: Stroke) => void;
 }) {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const motion = canAnimate(animation) ? animation.motion : null;
@@ -56,19 +98,75 @@ function SegmentCells({ segments, animation, disabled, onPaint }: {
     return () => clearInterval(frames);
   }, [motion]);
 
+  // The ref is always current, while the state can lag behind fast pointer events
+  const activeStroke = useRef<ActiveStroke | null>(null);
+  const [shownActiveStroke, setShownActiveStroke] = useState<ActiveStroke | null>(null);
+  const shownStroke = shownActiveStroke ?? sentStroke;
+  const strokeIsActive = shownActiveStroke !== null;
+  const canPaint = brush !== undefined && !disabled;
+
+  const updateActiveStroke = (stroke: ActiveStroke | null) => {
+    activeStroke.current = stroke;
+    setShownActiveStroke(stroke);
+  };
+  const discardStroke = () => updateActiveStroke(null);
+
+  useLayoutEffect(() => {
+    if (!canPaint) discardStroke();
+  }, [canPaint]);
+
+  useEffect(() => {
+    if (!strokeIsActive) return;
+    const discardOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') discardStroke();
+    };
+    window.addEventListener('keydown', discardOnEscape);
+    return () => window.removeEventListener('keydown', discardOnEscape);
+  }, [strokeIsActive]);
+
+  const startStroke = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!brush || disabled || activeStroke.current || event.button !== 0 || !event.isPrimary) return;
+    const point = pointerPoint(event);
+    const positions = positionsOnLine(event.currentTarget, point, point);
+    if (positions.length === 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    updateActiveStroke({ positions, brush, pointerId: event.pointerId, lastPoint: point });
+  };
+
+  const continueStroke = (event: React.PointerEvent<HTMLDivElement>) => {
+    const stroke = activeStroke.current;
+    if (!stroke || event.pointerId !== stroke.pointerId) return;
+    const point = pointerPoint(event);
+    const newPositions = positionsOnLine(event.currentTarget, stroke.lastPoint, point);
+    const positions = [...new Set([...stroke.positions, ...newPositions])];
+    // Releasing the main button while another one is held is a move, not a pointerup
+    const mainButtonHeld = (event.buttons & 1) !== 0;
+    if (mainButtonHeld) {
+      updateActiveStroke({ ...stroke, positions, lastPoint: point });
+    } else {
+      discardStroke();
+      onPaint({ positions, brush: stroke.brush });
+    }
+  };
+
   const shownSegments = canAnimate(animation)
     ? animateSegments(segments, animation, elapsedSeconds)
     : segments.map(color => ({ color, level: 1 }));
 
   return (
-    <div className={`mt-3 grid gap-1 ${segments.length === 1 ? 'grid-cols-1' : 'grid-cols-10 md:grid-cols-[repeat(25,minmax(0,1fr))]'}`}>
+    <div onPointerDown={startStroke} onPointerMove={continueStroke} onPointerUp={continueStroke}
+      onPointerCancel={discardStroke} onLostPointerCapture={discardStroke}
+      className={`relative mt-3 grid gap-1 ${brush ? 'touch-none' : ''} ${segments.length === 1 ? 'grid-cols-1' : 'grid-cols-10 md:grid-cols-[repeat(25,minmax(0,1fr))]'}`}>
       {shownSegments.map(({ color, level }, index) => {
-        const cellClassName = 'h-5 md:h-12 rounded bg-zinc-800 overflow-hidden';
-        const fill = <span className="block h-full" style={segmentStyle(color, level)} />;
-        return onPaint ? (
+        const strokeBrush = shownStroke?.positions.includes(index) ? shownStroke.brush : null;
+        const cellClassName = `h-5 md:h-12 rounded bg-zinc-800 overflow-hidden ${strokeBrush ? 'ring-2 ring-white' : ''}`;
+        const fill = <span className="block h-full" style={strokeBrush ? segmentStyle(strokeBrush, 1) : segmentStyle(color, level)} />;
+        return brush ? (
           <button key={index} type="button" aria-label={`Paint segment ${index + 1}`} title={`Paint segment ${index + 1}`}
-            disabled={disabled} onClick={() => onPaint(index)}
-            className={`${cellClassName} enabled:hover:ring-2 ring-violet-400 disabled:cursor-not-allowed`}>
+            disabled={disabled}
+            // Only for the keyboard (detail 0), as strokes handle the pointer
+            onClick={event => { if (event.detail === 0) onPaint({ positions: [index], brush }); }}
+            className={`${cellClassName} ${strokeBrush ? '' : 'enabled:hover:ring-2 ring-violet-400'} disabled:cursor-not-allowed`}>
             {fill}
           </button>
         ) : (
@@ -80,16 +178,17 @@ function SegmentCells({ segments, animation, disabled, onPaint }: {
 }
 
 /** Shows the strip's segment colors. Render it with the device's ip as key. */
-export function SegmentStrip({ ip, paintColor, onBrightnessRead }: {
+export function SegmentStrip({ ip, brush, onBrightnessRead }: {
   ip: string;
-  /** Makes the segments clickable, to paint them with this color. */
-  paintColor?: PaintColor;
+  /** Makes the segments paintable with this brush. */
+  brush?: Brush;
   onBrightnessRead: (brightness: number) => void;
 }) {
   const [view, setView] = useState<SegmentView | null>(null);
   const [readFailed, setReadFailed] = useState(false);
   const [painting, setPainting] = useState(false);
   const [viewOutdated, setViewOutdated] = useState(false);
+  const [sentStroke, setSentStroke] = useState<Stroke | null>(null);
   const [paintError, setPaintError] = useState('');
 
   // Painting stops the reads, which also ignores a running one, and then starts them again
@@ -109,6 +208,7 @@ export function SegmentStrip({ ip, paintColor, onBrightnessRead }: {
         setView(latestView);
         setReadFailed(false);
         setViewOutdated(false);
+        setSentStroke(null);
       } catch {
         if (stopped) return;
         setReadFailed(true);
@@ -131,20 +231,24 @@ export function SegmentStrip({ ip, paintColor, onBrightnessRead }: {
     if (view) onBrightnessRead(view.brightness);
   }, [view]);
 
-  const paintSegment = async (position: number) => {
+  const paintStroke = async (stroke: Stroke) => {
     setPaintError('');
+    setSentStroke(stroke);
     setViewOutdated(true);
     setPainting(true);
     try {
-      await invoke('paint_segments', { req: { positions: [position], ...paintColor, ip } });
+      await invoke('paint_segments', { req: { positions: stroke.positions, ...stroke.brush, ip } });
     } catch (error) {
       setPaintError(String(error));
+      setSentStroke(null);
     } finally {
       setPainting(false);
     }
   };
 
   if (!view && !readFailed) return null;
+
+  const segmentsDisabled = !view?.paintable || viewOutdated;
 
   return (
     <div className="bg-zinc-900/50 rounded-xl p-4">
@@ -166,10 +270,17 @@ export function SegmentStrip({ ip, paintColor, onBrightnessRead }: {
       </div>
       {view && (
         <SegmentCells segments={view.segments} animation={view.animation}
-          disabled={!view.paintable || viewOutdated} onPaint={paintColor && paintSegment} />
+          disabled={segmentsDisabled} brush={brush} sentStroke={sentStroke} onPaint={paintStroke} />
       )}
-      {paintColor && view && !view.paintable && <p className="mt-3 text-xs text-zinc-400">{notPaintableReason(view)}</p>}
-      {paintColor && paintError && <p role="alert" className="mt-3 text-xs text-red-400">Painting failed: {paintError}</p>}
+      {brush && view && (
+        <button type="button" disabled={segmentsDisabled}
+          onClick={() => paintStroke({ positions: view.segments.map((_, position) => position), brush })}
+          className="mt-3 w-full py-2 text-sm text-zinc-400 enabled:hover:text-violet-400 border border-zinc-800 enabled:hover:border-zinc-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+          {brush.brightness === 0 ? 'Turn all off' : 'Paint all'}
+        </button>
+      )}
+      {brush && view && !view.paintable && <p className="mt-3 text-xs text-zinc-400">{notPaintableReason(view)}</p>}
+      {brush && paintError && <p role="alert" className="mt-3 text-xs text-red-400">Painting failed: {paintError}</p>}
     </div>
   );
 }

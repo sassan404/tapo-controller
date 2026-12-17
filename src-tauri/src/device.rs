@@ -248,8 +248,14 @@ impl TapoDevice {
     }
 
     /// Colors the segments at the given positions, counting from 0, and keeps the others.
-    pub async fn paint_segments(&self, positions: &[usize], hue: u16, saturation: u16) -> Result<(), String> {
-        let design = paint_segments(&self.get_raw_segment_data().await?, positions, hue, saturation)?;
+    pub async fn paint_segments(
+        &self,
+        positions: &[usize],
+        hue: u16,
+        saturation: u16,
+        brightness: u16,
+    ) -> Result<(), String> {
+        let design = paint_segments(&self.get_raw_segment_data().await?, positions, hue, saturation, brightness)?;
         match &self.handle {
             Some(DeviceHandle::Rgbic(strip)) => strip.set_segment_effect(design).await.map_err(|error| format!("{}", error)),
             Some(DeviceHandle::Rgb(_)) => Err("This strip has no segment support".to_string()),

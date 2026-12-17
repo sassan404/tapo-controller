@@ -57,6 +57,8 @@ pub struct PaintSegmentsRequest {
     positions: Vec<usize>,
     hue: u16,
     saturation: u16,
+    /// 0 to 100, for the painted segments only. 0 turns them off.
+    brightness: u16,
     ip: Option<String>,
 }
 
@@ -368,7 +370,7 @@ pub async fn paint_segments(
 
     match device {
         Some(device) => {
-            device.paint_segments(&req.positions, req.hue, req.saturation).await?;
+            device.paint_segments(&req.positions, req.hue, req.saturation, req.brightness).await?;
             Ok(SuccessResponse { success: true })
         }
         None => Err("Not connected to device".to_string()),
