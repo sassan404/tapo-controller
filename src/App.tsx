@@ -42,9 +42,9 @@ export default function App() {
   const [colorTemp, setColorTemp] = useState(4000);
   const [mode, setMode] = useState<'color' | 'white'>('color');
 
-  const colorTimeout = useRef<ReturnType<typeof setTimeout>>();
-  const brightnessTimeout = useRef<ReturnType<typeof setTimeout>>();
-  const tempTimeout = useRef<ReturnType<typeof setTimeout>>();
+  const colorTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const brightnessTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const tempTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const loadDevices = async () => {
     try {
