@@ -28,7 +28,8 @@
 ## Features
 
 - **Color Control** - Full HSV color picker with real-time preview
-- **Brightness** - Smooth brightness adjustment (1-100%)
+- **Brightness** - Smooth brightness adjustment (1-100%) that keeps effects running
+- **Segment Display** - Live view of each segment's color, with a preview of custom animations (L920/L930)
 - **White Temperature** - Warm to cool white (2500K-6500K)
 - **Quick Colors** - 8 preset colors for instant access
 - **Custom Presets** - Save and apply your favorite color/brightness combinations
@@ -115,17 +116,20 @@ You can also use **Device Discovery** to scan your local network instead of ente
 tapo-controller/
 ├── src/                   # React frontend (TypeScript)
 │   ├── App.tsx            # Main application component
-│   ├── components/        # UI components (TitleBar, etc.)
+│   ├── segmentAnimation.ts # Estimated motion of custom effects
+│   ├── components/        # UI components (TitleBar, SegmentStrip)
 │   └── styles/            # Tailwind CSS styles
 ├── src-tauri/             # Tauri + Rust backend
 │   ├── src/
 │   │   ├── lib.rs         # App setup, tray, auto-reconnect
 │   │   ├── commands.rs    # Tauri command handlers (IPC API)
 │   │   ├── device.rs      # Tapo device abstraction (L900/L920/L930)
+│   │   ├── segments.rs    # Converts segment data for display
 │   │   ├── storage.rs     # JSON persistence (devices, presets, schedules)
 │   │   ├── scheduler.rs   # Cron-based schedule execution
 │   │   ├── discovery.rs   # Local network device scanning
 │   │   └── credentials.rs # OS keychain integration
+│   ├── vendor/            # Patched tapo crate, see its README
 │   └── tauri.conf.json    # Tauri app configuration
 ├── docs/                  # Screenshots
 └── package.json           # Frontend dependencies & scripts

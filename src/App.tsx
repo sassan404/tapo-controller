@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
 import { HsvColor, HsvColorPicker } from 'react-colorful';
+import { SegmentStrip } from './components/SegmentStrip';
 import { TitleBar } from './components/TitleBar';
 import { Power, Sun, Wifi, Lock, Mail, Loader2, LogOut, Thermometer, Sparkles, Search, Plus, Trash2, RefreshCw, ChevronLeft, Settings } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
@@ -32,6 +33,7 @@ export default function App() {
   // Multi-device state
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
+  const [view, setView] = useState<'devices' | 'display' | 'edit'>('devices');
   const [showAddDevice, setShowAddDevice] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [autoStart, setAutoStart] = useState(false);
@@ -44,6 +46,7 @@ export default function App() {
 
   const colorTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
   const brightnessTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const brightnessChangedAt = useRef(0);
   const tempTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const loadDevices = async () => {
@@ -90,9 +93,8 @@ export default function App() {
     if (selectedDevice) {
       const device = devices.find(d => d.ip === selectedDevice);
       if (device && device.connected) {
-        invoke<{ brightness: number; hue: number | null; saturation: number | null }>('device_info', { ip: selectedDevice })
+        invoke<{ hue: number | null; saturation: number | null }>('device_info', { ip: selectedDevice })
           .then(info => {
-            setBrightness(info.brightness || 100);
             if (info.hue !== null) {
               setColor(c => ({ ...c, h: info.hue!, s: info.saturation! }));
             }
@@ -143,6 +145,7 @@ export default function App() {
     setLoggedIn(false);
     setDevices([]);
     setSelectedDevice(null);
+    setView('devices');
   };
 
   const toggleAutoStart = async () => {
@@ -196,6 +199,12 @@ export default function App() {
   };
 
   const currentDevice = devices.find(d => d.ip === selectedDevice);
+  const openDevice = view !== 'devices' && currentDevice?.connected ? currentDevice : null;
+
+  const showDevices = () => {
+    setView('devices');
+    loadDevices();
+  };
 
   const togglePower = async () => {
     if (!currentDevice) return;
@@ -204,8 +213,14 @@ export default function App() {
     await loadDevices();
   };
 
+  const handleBrightnessRead = (stripBrightness: number) => {
+    // A read from just before a slider change would move the slider back
+    if (Date.now() - brightnessChangedAt.current > 3000) setBrightness(stripBrightness);
+  };
+
   const handleBrightness = (val: number) => {
     setBrightness(val);
+    brightnessChangedAt.current = Date.now();
     clearTimeout(brightnessTimeout.current);
     brightnessTimeout.current = setTimeout(async () => {
       await invoke('device_brightness', { req: { value: val, ip: selectedDevice } });
@@ -300,7 +315,7 @@ export default function App() {
     return (
       <div className="h-screen flex flex-col bg-[#0a0a12]">
         <TitleBar />
-        <div className="flex-1 flex flex-col p-4">
+        <div className="flex-1 flex flex-col w-full max-w-lg mx-auto p-4 md:p-6">
           <button onClick={() => setShowSettings(false)} className="flex items-center gap-1 text-zinc-400 hover:text-white mb-4">
             <ChevronLeft size={16} /> Back
           </button>
@@ -329,7 +344,7 @@ export default function App() {
     return (
       <div className="h-screen flex flex-col bg-[#0a0a12]">
         <TitleBar />
-        <div className="flex-1 flex flex-col p-4">
+        <div className="flex-1 flex flex-col w-full max-w-lg mx-auto p-4 md:p-6">
           {!isFirstDevice && (
             <button onClick={() => setShowAddDevice(false)} className="flex items-center gap-1 text-zinc-400 hover:text-white mb-4">
               <ChevronLeft size={16} /> Back
@@ -396,99 +411,134 @@ export default function App() {
     );
   }
 
-  // Main app with device list
+  // Device selection
+  if (!openDevice) {
+    return (
+      <div className="h-screen flex flex-col bg-[#0a0a12]">
+        <TitleBar />
+        <div className="flex-1 overflow-auto p-4 md:p-6">
+          <div className="max-w-3xl mx-auto space-y-4">
+            {/* Device List Header */}
+            <div className="flex items-center justify-between">
+              <span className="text-sm text-zinc-500 uppercase tracking-wider">Devices ({devices.length})</span>
+              <div className="flex items-center gap-1">
+                <button onClick={() => { setShowAddDevice(true); setDeviceIp(''); setError(''); }}
+                  className="p-2 text-zinc-400 hover:text-violet-400 hover:bg-zinc-800 rounded-lg transition-colors" title="Add device">
+                  <Plus size={16} />
+                </button>
+                <button onClick={() => setShowSettings(true)}
+                  className="p-2 text-zinc-400 hover:text-violet-400 hover:bg-zinc-800 rounded-lg transition-colors" title="Settings">
+                  <Settings size={16} />
+                </button>
+                <button onClick={handleLogout}
+                  className="p-2 text-zinc-400 hover:text-red-400 hover:bg-zinc-800 rounded-lg transition-colors" title="Logout">
+                  <LogOut size={16} />
+                </button>
+              </div>
+            </div>
+
+            {/* Device Cards */}
+            <div className="space-y-3">
+              {devices.map(device => (
+                <div key={device.ip}
+                  onClick={() => { if (device.connected) { setSelectedDevice(device.ip); setView('display'); } }}
+                  className={`p-4 rounded-xl border transition-all cursor-pointer ${
+                    device.connected
+                      ? 'bg-zinc-900/50 border-zinc-800 hover:border-violet-500'
+                      : 'bg-zinc-900/30 border-zinc-800/50 opacity-60'
+                  }`}>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <div className={`w-2 h-2 rounded-full ${device.connected ? (device.device_on ? 'bg-emerald-400' : 'bg-zinc-500') : 'bg-red-400'}`} />
+                      <div>
+                        <div className="text-base font-medium">{device.nickname || 'LED Device'}</div>
+                        <div className="text-xs text-zinc-500">{device.ip}</div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {!device.connected && (
+                        <button onClick={(e) => { e.stopPropagation(); handleReconnect(device.ip); }}
+                          className="p-1.5 text-zinc-400 hover:text-emerald-400 hover:bg-zinc-800 rounded-lg" title="Reconnect">
+                          <RefreshCw size={14} />
+                        </button>
+                      )}
+                      <button onClick={(e) => { e.stopPropagation(); handleRemoveDevice(device.ip); }}
+                        className="p-1.5 text-zinc-400 hover:text-red-400 hover:bg-zinc-800 rounded-lg" title="Remove">
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                  {device.connected && device.brightness !== null && (
+                    <div className="mt-3 flex items-center gap-2">
+                      <div className="flex-1 h-1 bg-zinc-800 rounded-full overflow-hidden">
+                        <div className="h-full bg-amber-400 transition-all" style={{ width: `${device.brightness}%` }} />
+                      </div>
+                      <span className="text-xs text-zinc-500">{device.brightness}%</span>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {devices.length === 0 && (
+              <div className="text-center py-8">
+                <p className="text-zinc-500 text-sm">No devices yet</p>
+                <button onClick={() => setShowAddDevice(true)}
+                  className="mt-2 px-4 py-2 bg-violet-600 hover:bg-violet-500 rounded-lg text-sm font-medium transition-colors">
+                  Add Device
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Display and Edit views of the open device
   return (
     <div className="h-screen flex flex-col bg-[#0a0a12]">
       <TitleBar />
-
-      <div className="flex-1 overflow-auto p-3 space-y-3">
-        {/* Device List Header */}
-        <div className="flex items-center justify-between">
-          <span className="text-xs text-zinc-500 uppercase tracking-wider">Devices ({devices.length})</span>
-          <div className="flex items-center gap-1">
-            <button onClick={() => { setShowAddDevice(true); setDeviceIp(''); setError(''); }}
-              className="p-1.5 text-zinc-400 hover:text-violet-400 hover:bg-zinc-800 rounded-lg transition-colors" title="Add device">
-              <Plus size={16} />
-            </button>
-            <button onClick={() => setShowSettings(true)}
-              className="p-1.5 text-zinc-400 hover:text-violet-400 hover:bg-zinc-800 rounded-lg transition-colors" title="Settings">
-              <Settings size={16} />
-            </button>
-            <button onClick={handleLogout}
-              className="p-1.5 text-zinc-400 hover:text-red-400 hover:bg-zinc-800 rounded-lg transition-colors" title="Logout">
-              <LogOut size={16} />
+      <div className="flex-1 overflow-auto p-4 md:p-6">
+        <div className="max-w-3xl mx-auto space-y-4">
+          <button onClick={showDevices} className="flex items-center gap-1 text-zinc-400 hover:text-white">
+            <ChevronLeft size={16} /> Devices
+          </button>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className={`w-2 h-2 rounded-full ${openDevice.device_on ? 'bg-emerald-400' : 'bg-zinc-600'}`} />
+              <span className="text-lg font-medium">{openDevice.nickname}</span>
+            </div>
+            <button onClick={togglePower}
+              className={`p-2.5 rounded-lg transition-colors ${openDevice.device_on ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700'}`}>
+              <Power size={16} />
             </button>
           </div>
-        </div>
 
-        {/* Device Cards */}
-        <div className="space-y-2">
-          {devices.map(device => (
-            <div key={device.ip}
-              onClick={() => device.connected && setSelectedDevice(device.ip)}
-              className={`p-3 rounded-xl border transition-all cursor-pointer ${
-                selectedDevice === device.ip
-                  ? 'bg-violet-600/20 border-violet-500'
-                  : device.connected
-                    ? 'bg-zinc-900/50 border-zinc-800 hover:border-zinc-700'
-                    : 'bg-zinc-900/30 border-zinc-800/50 opacity-60'
-              }`}>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <div className={`w-2 h-2 rounded-full ${device.connected ? (device.device_on ? 'bg-emerald-400' : 'bg-zinc-500') : 'bg-red-400'}`} />
-                  <div>
-                    <div className="text-sm font-medium">{device.nickname || 'LED Device'}</div>
-                    <div className="text-xs text-zinc-500">{device.ip}</div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1">
-                  {!device.connected && (
-                    <button onClick={(e) => { e.stopPropagation(); handleReconnect(device.ip); }}
-                      className="p-1.5 text-zinc-400 hover:text-emerald-400 hover:bg-zinc-800 rounded-lg" title="Reconnect">
-                      <RefreshCw size={14} />
-                    </button>
-                  )}
-                  <button onClick={(e) => { e.stopPropagation(); handleRemoveDevice(device.ip); }}
-                    className="p-1.5 text-zinc-400 hover:text-red-400 hover:bg-zinc-800 rounded-lg" title="Remove">
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              </div>
-              {device.connected && device.brightness !== null && (
-                <div className="mt-2 flex items-center gap-2">
-                  <div className="flex-1 h-1 bg-zinc-800 rounded-full overflow-hidden">
-                    <div className="h-full bg-amber-400 transition-all" style={{ width: `${device.brightness}%` }} />
-                  </div>
-                  <span className="text-xs text-zinc-500">{device.brightness}%</span>
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
+          <div className="flex gap-6 border-b border-zinc-800">
+            {(['display', 'edit'] as const).map(tab => (
+              <button key={tab} onClick={() => setView(tab)}
+                className={`pb-2 -mb-px border-b-2 text-sm font-medium capitalize transition-colors ${view === tab ? 'border-violet-500 text-white' : 'border-transparent text-zinc-400 hover:text-zinc-200'}`}>
+                {tab}
+              </button>
+            ))}
+          </div>
 
-        {/* Controls for selected device */}
-        {currentDevice && currentDevice.connected && (
-          <>
-            <div className="border-t border-zinc-800 pt-3 mt-3">
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-2">
-                  <div className={`w-2 h-2 rounded-full ${currentDevice.device_on ? 'bg-emerald-400' : 'bg-zinc-600'}`} />
-                  <span className="text-sm font-medium">{currentDevice.nickname}</span>
-                </div>
-                <button onClick={togglePower}
-                  className={`p-2 rounded-lg transition-colors ${currentDevice.device_on ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700'}`}>
-                  <Power size={16} />
-                </button>
-              </div>
+          {/* Stays mounted while editing, as it also keeps the brightness slider up to date */}
+          <div className={view === 'display' ? '' : 'hidden'}>
+            <SegmentStrip key={openDevice.ip} ip={openDevice.ip} onBrightnessRead={handleBrightnessRead} />
+          </div>
 
+          {view === 'edit' && (
+            <>
               {/* Brightness */}
-              <div className="bg-zinc-900/50 rounded-xl p-3 mb-3">
-                <div className="flex items-center justify-between mb-2">
+              <div className="bg-zinc-900/50 rounded-xl p-4">
+                <div className="flex items-center justify-between mb-3">
                   <div className="flex items-center gap-2">
                     <Sun size={14} className="text-amber-400" />
-                    <span className="text-xs text-zinc-400">Brightness</span>
+                    <span className="text-sm text-zinc-400">Brightness</span>
                   </div>
-                  <span className="text-sm font-medium text-amber-400">{brightness}%</span>
+                  <span className="text-base font-medium text-amber-400">{brightness}%</span>
                 </div>
                 <input type="range" min="1" max="100" value={brightness}
                   onChange={e => handleBrightness(Number(e.target.value))}
@@ -496,61 +546,51 @@ export default function App() {
               </div>
 
               {/* Mode Tabs */}
-              <div className="flex gap-1 p-1 bg-zinc-900/50 rounded-lg mb-3">
+              <div className="flex gap-1 p-1 bg-zinc-900/50 rounded-lg">
                 <button onClick={() => setMode('color')}
-                  className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-colors ${mode === 'color' ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-zinc-200'}`}>
+                  className={`flex-1 py-2 rounded-md text-sm font-medium transition-colors ${mode === 'color' ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-zinc-200'}`}>
                   Color
                 </button>
                 <button onClick={() => setMode('white')}
-                  className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-colors ${mode === 'white' ? 'bg-amber-500 text-white' : 'text-zinc-400 hover:text-zinc-200'}`}>
+                  className={`flex-1 py-2 rounded-md text-sm font-medium transition-colors ${mode === 'white' ? 'bg-amber-500 text-white' : 'text-zinc-400 hover:text-zinc-200'}`}>
                   White
                 </button>
               </div>
 
               {mode === 'color' ? (
                 <>
-                  <div className="bg-zinc-900/50 rounded-xl p-3 mb-3">
+                  <div className="bg-zinc-900/50 rounded-xl p-4">
                     <HsvColorPicker color={color} onChange={handleColorChange} />
                   </div>
-                  <div className="grid grid-cols-8 gap-1.5">
+                  <div className="grid grid-cols-8 gap-2">
                     {quickColors.map((c, i) => (
                       <button key={i} onClick={() => applyQuickColor(c.h, c.s)}
-                        className="aspect-square rounded-lg hover:scale-110 transition-transform"
+                        className="aspect-square md:aspect-auto md:h-10 rounded-lg hover:scale-105 transition-transform"
                         style={{ backgroundColor: c.bg }} />
                     ))}
                   </div>
                 </>
               ) : (
-                <div className="bg-zinc-900/50 rounded-xl p-3">
-                  <div className="flex items-center justify-between mb-2">
+                <div className="bg-zinc-900/50 rounded-xl p-4">
+                  <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-2">
                       <Thermometer size={14} className="text-orange-400" />
-                      <span className="text-xs text-zinc-400">Temperature</span>
+                      <span className="text-sm text-zinc-400">Temperature</span>
                     </div>
-                    <span className="text-sm font-medium text-orange-400">{colorTemp}K</span>
+                    <span className="text-base font-medium text-orange-400">{colorTemp}K</span>
                   </div>
                   <input type="range" min="2500" max="6500" value={colorTemp}
                     onChange={e => handleColorTemp(Number(e.target.value))}
                     className="w-full temp-slider" />
-                  <div className="flex justify-between mt-1 text-[10px] text-zinc-600">
+                  <div className="flex justify-between mt-2 text-xs text-zinc-600">
                     <span>Warm</span>
                     <span>Cool</span>
                   </div>
                 </div>
               )}
-            </div>
-          </>
-        )}
-
-        {devices.length === 0 && (
-          <div className="text-center py-8">
-            <p className="text-zinc-500 text-sm">No devices yet</p>
-            <button onClick={() => setShowAddDevice(true)}
-              className="mt-2 px-4 py-2 bg-violet-600 hover:bg-violet-500 rounded-lg text-sm font-medium transition-colors">
-              Add Device
-            </button>
-          </div>
-        )}
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

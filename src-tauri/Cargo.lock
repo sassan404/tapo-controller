@@ -4773,8 +4773,6 @@ dependencies = [
 [[package]]
 name = "tapo"
 version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3dcd6478b74ba060c7aae7b6637ae62cf18dbcf5f102f3045bdc8a7f1ad3382c"
 dependencies = [
  "aes",
  "anyhow",

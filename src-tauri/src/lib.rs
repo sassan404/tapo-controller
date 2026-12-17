@@ -4,6 +4,7 @@ mod commands;
 mod scheduler;
 mod discovery;
 mod credentials;
+mod segments;
 
 use std::sync::Arc;
 use tauri::{
@@ -194,6 +195,7 @@ pub fn run() {
             commands::reconnect_device,
             commands::discover_devices_cmd,
             commands::device_info,
+            commands::device_segments,
             commands::device_power,
             commands::device_brightness,
             commands::device_color,

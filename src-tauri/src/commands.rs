@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use tauri_plugin_store::StoreExt;
 
 use crate::device::{DeviceManager, TapoDevice, DeviceInfo};
+use crate::segments::{build_segment_view, SegmentView};
 use crate::storage::{Storage, Credentials, Preset, Schedule, SavedDevice};
 use crate::scheduler::SchedulerManager;
 use crate::discovery;
@@ -246,7 +247,11 @@ pub async fn list_devices(
                 Ok(info) => {
                     item.nickname = Some(info.nickname);
                     item.device_on = Some(info.device_on);
-                    item.brightness = Some(info.brightness);
+                    // While an effect runs, its brightness counts instead of the strip's own
+                    item.brightness = Some(match device.get_raw_segment_data().await {
+                        Ok(raw) => build_segment_view(&raw).brightness,
+                        Err(_) => info.brightness,
+                    });
                 }
                 Err(_) => {
                     item.connected = false;
@@ -323,6 +328,24 @@ pub async fn device_info(
 }
 
 #[tauri::command]
+pub async fn device_segments(
+    ip: Option<String>,
+    devices: State<'_, DeviceManager>,
+) -> Result<SegmentView, String> {
+    let connected_devices = devices.read().await;
+    let device = if let Some(ref ip) = ip {
+        connected_devices.get(ip)
+    } else {
+        connected_devices.values().next()
+    };
+
+    match device {
+        Some(device) => Ok(build_segment_view(&device.get_raw_segment_data().await?)),
+        None => Err("Not connected to device".to_string()),
+    }
+}
+
+#[tauri::command]
 pub async fn device_power(
     req: PowerRequest,
     devices: State<'_, DeviceManager>,
@@ -361,7 +384,7 @@ pub async fn device_brightness(
 
     match device {
         Some(d) => {
-            d.set_brightness(req.value as u8).await?;
+            d.dim(req.value as u8).await?;
             Ok(SuccessResponse { success: true })
         }
         None => Err("Not connected to device".to_string()),

@@ -14,7 +14,7 @@
     "windows": [
       {
         "title": "Tapo Controller",
-        "width": 420,
+        "width": 920,
         "height": 800,
         "resizable": true,
         "decorations": false,

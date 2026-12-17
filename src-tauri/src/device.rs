@@ -2,7 +2,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use serde::{Deserialize, Serialize};
-use tapo::{ApiClient, requests::LightingEffectPreset};
+use log::debug;
+use tapo::{
+    ApiClient, TapoResponseError,
+    requests::LightingEffectPreset,
+    responses::{LightingEffectResult, SegmentEffectRuleResult},
+};
+use crate::segments::{build_segment_view, SegmentSource};
 
 // ============ Device Handle ============
 
@@ -34,6 +40,50 @@ pub struct DeviceInfo {
     pub saturation: Option<u16>,
     pub color_temp: Option<u16>,
     pub ip: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SegmentDeviceInfo {
+    pub model: String,
+    pub firmware: String,
+    pub device_on: bool,
+    pub brightness: u8,
+    pub hue: Option<u16>,
+    pub saturation: Option<u16>,
+    pub color_temp: u16,
+}
+
+/// Segment data as the strip reports it. A call that the strip does not support is `None`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawSegmentData {
+    pub device: SegmentDeviceInfo,
+    pub segment_count: Option<u16>,
+    pub segment_effect_rule: Option<SegmentEffectRuleResult>,
+    pub lighting_effect: Option<LightingEffectResult>,
+}
+
+/// `ApiClient::l930()` accepts any model, so the handle type does not prove segment support.
+fn model_has_segments(model: &str) -> bool {
+    model.starts_with("L920") || model.starts_with("L930")
+}
+
+fn log_segment_reply<Reply: Serialize>(
+    call: &str,
+    reply: Result<Reply, tapo::Error>,
+) -> Result<Option<Reply>, String> {
+    match reply {
+        Ok(reply) => {
+            debug!("{}: {}", call, serde_json::to_string(&reply).unwrap_or_default());
+            Ok(Some(reply))
+        }
+        Err(error) => {
+            debug!("{} failed: {}", call, error);
+            match error {
+                tapo::Error::Tapo(TapoResponseError::DeviceError { kind: "UNKNOWN_METHOD", .. }) => Ok(None),
+                _ => Err(format!("{} failed: {}", call, error)),
+            }
+        }
+    }
 }
 
 impl TapoDevice {
@@ -104,6 +154,61 @@ impl TapoDevice {
         }
     }
 
+    /// Reads the segment data without changing the strip.
+    pub async fn get_raw_segment_data(&self) -> Result<RawSegmentData, String> {
+        let device = match &self.handle {
+            Some(DeviceHandle::Rgbic(device)) => {
+                let info = device.get_device_info().await
+                    .map_err(|e| format!("Failed to get device info: {}", e))?;
+                SegmentDeviceInfo {
+                    model: info.model,
+                    firmware: info.fw_ver,
+                    device_on: info.device_on,
+                    brightness: info.brightness,
+                    hue: info.hue,
+                    saturation: info.saturation,
+                    color_temp: info.color_temp,
+                }
+            }
+            Some(DeviceHandle::Rgb(device)) => {
+                let info = device.get_device_info().await
+                    .map_err(|e| format!("Failed to get device info: {}", e))?;
+                SegmentDeviceInfo {
+                    model: info.model,
+                    firmware: info.fw_ver,
+                    device_on: info.device_on,
+                    brightness: info.brightness,
+                    hue: info.hue,
+                    saturation: info.saturation,
+                    color_temp: info.color_temp,
+                }
+            }
+            None => return Err("Not connected to device".to_string()),
+        };
+        debug!("device info: {}", serde_json::to_string(&device).unwrap_or_default());
+
+        match &self.handle {
+            Some(DeviceHandle::Rgbic(strip)) if model_has_segments(&device.model) => {
+                // Make all three calls before failing, so the log shows every reply
+                let segment_count = log_segment_reply("get_device_segment", strip.get_device_segment().await);
+                let segment_effect_rule = log_segment_reply("get_segment_effect_rule", strip.get_segment_effect_rule().await);
+                let lighting_effect = log_segment_reply("get_lighting_effect", strip.get_lighting_effect().await);
+                Ok(RawSegmentData {
+                    device,
+                    segment_count: segment_count?.map(|reply| reply.segment),
+                    segment_effect_rule: segment_effect_rule?,
+                    lighting_effect: lighting_effect?,
+                })
+            }
+            _ => Ok(RawSegmentData {
+                device,
+                segment_count: None,
+                segment_effect_rule: None,
+                lighting_effect: None,
+            }),
+        }
+    }
+
     pub async fn turn_on(&self) -> Result<(), String> {
         match &self.handle {
             Some(DeviceHandle::Rgbic(d)) => d.on().await.map_err(|e| format!("{}", e)),
@@ -126,6 +231,19 @@ impl TapoDevice {
             Some(DeviceHandle::Rgbic(d)) => d.set_brightness(brightness).await.map_err(|e| format!("{}", e)),
             Some(DeviceHandle::Rgb(d)) => d.set_brightness(brightness).await.map_err(|e| format!("{}", e)),
             None => Err("Not connected to device".to_string()),
+        }
+    }
+
+    /// Changes only the brightness: a running effect is dimmed and keeps running.
+    pub async fn dim(&self, brightness: u8) -> Result<(), String> {
+        let brightness = brightness.clamp(1, 100);
+        let source = build_segment_view(&self.get_raw_segment_data().await?).source;
+        match (&self.handle, source) {
+            (Some(DeviceHandle::Rgbic(strip)), SegmentSource::SegmentEffectRule) =>
+                strip.set_segment_effect_rule_brightness(brightness).await.map_err(|e| format!("{}", e)),
+            (Some(DeviceHandle::Rgbic(strip)), SegmentSource::LightingEffect) =>
+                strip.set_lighting_effect_brightness(brightness).await.map_err(|e| format!("{}", e)),
+            _ => self.set_brightness(brightness).await,
         }
     }
 
