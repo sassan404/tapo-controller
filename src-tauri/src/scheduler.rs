@@ -134,7 +134,7 @@ async fn execute_schedule(schedule: &Schedule, device_manager: &DeviceManager, s
                 return;
             }
             if let Some(brightness) = schedule.brightness {
-                device.set_brightness(brightness as u8).await
+                device.dim(brightness as u8).await
             } else {
                 Ok(())
             }

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Palette } from 'lucide-react';
+import { Palette, Undo2 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { AnimatedSegment, animateSegments, canAnimate, SegmentAnimation, SegmentColor } from '../segmentAnimation';
 import { Brush, getStripChanges } from '../stripChanges';
@@ -53,6 +53,11 @@ function scaledColor({ hue, saturation, brightness }: Brush, overallBrightness: 
   return { hue, saturation, brightness: brightness === 0 ? 0 : scaledBrightness };
 }
 
+/** Whether something is running that has to be replaced before painting. */
+function needsReplacing(view: SegmentView) {
+  return view.segment_count > 1 && view.source !== 'off' && !view.design;
+}
+
 /** Says why the strip cannot be painted or moved, or returns null when both work. */
 function limitationReason(view: SegmentView) {
   if (view.segment_count === 1) return 'This strip has no segment support.';
@@ -62,7 +67,7 @@ function limitationReason(view: SegmentView) {
   if (view.design) return 'This is a color cycle. Paint it or choose a color or white first to use a motion.';
   let running = 'A scene';
   if (view.animation) running = view.animation.carousel_colors.length > 0 ? 'A color cycle' : 'An unknown motion';
-  return `${running} is running. Choose a color or white first to paint segments or use a motion.`;
+  return `${running} is running. "Start painting" replaces it with a still design.`;
 }
 
 function pointerPoint(event: React.PointerEvent<HTMLDivElement>): GridPoint {
@@ -114,19 +119,19 @@ function MotionPreview({ segments, animation }: { segments: SegmentColor[]; anim
   );
 }
 
-function SegmentCells({ segments, animation, disabled, brush, overallBrightness, onPaint }: {
+function SegmentCells({ segments, animation, disabled, brush, overallBrightness, activeStroke, onPaint }: {
   segments: SegmentColor[];
   animation: SegmentAnimation | null;
   disabled: boolean;
   /** Makes the segments paintable. */
   brush?: Brush;
   overallBrightness: number;
+  /** Always current, while the shown stroke can lag behind fast pointer events. */
+  activeStroke: React.RefObject<ActiveStroke | null>;
   onPaint: (stroke: Stroke) => void;
 }) {
   const shownSegments = useAnimatedSegments(segments, animation);
 
-  // The ref is always current, while the state can lag behind fast pointer events
-  const activeStroke = useRef<ActiveStroke | null>(null);
   const [shownStroke, setShownStroke] = useState<ActiveStroke | null>(null);
   const strokeIsActive = shownStroke !== null;
   const canPaint = brush !== undefined && !disabled;
@@ -199,19 +204,31 @@ function SegmentCells({ segments, animation, disabled, brush, overallBrightness,
   );
 }
 
+/** Says which change failed. Separate from the strip, which is hidden while choosing a color or white. */
+export function ChangeError({ ip }: { ip: string }) {
+  const changes = getStripChanges(ip);
+  const [{ changeError }, setChangesState] = useState(() => changes.getState());
+
+  useEffect(() => changes.subscribe(setChangesState), [changes]);
+
+  return changeError && <p role="alert" className="text-xs text-red-400 break-words">{changeError}</p>;
+}
+
 /** Shows the strip's segment colors. Render it with the device's ip as key. */
-export function SegmentStrip({ ip, brush, brightness, onBrightnessRead }: {
+export function SegmentStrip({ ip, brush, brightness, onBrightnessRead, onPowerRead }: {
   ip: string;
   /** Makes the segments paintable with this brush. */
   brush?: Brush;
   /** The newest overall brightness, also when the strip does not have it yet. */
   brightness: number;
   onBrightnessRead: (brightness: number) => void;
+  onPowerRead: (isOn: boolean) => void;
 }) {
   const [view, setView] = useState<SegmentView | null>(null);
   const [readFailed, setReadFailed] = useState(false);
   const changes = getStripChanges(ip);
-  const [{ unconfirmed, unconfirmedMotion, busy, changeError, readNeeded }, setChangesState] = useState(() => changes.getState());
+  const [{ unconfirmed, unconfirmedMotion, busy, readNeeded, canUndo }, setChangesState] = useState(() => changes.getState());
+  const activeStroke = useRef<ActiveStroke | null>(null);
 
   useEffect(() => changes.subscribe(setChangesState), [changes]);
 
@@ -232,8 +249,9 @@ export function SegmentStrip({ ip, brush, brightness, onBrightnessRead }: {
         if (stopped || changes.getState().busy) return;
         setView(latestView);
         setReadFailed(false);
-        changes.confirmRead();
+        changes.confirmRead(latestView.design);
         onBrightnessRead(latestView.brightness);
+        onPowerRead(latestView.source !== 'off');
       } catch {
         if (stopped) return;
         setReadFailed(true);
@@ -254,9 +272,25 @@ export function SegmentStrip({ ip, brush, brightness, onBrightnessRead }: {
 
   const paintStroke = (stroke: Stroke) => changes.paint(stroke.positions, stroke.brush);
 
+  const segmentsDisabled = !view?.design || readNeeded;
+  const undoDisabled = segmentsDisabled || !canUndo;
+  const undo = () => {
+    if (!undoDisabled && !activeStroke.current) changes.undo();
+  };
+
+  useEffect(() => {
+    if (!brush) return;
+    const undoOnShortcut = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.shiftKey || event.altKey || event.key.toLowerCase() !== 'z') return;
+      event.preventDefault();
+      undo();
+    };
+    window.addEventListener('keydown', undoOnShortcut);
+    return () => window.removeEventListener('keydown', undoOnShortcut);
+  });
+
   if (!view && !readFailed) return null;
 
-  const segmentsDisabled = !view?.design || readNeeded;
   const hasUnconfirmed = unconfirmed.size > 0 || unconfirmedMotion !== null;
   // The design also replaces the unpainted segments, as painting turns a white strip into colors
   const shownSegments = hasUnconfirmed && view?.design
@@ -298,21 +332,32 @@ export function SegmentStrip({ ip, brush, brightness, onBrightnessRead }: {
       )}
       {view && shownSegments && (
         <SegmentCells segments={shownSegments} animation={brush ? null : shownAnimation} disabled={segmentsDisabled}
-          brush={brush} overallBrightness={brightness} onPaint={paintStroke} />
+          brush={brush} overallBrightness={brightness} activeStroke={activeStroke} onPaint={paintStroke} />
       )}
       {brush && view && (
-        <button type="button" disabled={segmentsDisabled}
-          onClick={() => paintStroke({ positions: view.segments.map((_, position) => position), brush })}
-          className="mt-3 w-full py-2 text-sm text-zinc-400 enabled:hover:text-violet-400 border border-zinc-800 enabled:hover:border-zinc-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
-          {brush.brightness === 0 ? 'Turn all off' : 'Paint all'}
-        </button>
+        <div className="mt-3 flex gap-2">
+          <button type="button" disabled={segmentsDisabled}
+            onClick={() => paintStroke({ positions: view.segments.map((_, position) => position), brush })}
+            className="flex-1 py-2 text-sm text-zinc-400 enabled:hover:text-violet-400 border border-zinc-800 enabled:hover:border-zinc-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+            {brush.brightness === 0 ? 'Turn all off' : 'Paint all'}
+          </button>
+          <button type="button" disabled={undoDisabled} onClick={undo} title="Undo (Ctrl+Z)"
+            className="flex items-center gap-1 px-4 py-2 text-sm text-zinc-400 enabled:hover:text-violet-400 border border-zinc-800 enabled:hover:border-zinc-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+            <Undo2 size={14} /> Undo
+          </button>
+        </div>
       )}
       {brush && view && (
         <MotionControls animation={shownAnimation} disabled={!view.can_change_motion}
           lastSpeed={changes.lastSpeed} onChoose={choice => changes.chooseMotion(choice)} />
       )}
       {brush && limitation && <p className="mt-3 text-xs text-zinc-400">{limitation}</p>}
-      {changeError && <p role="alert" className="mt-3 text-xs text-red-400">{changeError}</p>}
+      {brush && view && needsReplacing(view) && (
+        <button type="button" disabled={busy} onClick={() => changes.sendWholeStripChange('start_painting', {})}
+          className="mt-3 w-full py-2 text-sm font-medium bg-violet-600 enabled:hover:bg-violet-500 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+          Start painting
+        </button>
+      )}
     </div>
   );
 }

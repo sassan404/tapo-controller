@@ -31,6 +31,8 @@
 - **Brightness** - Smooth brightness adjustment (1-100%) that keeps effects running
 - **Segment Display** - Live view of each segment's color, with a preview of custom animations (L920/L930)
 - **Segment Painting** - Pick a color, a darker shade or Off, then click or drag across segments, or paint them all, also while a motion runs (L920/L930)
+- **Undo** - Take back up to 50 strokes with a button or Ctrl+Z
+- **Scenes to Designs** - Turn a running scene or color cycle into a still design to paint on (L920/L930)
 - **Motions** - Make the painted design flicker, breathe, circulate, chase, bloom or stack at 10 speeds (L920/L930)
 - **White Temperature** - Warm to cool white (2500K-6500K)
 - **Quick Colors** - 8 preset colors for instant access

@@ -67,6 +67,11 @@ pub struct MotionRequest {
 }
 
 #[derive(Deserialize)]
+pub struct StartPaintingRequest {
+    ip: Option<String>,
+}
+
+#[derive(Deserialize)]
 pub struct TemperatureRequest {
     kelvin: i32,
     ip: Option<String>,
@@ -396,6 +401,27 @@ pub async fn set_motion(
     match device {
         Some(device) => {
             device.set_motion(req.motion, req.speed).await?;
+            Ok(SuccessResponse { success: true })
+        }
+        None => Err("Not connected to device".to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn start_painting(
+    req: StartPaintingRequest,
+    devices: State<'_, DeviceManager>,
+) -> Result<SuccessResponse, String> {
+    let connected_devices = devices.read().await;
+    let device = if let Some(ref ip) = req.ip {
+        connected_devices.get(ip)
+    } else {
+        connected_devices.values().next()
+    };
+
+    match device {
+        Some(device) => {
+            device.start_painting().await?;
             Ok(SuccessResponse { success: true })
         }
         None => Err("Not connected to device".to_string()),

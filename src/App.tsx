@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
 import { HsvColor, HsvColorPicker } from 'react-colorful';
-import { SegmentStrip, segmentStyle } from './components/SegmentStrip';
+import { ChangeError, SegmentStrip, segmentStyle } from './components/SegmentStrip';
 import { TitleBar } from './components/TitleBar';
 import { getStripChanges } from './stripChanges';
 import { Power, Sun, Wifi, Lock, Mail, Loader2, LogOut, Thermometer, Sparkles, Search, Plus, Trash2, RefreshCw, ChevronLeft, Settings } from 'lucide-react';
@@ -55,6 +55,7 @@ export default function App() {
   const latestMode = useRef(mode);
   const colorTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
   const tempTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const powerChangeFailed = useRef(false);
 
   const loadDevices = async () => {
     try {
@@ -217,8 +218,15 @@ export default function App() {
   const togglePower = async () => {
     if (!currentDevice) return;
     const newState = !currentDevice.device_on;
-    await getStripChanges(selectedDevice).sendWholeStripChange('device_power', { on: newState });
-    await loadDevices();
+    powerChangeFailed.current = !await getStripChanges(selectedDevice).sendWholeStripChange('device_power', { on: newState });
+    // Reloading would close an unreachable strip and hide the error, so the next read updates the button instead
+    if (!powerChangeFailed.current) await loadDevices();
+  };
+
+  const handlePowerRead = (ip: string, isOn: boolean) => {
+    if (!powerChangeFailed.current) return;
+    powerChangeFailed.current = false;
+    setDevices(current => current.map(device => (device.ip === ip ? { ...device, device_on: isOn } : device)));
   };
 
   const handleBrightness = (val: number) => {
@@ -590,8 +598,10 @@ export default function App() {
           {/* Stays mounted while editing, as it also keeps the brightness slider up to date */}
           <div className={view === 'display' || mode === 'segments' ? '' : 'hidden'}>
             <SegmentStrip key={openDevice.ip} ip={openDevice.ip} brightness={brightness} onBrightnessRead={setBrightness}
+              onPowerRead={isOn => handlePowerRead(openDevice.ip, isOn)}
               brush={view === 'edit' && mode === 'segments' ? brush : undefined} />
           </div>
+          <ChangeError ip={openDevice.ip} />
 
           {view === 'edit' && (
             <>

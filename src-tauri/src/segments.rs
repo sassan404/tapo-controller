@@ -110,6 +110,35 @@ pub fn change_motion(raw: &RawSegmentData, motion: SegmentEffectType, speed: u8)
     Ok(build_design(segment_states, overall_brightness, motion)?.with_speed(speed).with_carousel(false))
 }
 
+/// Builds the still design that replaces whatever is running, so that the strip can be painted.
+/// Keeps the overall brightness and the colors that `build_segment_view` shows, but unscaled.
+pub fn start_painting(raw: &RawSegmentData) -> Result<SegmentEffect, String> {
+    lit_segment_count(raw)?;
+    let overall_brightness = running_segment_effect_rule(raw).and_then(|rule| rule.brightness)
+        .or_else(|| running_lighting_effect(raw).and_then(|effect| effect.brightness))
+        .unwrap_or(raw.device.brightness);
+
+    // At full brightness the view shows the unscaled colors
+    let mut full_brightness = raw.clone();
+    full_brightness.device.brightness = 100;
+    if let Some(rule) = &mut full_brightness.segment_effect_rule {
+        rule.brightness = Some(100);
+    }
+    if let Some(effect) = &mut full_brightness.lighting_effect {
+        effect.brightness = Some(100);
+    }
+    let segment_states = build_segment_view(&full_brightness).segments.into_iter()
+        .map(|color| match color {
+            SegmentColor::Color { hue, saturation, brightness } => [hue, saturation, brightness, 0],
+            SegmentColor::White { color_temp, brightness } => {
+                let (hue, saturation) = white_as_hue_saturation(color_temp);
+                [hue, saturation, brightness, 0]
+            }
+        })
+        .collect();
+    Ok(build_design(segment_states, overall_brightness, SegmentEffectType::None)?.with_speed(0).with_carousel(false))
+}
+
 /// Merges neighboring segments with the same state into bands.
 fn build_design(
     mut segment_states: Vec<SegmentState>,
@@ -975,6 +1004,78 @@ mod tests {
         }
         for speed in [1, 10] {
             assert_eq!(start_motion(&red, SegmentEffectType::Flicker, speed).speed, Some(speed));
+        }
+    }
+
+    /// Checks that the replacement is still, keeps the brightness and can be painted and moved.
+    fn assert_replaced(raw: &RawSegmentData, overall_brightness: u8, band_ends: &[u8], states: &[SegmentState]) {
+        assert_eq!(build_segment_view(raw).design, None);
+        let design = start_painting(raw).unwrap();
+        assert_bands(&design, band_ends, states);
+        assert_eq!(design.brightness, overall_brightness);
+        assert_eq!((&design.r#type, design.speed, design.carousel), (&Some(SegmentEffectType::None), Some(0), Some(false)));
+        assert_eq!(design.id, PAINTED_DESIGN_ID);
+
+        let view = build_segment_view(&strip_running(&design));
+        assert!(!view.animated);
+        assert!(view.design.is_some() && view.can_change_motion);
+    }
+
+    #[test]
+    fn start_painting_replaces_a_preset() {
+        let fireworks = preset_rule("fireworks", true,
+            json!([[20, 87, 100, 0], [192, 78, 100, 0], [298, 58, 60, 0], [216, 46, 100, 0]]));
+        assert_replaced(&raw_data(device(true, 0), json!(50), fireworks, haunted_mansion(false)), 50,
+            &[12, 24, 37, 49], &[[20, 87, 100, 0], [192, 78, 100, 0], [298, 58, 60, 0], [216, 46, 100, 0]]);
+    }
+
+    #[test]
+    fn start_painting_replaces_an_older_effect() {
+        assert_replaced(&raw_data(device(true, 0), json!(50), Value::Null, haunted_mansion(true)), 1,
+            &[49], &[[45, 10, 100, 0]]);
+
+        let mut christmas = haunted_mansion(true);
+        christmas["brightness"] = json!(40);
+        christmas["sequence"] = json!([[136, 98, 100], [350, 97, 30]]);
+        assert_replaced(&raw_data(device(true, 0), json!(50), Value::Null, christmas), 40,
+            &[24, 49], &[[136, 98, 100, 0], [350, 97, 30, 0]]);
+    }
+
+    #[test]
+    fn start_painting_replaces_a_color_cycle_and_an_unclear_motion() {
+        let mut color_cycle = painted_rule(true, "circulating", json!([49]), json!([RED, [120, 100, 60, 0]]));
+        color_cycle["brightness"] = json!(30);
+        color_cycle["speed"] = json!(7);
+        let mut unclear_motion = color_cycle.clone();
+        color_cycle["carousel"] = json!(1);
+        unclear_motion["segments"] = json!([50]);
+        for rule in [color_cycle, unclear_motion] {
+            assert_replaced(&raw_data(device(true, 0), json!(50), rule, haunted_mansion(false)), 30,
+                &[24, 49], &[RED, [120, 100, 60, 0]]);
+        }
+    }
+
+    #[test]
+    fn start_painting_without_known_colors_uses_the_strips_own_color_or_white() {
+        let mut effect = haunted_mansion(true);
+        effect["display_colors"] = json!([]);
+        effect["brightness"] = json!(80);
+        for (color_temp, state) in [(0, [31, 61, 100, 0]), (2500, [28, 70, 100, 0])] {
+            let strip = || device(true, color_temp);
+            assert_replaced(&raw_data(strip(), json!(50), preset_rule("unknown", true, json!([])), Value::Null), 50,
+                &[49], &[state]);
+            assert_replaced(&raw_data(strip(), json!(50), Value::Null, effect.clone()), 80, &[49], &[state]);
+        }
+    }
+
+    #[test]
+    fn start_painting_needs_a_lit_strip_with_segments() {
+        let cyan = || preset_rule("cyan", true, json!([[186, 50, 100, 0]]));
+        assert_eq!(start_painting(&raw_data(device(false, 0), json!(50), cyan(), Value::Null)),
+            Err("The strip is off".to_string()));
+        for segment_count in [Value::Null, json!(0)] {
+            assert_eq!(start_painting(&raw_data(device(true, 0), segment_count, cyan(), Value::Null)),
+                Err("This strip has no segment support".to_string()));
         }
     }
 }

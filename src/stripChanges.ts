@@ -15,6 +15,22 @@ export interface MotionChoice {
   speed: number;
 }
 
+const MAXIMUM_UNDO_STEPS = 50;
+
+/** The changes that replace every painted segment, as their error messages name them. */
+const WHOLE_STRIP_ACTIONS = {
+  device_power: 'Switching the power',
+  device_color: 'Changing the color',
+  device_temperature: 'Changing the white',
+  start_painting: 'Starting to paint',
+};
+
+function isSameColor(first: Brush, second: Brush) {
+  if (first.brightness === 0 || second.brightness === 0) return first.brightness === second.brightness;
+  return first.hue % 360 === second.hue % 360 && first.saturation === second.saturation
+    && first.brightness === second.brightness;
+}
+
 interface StripChangesState {
   /** Painted colors by position, counting from 0, that no read has confirmed yet. */
   unconfirmed: ReadonlyMap<number, Brush>;
@@ -25,6 +41,7 @@ interface StripChangesState {
   changeError: string;
   /** Blocks painting after a failure, until the strip has been read again. */
   readNeeded: boolean;
+  canUndo: boolean;
 }
 
 /** Sends the changes to one strip. Lives outside the components, so that leaving a view loses nothing. */
@@ -39,6 +56,10 @@ class StripChanges {
   private wholeStripRequestCount = 0;
   private changeError = '';
   private readNeeded = false;
+  /** The design of the last read, or null when it is unknown or no longer applies. */
+  private readDesign: Brush[] | null = null;
+  /** The colors that each stroke replaced, by position. The newest stroke comes last. */
+  private undoSteps: ReadonlyMap<number, Brush>[] = [];
   /** For the next motion after a still design. */
   lastSpeed = 5;
   private listeners = new Set<(state: StripChangesState) => void>();
@@ -52,6 +73,7 @@ class StripChanges {
       busy: this.sendingChanges || this.brightnessRequests !== null || this.wholeStripRequestCount > 0,
       changeError: this.changeError,
       readNeeded: this.readNeeded,
+      canUndo: this.undoSteps.length > 0,
     };
   }
 
@@ -63,10 +85,18 @@ class StripChanges {
 
   paint(positions: number[], brush: Brush) {
     if (this.readNeeded) return;
-    this.changeError = '';
-    for (const position of positions) this.waitingStrokes.set(position, brush);
-    if (!this.sendingChanges) this.sendChanges();
-    this.publish();
+    const colorsBefore = this.expectedDesign();
+    if (colorsBefore && positions.some(position => !isSameColor(colorsBefore[position], brush))) {
+      const undoStep = new Map(positions.map(position => [position, colorsBefore[position]]));
+      this.undoSteps = [...this.undoSteps, undoStep].slice(-MAXIMUM_UNDO_STEPS);
+    }
+    this.queueStrokes(new Map(positions.map(position => [position, brush])));
+  }
+
+  /** Paints back the colors from before the last stroke. */
+  undo() {
+    const undoStep = this.undoSteps.pop();
+    if (undoStep) this.queueStrokes(undoStep);
   }
 
   /** Replaces a choice that is still waiting. */
@@ -79,19 +109,25 @@ class StripChanges {
   }
 
   setBrightness(brightness: number) {
+    this.changeError = '';
     this.waitingBrightness = brightness;
     this.brightnessRequests ??= this.sendBrightness();
     this.publish();
   }
 
-  /** For changes that replace every painted segment. */
-  async sendWholeStripChange(command: string, request: Record<string, unknown>) {
+  /** For changes that replace every painted segment. Returns whether the change worked. */
+  async sendWholeStripChange(command: keyof typeof WHOLE_STRIP_ACTIONS, request: Record<string, unknown>) {
     this.wholeStripRequestCount += 1;
+    this.readDesign = null;
     this.dropWaitingChanges();
     try {
       // Setting the brightness turns the strip on, so it must not follow a power off
       if (command === 'device_power') await this.brightnessRequests;
       await invoke(command, { req: { ...request, ip: this.ip } });
+      return true;
+    } catch (error) {
+      this.reportFailure(WHOLE_STRIP_ACTIONS[command], error);
+      return false;
     } finally {
       this.wholeStripRequestCount -= 1;
       this.publish();
@@ -101,16 +137,40 @@ class StripChanges {
   dropWaitingChanges() {
     this.waitingStrokes = new Map();
     this.waitingMotion = null;
+    this.undoSteps = [];
     this.changeError = '';
     this.publish();
   }
 
   /** Call it after a read that did not overlap with any change. */
-  confirmRead() {
+  confirmRead(design: Brush[] | null) {
+    const expectedDesign = this.expectedDesign();
+    const isExpected = design && expectedDesign && design.length === expectedDesign.length
+      && design.every((color, position) => isSameColor(color, expectedDesign[position]));
+    if (!isExpected) this.undoSteps = [];
+    this.readDesign = design;
     this.sentStrokes = new Map();
     this.sentMotion = null;
     this.readNeeded = false;
     this.publish();
+  }
+
+  /** The last read design with the unconfirmed strokes on top. */
+  private expectedDesign() {
+    const { unconfirmed } = this.getState();
+    return this.readDesign?.map((color, position) => unconfirmed.get(position) ?? color);
+  }
+
+  private queueStrokes(strokes: ReadonlyMap<number, Brush>) {
+    this.changeError = '';
+    for (const [position, brush] of strokes) this.waitingStrokes.set(position, brush);
+    if (!this.sendingChanges) this.sendChanges();
+    this.publish();
+  }
+
+  private reportFailure(action: string, error: unknown) {
+    this.undoSteps = [];
+    this.changeError = `${action} failed: ${error}`;
   }
 
   private async sendChanges() {
@@ -138,7 +198,7 @@ class StripChanges {
       this.waitingStrokes = new Map();
       this.sentMotion = null;
       this.waitingMotion = null;
-      this.changeError = `${action} failed: ${error}`;
+      this.reportFailure(action, error);
       this.readNeeded = true;
     }
     this.sendingChanges = false;
@@ -152,7 +212,8 @@ class StripChanges {
       try {
         await invoke('device_brightness', { req: { value, ip: this.ip } });
       } catch (error) {
-        console.error('Failed to set the brightness:', error);
+        this.reportFailure('Changing the brightness', error);
+        this.publish();
       }
     }
     this.brightnessRequests = null;

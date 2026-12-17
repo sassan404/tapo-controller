@@ -9,7 +9,7 @@ use tapo::{
     requests::{LightingEffectPreset, SegmentEffect, SegmentEffectType},
     responses::{LightingEffectResult, SegmentEffectRuleResult},
 };
-use crate::segments::{build_segment_view, change_motion, paint_segments, PaintedSegment, SegmentSource};
+use crate::segments::{build_segment_view, change_motion, paint_segments, start_painting, PaintedSegment, SegmentSource};
 
 // ============ Device Handle ============
 
@@ -282,6 +282,13 @@ impl TapoDevice {
         let _change_guard = self.change_lock.lock().await;
         let raw = self.get_raw_segment_data().await?;
         self.write_design(change_motion(&raw, motion, speed)?).await
+    }
+
+    /// Replaces a running scene with a still design in its colors.
+    pub async fn start_painting(&self) -> Result<(), String> {
+        let _change_guard = self.change_lock.lock().await;
+        let raw = self.get_raw_segment_data().await?;
+        self.write_design(start_painting(&raw)?).await
     }
 
     /// The caller holds `change_lock`.

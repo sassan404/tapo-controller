@@ -148,7 +148,7 @@ pub fn run() {
                                 let devices = dm.read().await;
                                 if let Some(device) = devices.values().next() {
                                     device.turn_on().await.ok();
-                                    device.set_brightness(brightness).await.ok();
+                                    device.dim(brightness).await.ok();
                                 }
                             });
                         }
@@ -198,6 +198,7 @@ pub fn run() {
             commands::device_segments,
             commands::paint_segments,
             commands::set_motion,
+            commands::start_painting,
             commands::device_power,
             commands::device_brightness,
             commands::device_color,
