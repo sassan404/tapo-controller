@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use tauri_plugin_store::StoreExt;
 
 use crate::device::{DeviceManager, TapoDevice, DeviceInfo};
-use crate::segments::{build_segment_view, SegmentView};
+use crate::segments::{build_segment_view, PaintedSegment, SegmentView};
 use crate::storage::{Storage, Credentials, Preset, Schedule, SavedDevice};
 use crate::scheduler::SchedulerManager;
 use crate::discovery;
@@ -53,12 +53,7 @@ pub struct ColorRequest {
 
 #[derive(Deserialize)]
 pub struct PaintSegmentsRequest {
-    /// Counting from 0.
-    positions: Vec<usize>,
-    hue: u16,
-    saturation: u16,
-    /// 0 to 100, for the painted segments only. 0 turns them off.
-    brightness: u16,
+    segments: Vec<PaintedSegment>,
     ip: Option<String>,
 }
 
@@ -370,7 +365,7 @@ pub async fn paint_segments(
 
     match device {
         Some(device) => {
-            device.paint_segments(&req.positions, req.hue, req.saturation, req.brightness).await?;
+            device.paint_segments(&req.segments).await?;
             Ok(SuccessResponse { success: true })
         }
         None => Err("Not connected to device".to_string()),

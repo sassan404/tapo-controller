@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Palette } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { animateSegments, canAnimate, SegmentAnimation, SegmentColor } from '../segmentAnimation';
+import { Brush, getStripChanges } from '../stripChanges';
 
 interface SegmentView {
   segment_count: number;
@@ -11,14 +12,8 @@ interface SegmentView {
   effect_name: string | null;
   animated: boolean;
   animation: SegmentAnimation | null;
-  paintable: boolean;
-}
-
-interface Brush {
-  hue: number;
-  saturation: number;
-  /** 0 turns segments off. */
-  brightness: number;
+  /** The unscaled color of each segment, or null when the strip cannot be painted. */
+  design: Brush[] | null;
 }
 
 interface Stroke {
@@ -50,6 +45,12 @@ export function segmentStyle(segment: SegmentColor, level: number) {
   return { backgroundColor, opacity: (0.4 + (segment.brightness / 100) * 0.6) * level };
 }
 
+/** Scales a color as `scaled_color` does in segments.rs. */
+function scaledColor({ hue, saturation, brightness }: Brush, overallBrightness: number): SegmentColor {
+  const scaledBrightness = Math.max(1, Math.floor((brightness * overallBrightness) / 100));
+  return { hue, saturation, brightness: brightness === 0 ? 0 : scaledBrightness };
+}
+
 function notPaintableReason(view: SegmentView) {
   if (view.segment_count === 1) return 'This strip has no segment support.';
   if (view.source === 'off') return 'Turn the strip on to paint it.';
@@ -76,14 +77,13 @@ function positionsOnLine(grid: HTMLDivElement, start: GridPoint, end: GridPoint)
   });
 }
 
-function SegmentCells({ segments, animation, disabled, brush, sentStroke, onPaint }: {
+function SegmentCells({ segments, animation, disabled, brush, overallBrightness, onPaint }: {
   segments: SegmentColor[];
   animation: SegmentAnimation | null;
   disabled: boolean;
   /** Makes the segments paintable. */
   brush?: Brush;
-  /** Shown until the strip has been read again. */
-  sentStroke: Stroke | null;
+  overallBrightness: number;
   onPaint: (stroke: Stroke) => void;
 }) {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -100,14 +100,13 @@ function SegmentCells({ segments, animation, disabled, brush, sentStroke, onPain
 
   // The ref is always current, while the state can lag behind fast pointer events
   const activeStroke = useRef<ActiveStroke | null>(null);
-  const [shownActiveStroke, setShownActiveStroke] = useState<ActiveStroke | null>(null);
-  const shownStroke = shownActiveStroke ?? sentStroke;
-  const strokeIsActive = shownActiveStroke !== null;
+  const [shownStroke, setShownStroke] = useState<ActiveStroke | null>(null);
+  const strokeIsActive = shownStroke !== null;
   const canPaint = brush !== undefined && !disabled;
 
   const updateActiveStroke = (stroke: ActiveStroke | null) => {
     activeStroke.current = stroke;
-    setShownActiveStroke(stroke);
+    setShownStroke(stroke);
   };
   const discardStroke = () => updateActiveStroke(null);
 
@@ -160,7 +159,7 @@ function SegmentCells({ segments, animation, disabled, brush, sentStroke, onPain
       {shownSegments.map(({ color, level }, index) => {
         const strokeBrush = shownStroke?.positions.includes(index) ? shownStroke.brush : null;
         const cellClassName = `h-5 md:h-12 rounded bg-zinc-800 overflow-hidden ${strokeBrush ? 'ring-2 ring-white' : ''}`;
-        const fill = <span className="block h-full" style={strokeBrush ? segmentStyle(strokeBrush, 1) : segmentStyle(color, level)} />;
+        const fill = <span className="block h-full" style={strokeBrush ? segmentStyle(scaledColor(strokeBrush, overallBrightness), 1) : segmentStyle(color, level)} />;
         return brush ? (
           <button key={index} type="button" aria-label={`Paint segment ${index + 1}`} title={`Paint segment ${index + 1}`}
             disabled={disabled}
@@ -178,22 +177,24 @@ function SegmentCells({ segments, animation, disabled, brush, sentStroke, onPain
 }
 
 /** Shows the strip's segment colors. Render it with the device's ip as key. */
-export function SegmentStrip({ ip, brush, onBrightnessRead }: {
+export function SegmentStrip({ ip, brush, brightness, onBrightnessRead }: {
   ip: string;
   /** Makes the segments paintable with this brush. */
   brush?: Brush;
+  /** The newest overall brightness, also when the strip does not have it yet. */
+  brightness: number;
   onBrightnessRead: (brightness: number) => void;
 }) {
   const [view, setView] = useState<SegmentView | null>(null);
   const [readFailed, setReadFailed] = useState(false);
-  const [painting, setPainting] = useState(false);
-  const [viewOutdated, setViewOutdated] = useState(false);
-  const [sentStroke, setSentStroke] = useState<Stroke | null>(null);
-  const [paintError, setPaintError] = useState('');
+  const changes = getStripChanges(ip);
+  const [{ unconfirmed, busy, paintError, readNeeded }, setChangesState] = useState(() => changes.getState());
 
-  // Painting stops the reads, which also ignores a running one, and then starts them again
+  useEffect(() => changes.subscribe(setChangesState), [changes]);
+
+  // Changes stop the reads, which also ignores a running one, and then start them again
   useEffect(() => {
-    if (painting) return;
+    if (busy) return;
     let stopped = false;
     let reading = false;
     let nextRead: ReturnType<typeof setTimeout> | undefined;
@@ -204,11 +205,12 @@ export function SegmentStrip({ ip, brush, onBrightnessRead }: {
       reading = true;
       try {
         const latestView = await invoke<SegmentView>('device_segments', { ip });
-        if (stopped) return;
+        // A change that has just started may not have stopped this effect yet
+        if (stopped || changes.getState().busy) return;
         setView(latestView);
         setReadFailed(false);
-        setViewOutdated(false);
-        setSentStroke(null);
+        changes.confirmRead();
+        onBrightnessRead(latestView.brightness);
       } catch {
         if (stopped) return;
         setReadFailed(true);
@@ -225,30 +227,18 @@ export function SegmentStrip({ ip, brush, onBrightnessRead }: {
       clearTimeout(nextRead);
       document.removeEventListener('visibilitychange', read);
     };
-  }, [ip, painting]);
+  }, [ip, busy]);
 
-  useEffect(() => {
-    if (view) onBrightnessRead(view.brightness);
-  }, [view]);
-
-  const paintStroke = async (stroke: Stroke) => {
-    setPaintError('');
-    setSentStroke(stroke);
-    setViewOutdated(true);
-    setPainting(true);
-    try {
-      await invoke('paint_segments', { req: { positions: stroke.positions, ...stroke.brush, ip } });
-    } catch (error) {
-      setPaintError(String(error));
-      setSentStroke(null);
-    } finally {
-      setPainting(false);
-    }
-  };
+  const paintStroke = (stroke: Stroke) => changes.paint(stroke.positions, stroke.brush);
 
   if (!view && !readFailed) return null;
 
-  const segmentsDisabled = !view?.paintable || viewOutdated;
+  const segmentsDisabled = !view?.design || readNeeded;
+  const hasUnconfirmed = unconfirmed.size > 0;
+  // The design also replaces the unpainted segments, as painting turns a white strip into colors
+  const shownSegments = hasUnconfirmed && view?.design
+    ? view.design.map((color, position) => scaledColor(unconfirmed.get(position) ?? color, brightness))
+    : view?.segments;
 
   return (
     <div className="bg-zinc-900/50 rounded-xl p-4">
@@ -264,13 +254,14 @@ export function SegmentStrip({ ip, brush, onBrightnessRead }: {
           )}
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          <span className={`text-xs text-zinc-500 ${hasUnconfirmed ? '' : 'invisible'}`}>Saving</span>
           {readFailed && <span className="text-xs text-zinc-500">not updating</span>}
           {view && <span className="text-sm font-medium text-amber-400">{view.source === 'off' ? 'Off' : `${view.brightness}%`}</span>}
         </div>
       </div>
-      {view && (
-        <SegmentCells segments={view.segments} animation={view.animation}
-          disabled={segmentsDisabled} brush={brush} sentStroke={sentStroke} onPaint={paintStroke} />
+      {view && shownSegments && (
+        <SegmentCells segments={shownSegments} animation={view.animation} disabled={segmentsDisabled}
+          brush={brush} overallBrightness={brightness} onPaint={paintStroke} />
       )}
       {brush && view && (
         <button type="button" disabled={segmentsDisabled}
@@ -279,8 +270,8 @@ export function SegmentStrip({ ip, brush, onBrightnessRead }: {
           {brush.brightness === 0 ? 'Turn all off' : 'Paint all'}
         </button>
       )}
-      {brush && view && !view.paintable && <p className="mt-3 text-xs text-zinc-400">{notPaintableReason(view)}</p>}
-      {brush && paintError && <p role="alert" className="mt-3 text-xs text-red-400">Painting failed: {paintError}</p>}
+      {brush && view && !view.design && <p className="mt-3 text-xs text-zinc-400">{notPaintableReason(view)}</p>}
+      {paintError && <p role="alert" className="mt-3 text-xs text-red-400">Painting failed: {paintError}</p>}
     </div>
   );
 }

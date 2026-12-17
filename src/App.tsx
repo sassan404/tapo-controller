@@ -2,6 +2,7 @@ import { useEffect, useState, useRef } from 'react';
 import { HsvColor, HsvColorPicker } from 'react-colorful';
 import { SegmentStrip, segmentStyle } from './components/SegmentStrip';
 import { TitleBar } from './components/TitleBar';
+import { getStripChanges } from './stripChanges';
 import { Power, Sun, Wifi, Lock, Mail, Loader2, LogOut, Thermometer, Sparkles, Search, Plus, Trash2, RefreshCw, ChevronLeft, Settings } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { isEnabled, enable, disable } from '@tauri-apps/plugin-autostart';
@@ -53,8 +54,6 @@ export default function App() {
 
   const latestMode = useRef(mode);
   const colorTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const brightnessTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const brightnessChangedAt = useRef(0);
   const tempTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const loadDevices = async () => {
@@ -218,22 +217,13 @@ export default function App() {
   const togglePower = async () => {
     if (!currentDevice) return;
     const newState = !currentDevice.device_on;
-    await invoke('device_power', { req: { on: newState, ip: selectedDevice } });
+    await getStripChanges(selectedDevice).sendWholeStripChange('device_power', { on: newState });
     await loadDevices();
-  };
-
-  const handleBrightnessRead = (stripBrightness: number) => {
-    // A read from just before a slider change would move the slider back
-    if (Date.now() - brightnessChangedAt.current > 3000) setBrightness(stripBrightness);
   };
 
   const handleBrightness = (val: number) => {
     setBrightness(val);
-    brightnessChangedAt.current = Date.now();
-    clearTimeout(brightnessTimeout.current);
-    brightnessTimeout.current = setTimeout(async () => {
-      await invoke('device_brightness', { req: { value: val, ip: selectedDevice } });
-    }, 100);
+    getStripChanges(selectedDevice).setBrightness(val);
   };
 
   const changeMode = (newMode: typeof mode) => {
@@ -248,17 +238,21 @@ export default function App() {
     setColor(newColor);
     setOffBrushChosen(false);
     if (mode === 'segments') return;
+    const stripChanges = getStripChanges(selectedDevice);
+    stripChanges.dropWaitingStrokes();
     clearTimeout(colorTimeout.current);
     colorTimeout.current = setTimeout(async () => {
-      await invoke('device_color', { req: { hue: Math.round(newColor.h), saturation: Math.round(newColor.s), ip: selectedDevice } });
+      await stripChanges.sendWholeStripChange('device_color', { hue: Math.round(newColor.h), saturation: Math.round(newColor.s) });
     }, 100);
   };
 
   const handleColorTemp = (val: number) => {
     setColorTemp(val);
+    const stripChanges = getStripChanges(selectedDevice);
+    stripChanges.dropWaitingStrokes();
     clearTimeout(tempTimeout.current);
     tempTimeout.current = setTimeout(async () => {
-      await invoke('device_temperature', { req: { kelvin: val, ip: selectedDevice } });
+      await stripChanges.sendWholeStripChange('device_temperature', { kelvin: val });
     }, 100);
   };
 
@@ -277,7 +271,7 @@ export default function App() {
     setColor({ h, s, v: mode === 'segments' ? 100 : color.v });
     setOffBrushChosen(false);
     if (mode === 'segments') return;
-    await invoke('device_color', { req: { hue: h, saturation: s, ip: selectedDevice } });
+    await getStripChanges(selectedDevice).sendWholeStripChange('device_color', { hue: h, saturation: s });
   };
 
   if (loading) {
@@ -595,7 +589,7 @@ export default function App() {
 
           {/* Stays mounted while editing, as it also keeps the brightness slider up to date */}
           <div className={view === 'display' || mode === 'segments' ? '' : 'hidden'}>
-            <SegmentStrip key={openDevice.ip} ip={openDevice.ip} onBrightnessRead={handleBrightnessRead}
+            <SegmentStrip key={openDevice.ip} ip={openDevice.ip} brightness={brightness} onBrightnessRead={setBrightness}
               brush={view === 'edit' && mode === 'segments' ? brush : undefined} />
           </div>
 

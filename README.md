@@ -118,6 +118,7 @@ tapo-controller/
 ├── src/                   # React frontend (TypeScript)
 │   ├── App.tsx            # Main application component
 │   ├── segmentAnimation.ts # Estimated motion of custom effects
+│   ├── stripChanges.ts    # Sends changes to a strip one at a time
 │   ├── components/        # UI components (TitleBar, SegmentStrip)
 │   └── styles/            # Tailwind CSS styles
 ├── src-tauri/             # Tauri + Rust backend

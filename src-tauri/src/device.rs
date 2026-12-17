@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::time::Instant;
+use tokio::sync::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use log::debug;
 use tapo::{
@@ -8,7 +9,7 @@ use tapo::{
     requests::LightingEffectPreset,
     responses::{LightingEffectResult, SegmentEffectRuleResult},
 };
-use crate::segments::{build_segment_view, paint_segments, SegmentSource};
+use crate::segments::{build_segment_view, paint_segments, PaintedSegment, SegmentSource};
 
 // ============ Device Handle ============
 
@@ -27,6 +28,9 @@ pub struct TapoDevice {
     pub password: String,
     pub device_ip: Option<String>,
     pub handle: Option<DeviceHandle>,
+    /// Held by every method that changes the strip, from its first read to its last write.
+    /// Locking it twice in one task never returns, so such a method must not call another one.
+    change_lock: Mutex<()>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,6 +97,7 @@ impl TapoDevice {
             password: password.to_string(),
             device_ip: None,
             handle: None,
+            change_lock: Mutex::new(()),
         }
     }
 
@@ -210,6 +215,7 @@ impl TapoDevice {
     }
 
     pub async fn turn_on(&self) -> Result<(), String> {
+        let _change_guard = self.change_lock.lock().await;
         match &self.handle {
             Some(DeviceHandle::Rgbic(d)) => d.on().await.map_err(|e| format!("{}", e)),
             Some(DeviceHandle::Rgb(d)) => d.on().await.map_err(|e| format!("{}", e)),
@@ -218,6 +224,7 @@ impl TapoDevice {
     }
 
     pub async fn turn_off(&self) -> Result<(), String> {
+        let _change_guard = self.change_lock.lock().await;
         match &self.handle {
             Some(DeviceHandle::Rgbic(d)) => d.off().await.map_err(|e| format!("{}", e)),
             Some(DeviceHandle::Rgb(d)) => d.off().await.map_err(|e| format!("{}", e)),
@@ -226,6 +233,12 @@ impl TapoDevice {
     }
 
     pub async fn set_brightness(&self, brightness: u8) -> Result<(), String> {
+        let _change_guard = self.change_lock.lock().await;
+        self.write_brightness(brightness).await
+    }
+
+    /// The caller holds `change_lock`.
+    async fn write_brightness(&self, brightness: u8) -> Result<(), String> {
         let brightness = brightness.clamp(1, 100);
         match &self.handle {
             Some(DeviceHandle::Rgbic(d)) => d.set_brightness(brightness).await.map_err(|e| format!("{}", e)),
@@ -236,6 +249,7 @@ impl TapoDevice {
 
     /// Changes only the brightness: a running effect is dimmed and keeps running.
     pub async fn dim(&self, brightness: u8) -> Result<(), String> {
+        let _change_guard = self.change_lock.lock().await;
         let brightness = brightness.clamp(1, 100);
         let source = build_segment_view(&self.get_raw_segment_data().await?).source;
         match (&self.handle, source) {
@@ -243,27 +257,32 @@ impl TapoDevice {
                 strip.set_segment_effect_rule_brightness(brightness).await.map_err(|e| format!("{}", e)),
             (Some(DeviceHandle::Rgbic(strip)), SegmentSource::LightingEffect) =>
                 strip.set_lighting_effect_brightness(brightness).await.map_err(|e| format!("{}", e)),
-            _ => self.set_brightness(brightness).await,
+            _ => self.write_brightness(brightness).await,
         }
     }
 
-    /// Colors the segments at the given positions, counting from 0, and keeps the others.
-    pub async fn paint_segments(
-        &self,
-        positions: &[usize],
-        hue: u16,
-        saturation: u16,
-        brightness: u16,
-    ) -> Result<(), String> {
-        let design = paint_segments(&self.get_raw_segment_data().await?, positions, hue, saturation, brightness)?;
-        match &self.handle {
+    /// Colors the painted segments and keeps the others.
+    pub async fn paint_segments(&self, painted_segments: &[PaintedSegment]) -> Result<(), String> {
+        let requested_at = Instant::now();
+        let _change_guard = self.change_lock.lock().await;
+        let locked_at = Instant::now();
+        let raw = self.get_raw_segment_data().await?;
+        let read_at = Instant::now();
+        let design = paint_segments(&raw, painted_segments)?;
+        let result = match &self.handle {
             Some(DeviceHandle::Rgbic(strip)) => strip.set_segment_effect(design).await.map_err(|error| format!("{}", error)),
             Some(DeviceHandle::Rgb(_)) => Err("This strip has no segment support".to_string()),
             None => Err("Not connected to device".to_string()),
-        }
+        };
+        debug!(
+            "paint timing: {} ms waiting for the lock, {} ms reading, {} ms writing",
+            (locked_at - requested_at).as_millis(), (read_at - locked_at).as_millis(), read_at.elapsed().as_millis(),
+        );
+        result
     }
 
     pub async fn set_color(&self, hue: u16, saturation: u8) -> Result<(), String> {
+        let _change_guard = self.change_lock.lock().await;
         let hue = hue.min(360);
         let saturation = saturation.min(100);
         match &self.handle {
@@ -274,6 +293,7 @@ impl TapoDevice {
     }
 
     pub async fn set_color_temperature(&self, kelvin: u16) -> Result<(), String> {
+        let _change_guard = self.change_lock.lock().await;
         let kelvin = kelvin.clamp(2500, 6500);
         match &self.handle {
             Some(DeviceHandle::Rgbic(d)) => d.set_color_temperature(kelvin).await.map_err(|e| format!("{}", e)),
@@ -283,6 +303,7 @@ impl TapoDevice {
     }
 
     pub async fn set_effect(&self, effect_name: &str) -> Result<(), String> {
+        let _change_guard = self.change_lock.lock().await;
         let effect = match effect_name.to_lowercase().as_str() {
             "aurora" => LightingEffectPreset::Aurora,
             "bubbling_cauldron" => LightingEffectPreset::BubblingCauldron,
