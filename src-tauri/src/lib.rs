@@ -5,10 +5,11 @@ mod scheduler;
 mod discovery;
 mod credentials;
 mod segments;
+mod session;
 
 use std::sync::Arc;
 use tauri::{
-    Emitter, Manager,
+    Manager,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     WindowEvent,
@@ -16,27 +17,10 @@ use tauri::{
 use log::info;
 
 use credentials::LoginState;
-use device::{connect_device, new_device_manager};
+use device::{connect_saved_strips, new_device_manager};
+use session::{StripStates, RECONNECT_INTERVAL};
 use storage::Storage;
 use commands::{StorageState, SchedulerState};
-
-/// Auto-reconnect to all saved devices on startup
-async fn auto_reconnect(
-    device_manager: &device::DeviceManager,
-    storage: &Storage,
-    login_state: &LoginState,
-) {
-    for saved_dev in storage.get_saved_devices() {
-        match connect_device(&saved_dev.ip, device_manager, login_state).await {
-            Ok(info) => {
-                info!("Auto-connected to {} ({})", saved_dev.ip, info.nickname);
-            }
-            Err(e) => {
-                info!("Auto-connect to {} failed: {}", saved_dev.ip, e);
-            }
-        }
-    }
-}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -63,7 +47,8 @@ pub fn run() {
             // Store state for commands
             app.manage(StorageState(storage.clone()));
             app.manage(device_manager.clone());
-            app.manage(login_state.clone());
+            app.manage(login_state);
+            app.manage(StripStates::default());
 
             // Auto-reconnect and start scheduler in background
             let dm_clone = device_manager.clone();
@@ -75,9 +60,7 @@ pub fn run() {
                 drop(startup_login);
 
                 // Auto-reconnect saved devices
-                auto_reconnect(&dm_clone, &storage_clone, &login_state).await;
-                // The interface may have listed the devices before they were connected
-                app_handle.emit("devices-reconnected", ()).ok();
+                connect_saved_strips(&app_handle).await;
 
                 // Start scheduler
                 match scheduler::create_scheduler_manager(dm_clone, storage_clone).await {
@@ -88,6 +71,12 @@ pub fn run() {
                     Err(e) => {
                         info!("Failed to start scheduler: {}", e);
                     }
+                }
+
+                // Connect strips that were off or unreachable when they come back
+                loop {
+                    tokio::time::sleep(RECONNECT_INTERVAL).await;
+                    connect_saved_strips(&app_handle).await;
                 }
             });
 
@@ -198,6 +187,7 @@ pub fn run() {
             commands::delete_device,
             commands::add_device,
             commands::reconnect_device,
+            commands::login_refused,
             commands::discover_devices_cmd,
             commands::device_info,
             commands::device_segments,

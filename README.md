@@ -41,7 +41,7 @@
 - **Device Discovery** - Scan your local network to find Tapo devices
 - **Scheduling** - Automate your lights with time-based schedules
 - **Power Control** - Turn on/off with one click
-- **Auto-reconnect** - Remembers your devices and reconnects on startup
+- **Auto-reconnect** - Remembers your devices, connects them on startup and after signing in, and recovers when a strip was off or unreachable
 - **Secure Credentials** - Your password is kept in memory, and in your OS keychain only if you tick "Remember me"
 - **System Tray** - Runs in background with quick controls (power, brightness)
 - **Auto-start** - Optionally launch on system startup
@@ -101,6 +101,12 @@ The password is never written to a file. With "Remember me" ticked, it is saved 
 
 Earlier versions also kept the password in plain text in `data/credentials.json` in the app data folder. The first start of this version deletes that file, after moving the login to the keychain if "Remember me" was ticked.
 
+### Reconnecting
+
+When a strip no longer knows the session, for example after a power cut, the app logs in again once and repeats what it was doing. Saved strips that are not connected are tried every 60 seconds.
+
+A strip locks itself after too many failed logins. If it refuses a login, the app stops trying that strip and says so. The password may have changed, so sign out and sign in again. The Reconnect button makes one new attempt.
+
 ### Quick Tips
 
 - **System tray**: Close the window to minimize to tray. Right-click the tray icon for quick power and brightness controls.
@@ -132,9 +138,10 @@ tapo-controller/
 │   └── styles/            # Tailwind CSS styles
 ├── src-tauri/             # Tauri + Rust backend
 │   ├── src/
-│   │   ├── lib.rs         # App setup, tray, auto-reconnect
+│   │   ├── lib.rs         # App setup, tray, reconnect timer
 │   │   ├── commands.rs    # Tauri command handlers (IPC API)
 │   │   ├── device.rs      # Tapo device abstraction (L900/L920/L930)
+│   │   ├── session.rs     # Renews expired sessions, stops after a refused login
 │   │   ├── segments.rs    # Converts segment data, paints and moves segments
 │   │   ├── storage.rs     # JSON persistence (devices, presets, schedules)
 │   │   ├── scheduler.rs   # Cron-based schedule execution

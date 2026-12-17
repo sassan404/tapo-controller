@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use tapo::requests::SegmentEffectType;
 use log::error;
 
-use crate::device::{connect_device, DeviceManager, TapoDevice, DeviceInfo};
+use crate::device::{connect_device, connect_saved_strips, ConnectReason, DeviceManager, TapoDevice, DeviceInfo};
 use crate::segments::{build_segment_view, PaintedSegment, SegmentView};
+use crate::session::{StripStates, StripStatus};
 use crate::storage::{Storage, Preset, Schedule, SavedDevice};
 use crate::scheduler::SchedulerManager;
 use crate::discovery;
@@ -123,6 +124,7 @@ pub struct DeviceListItem {
     nickname: Option<String>,
     model: Option<String>,
     connected: bool,
+    login_refused: bool,
     device_on: Option<bool>,
     brightness: Option<u8>,
 }
@@ -156,10 +158,12 @@ pub async fn login(
     req: LoginRequest,
     app: tauri::AppHandle,
     login_state: State<'_, LoginState>,
+    strip_states: State<'_, StripStates>,
 ) -> Result<KeychainResponse, String> {
     let mut current_login = login_state.write().await;
     store_saved_credentials(&app, &req.email, req.remember_me)?;
     *current_login = Some(Login { email: req.email, password: req.password.clone() });
+    strip_states.allow_all_logins();
 
     let keychain_result = spawn_blocking(move || {
         if req.remember_me {
@@ -168,6 +172,8 @@ pub async fn login(
             clear_password_from_keyring()
         }
     }).await.unwrap_or_else(|_| Err("The keychain call stopped unexpectedly".to_string()));
+
+    tauri::async_runtime::spawn(async move { connect_saved_strips(&app).await });
 
     Ok(KeychainResponse {
         warning: keychain_result.err().map(|e| {
@@ -246,6 +252,7 @@ pub async fn last_ip(
 pub async fn list_devices(
     devices: State<'_, DeviceManager>,
     storage: State<'_, StorageState>,
+    strip_states: State<'_, StripStates>,
 ) -> Result<DevicesListResponse, String> {
     let connected = devices.read().await;
     let saved = storage.0.get_saved_devices();
@@ -257,6 +264,7 @@ pub async fn list_devices(
             nickname: s.nickname.clone(),
             model: s.model.clone(),
             connected: connected.contains_key(&s.ip),
+            login_refused: false,
             device_on: None,
             brightness: None,
         };
@@ -278,6 +286,11 @@ pub async fn list_devices(
             }
         }
 
+        // After reading the strip, which can renew its session
+        let strip_state = strip_states.get(&s.ip);
+        item.login_refused = strip_state.login_refused();
+        strip_state.update_shown_status(StripStatus { connected: item.connected, login_refused: item.login_refused });
+
         result.push(item);
     }
 
@@ -290,10 +303,9 @@ pub async fn delete_device(
     devices: State<'_, DeviceManager>,
     storage: State<'_, StorageState>,
 ) -> Result<SuccessResponse, String> {
-    {
-        let mut dm = devices.write().await;
-        dm.remove(&ip);
-    }
+    // Held for both, so that a connection that is just being made is not kept
+    let mut dm = devices.write().await;
+    dm.remove(&ip);
     storage.0.remove_saved_device(&ip);
     Ok(SuccessResponse { success: true })
 }
@@ -301,11 +313,10 @@ pub async fn delete_device(
 #[tauri::command]
 pub async fn add_device(
     ip: String,
-    devices: State<'_, DeviceManager>,
-    login_state: State<'_, LoginState>,
+    app: tauri::AppHandle,
     storage: State<'_, StorageState>,
 ) -> Result<serde_json::Value, String> {
-    let info = connect_device(&ip, &devices, &login_state).await?;
+    let info = connect_device(&app, &ip, ConnectReason::Add).await?;
 
     // Save device info for persistence
     storage.0.save_device_info(SavedDevice {
@@ -324,11 +335,16 @@ pub async fn add_device(
 #[tauri::command]
 pub async fn reconnect_device(
     ip: String,
-    devices: State<'_, DeviceManager>,
-    login_state: State<'_, LoginState>,
+    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
-    let info = connect_device(&ip, &devices, &login_state).await?;
+    let info = connect_device(&app, &ip, ConnectReason::Reconnect).await?;
     Ok(serde_json::json!({ "success": true, "device": info }))
+}
+
+/// Does not contact the strip.
+#[tauri::command]
+pub async fn login_refused(ip: String, strip_states: State<'_, StripStates>) -> Result<bool, String> {
+    Ok(strip_states.get(&ip).login_refused())
 }
 
 // ============ Device Discovery ============

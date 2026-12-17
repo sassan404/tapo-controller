@@ -13,6 +13,8 @@ interface DeviceInfo {
   nickname: string;
   model: string | null;
   connected: boolean;
+  /** The app does not log in to this strip again until the user asks for it. */
+  login_refused: boolean;
   device_on: boolean | null;
   brightness: number | null;
   hue?: number | null;
@@ -58,16 +60,25 @@ export default function App() {
   const colorTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
   const tempTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
   const powerChangeFailed = useRef(false);
+  const latestLoad = useRef(0);
 
-  const loadDevices = async () => {
+  /** The last Reconnect of each strip by IP address. */
+  const [reconnects, setReconnects] = useState<Record<string, { running: boolean; error: string }>>({});
+
+  const loadDevices = async (): Promise<DeviceInfo[]> => {
+    latestLoad.current += 1;
+    const thisLoad = latestLoad.current;
     try {
       const data: { devices: DeviceInfo[] } = await invoke('list_devices');
-      setDevices(data.devices);
+      // Listing an unreachable strip is slow, and must not replace a newer list
+      if (thisLoad === latestLoad.current) setDevices(data.devices);
       if (data.devices.length > 0) {
         setSelectedDevice(current => current ?? data.devices[0].ip);
       }
+      return data.devices;
     } catch (err) {
       console.error('Failed to load devices:', err);
+      return [];
     }
   };
 
@@ -94,7 +105,7 @@ export default function App() {
       })
       .catch(() => {});
 
-    // Saved devices connect in the background after the start
+    // Saved devices connect in the background
     const listening = listen('devices-reconnected', loadDevices);
     return () => { listening.then(stopListening => stopListening()); };
   }, []);
@@ -124,12 +135,11 @@ export default function App() {
       const result = await invoke<{ warning: string | null }>('login', { req: { email, password, rememberMe } });
       setPassword('');
       setWarning(result.warning ?? '');
-      // Without the saved devices, the next screen would have no way back to them
-      await loadDevices();
+      const savedDevices = await loadDevices();
       setLoggedIn(true);
-      // Go straight to device discovery
-      setShowAddDevice(true);
-      scanNetwork();
+      // Saved devices connect by themselves. Without any, go straight to device discovery
+      setShowAddDevice(savedDevices.length === 0);
+      if (savedDevices.length === 0) scanNetwork();
     } catch (err) {
       setError(String(err));
     } finally {
@@ -160,6 +170,7 @@ export default function App() {
     setError('');
     setLoggedIn(false);
     setDevices([]);
+    setReconnects({});
     setSelectedDevice(null);
     setView('devices');
   };
@@ -188,11 +199,16 @@ export default function App() {
   };
 
   const handleReconnect = async (ip: string) => {
+    const showReconnect = (running: boolean, error: string) =>
+      setReconnects(current => ({ ...current, [ip]: { running, error } }));
+    showReconnect(true, '');
     try {
       await invoke('reconnect_device', { ip });
       await loadDevices();
+      showReconnect(false, '');
     } catch (err) {
-      console.error('Reconnect failed:', err);
+      showReconnect(false, String(err));
+      loadDevices();
     }
   };
 
@@ -215,7 +231,8 @@ export default function App() {
   };
 
   const currentDevice = devices.find(d => d.ip === selectedDevice);
-  const openDevice = view !== 'devices' && currentDevice?.connected ? currentDevice : null;
+  // Stays open while the strip is unreachable, as the view recovers by itself
+  const openDevice = view !== 'devices' && currentDevice ? currentDevice : null;
 
   const showDevices = () => {
     setView('devices');
@@ -226,15 +243,50 @@ export default function App() {
     if (!currentDevice) return;
     const newState = !currentDevice.device_on;
     powerChangeFailed.current = !await getStripChanges(selectedDevice).sendWholeStripChange('device_power', { on: newState });
-    // Reloading would close an unreachable strip and hide the error, so the next read updates the button instead
+    // Reloading an unreachable strip would only wait for it again, so the next read updates the button instead
     if (!powerChangeFailed.current) await loadDevices();
   };
 
   const handlePowerRead = (ip: string, isOn: boolean) => {
-    if (!powerChangeFailed.current) return;
+    const changeFailed = powerChangeFailed.current;
     powerChangeFailed.current = false;
-    setDevices(current => current.map(device => (device.ip === ip ? { ...device, device_on: isOn } : device)));
+    // A list that was loaded while the strip was unreachable does not know its power
+    setDevices(current => (current.some(device => device.ip === ip && (changeFailed || !device.connected))
+      ? current.map(device => (device.ip === ip ? { ...device, connected: true, device_on: isOn } : device))
+      : current));
   };
+
+  const handleReadFailed = async (ip: string) => {
+    if (!await invoke<boolean>('login_refused', { ip })) return;
+    setDevices(current => (current.some(device => device.ip === ip && !device.login_refused)
+      ? current.map(device => (device.ip === ip ? { ...device, login_refused: true } : device))
+      : current));
+  };
+
+  const needsReconnect = (device: DeviceInfo) => !device.connected || device.login_refused;
+
+  const reconnectButton = (device: DeviceInfo) => {
+    const isRunning = reconnects[device.ip]?.running ?? false;
+    return (
+      <button onClick={(e) => { e.stopPropagation(); handleReconnect(device.ip); }} disabled={isRunning}
+        className="p-1.5 text-zinc-400 hover:text-emerald-400 hover:bg-zinc-800 rounded-lg" title={isRunning ? 'Reconnecting...' : 'Reconnect'}>
+        <RefreshCw size={14} className={isRunning ? 'animate-spin' : ''} />
+      </button>
+    );
+  };
+
+  const connectionProblem = (device: DeviceInfo) => needsReconnect(device) && (
+    <>
+      {device.login_refused && (
+        <p role="alert" className="mt-2 text-xs text-amber-400">
+          The strip refused the login. The password may have changed, so sign out and sign in again. Reconnect makes one new attempt.
+        </p>
+      )}
+      {reconnects[device.ip]?.error && (
+        <p role="alert" className="mt-2 text-xs text-red-400 break-words">{reconnects[device.ip].error}</p>
+      )}
+    </>
+  );
 
   const handleBrightness = (val: number) => {
     setBrightness(val);
@@ -474,6 +526,8 @@ export default function App() {
               </div>
             </div>
 
+            {warning && <p className="text-amber-400 text-xs">{warning}</p>}
+
             {/* Device Cards */}
             <div className="space-y-3">
               {devices.map(device => (
@@ -493,12 +547,7 @@ export default function App() {
                       </div>
                     </div>
                     <div className="flex items-center gap-1">
-                      {!device.connected && (
-                        <button onClick={(e) => { e.stopPropagation(); handleReconnect(device.ip); }}
-                          className="p-1.5 text-zinc-400 hover:text-emerald-400 hover:bg-zinc-800 rounded-lg" title="Reconnect">
-                          <RefreshCw size={14} />
-                        </button>
-                      )}
+                      {needsReconnect(device) && reconnectButton(device)}
                       <button onClick={(e) => { e.stopPropagation(); handleRemoveDevice(device.ip); }}
                         className="p-1.5 text-zinc-400 hover:text-red-400 hover:bg-zinc-800 rounded-lg" title="Remove">
                         <Trash2 size={14} />
@@ -513,6 +562,7 @@ export default function App() {
                       <span className="text-xs text-zinc-500">{device.brightness}%</span>
                     </div>
                   )}
+                  {connectionProblem(device)}
                 </div>
               ))}
             </div>
@@ -546,11 +596,15 @@ export default function App() {
               <div className={`w-2 h-2 rounded-full ${openDevice.device_on ? 'bg-emerald-400' : 'bg-zinc-600'}`} />
               <span className="text-lg font-medium">{openDevice.nickname}</span>
             </div>
-            <button onClick={togglePower}
-              className={`p-2.5 rounded-lg transition-colors ${openDevice.device_on ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700'}`}>
-              <Power size={16} />
-            </button>
+            <div className="flex items-center gap-1">
+              {openDevice.login_refused && reconnectButton(openDevice)}
+              <button onClick={togglePower}
+                className={`p-2.5 rounded-lg transition-colors ${openDevice.device_on ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700'}`}>
+                <Power size={16} />
+              </button>
+            </div>
           </div>
+          {connectionProblem(openDevice)}
 
           <div className="flex gap-6 border-b border-zinc-800">
             {(['display', 'edit'] as const).map(tab => (
@@ -613,7 +667,7 @@ export default function App() {
           {/* Stays mounted while editing, as it also keeps the brightness slider up to date */}
           <div className={view === 'display' || mode === 'segments' ? '' : 'hidden'}>
             <SegmentStrip key={openDevice.ip} ip={openDevice.ip} brightness={brightness} onBrightnessRead={setBrightness}
-              onPowerRead={isOn => handlePowerRead(openDevice.ip, isOn)}
+              onPowerRead={isOn => handlePowerRead(openDevice.ip, isOn)} onReadFailed={() => handleReadFailed(openDevice.ip)}
               brush={view === 'edit' && mode === 'segments' ? brush : undefined} />
           </div>
           <ChangeError ip={openDevice.ip} />

@@ -1,16 +1,22 @@
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use tauri::{Emitter, Manager};
 use tokio::sync::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
-use log::debug;
+use log::{debug, info};
 use tapo::{
     ApiClient, TapoResponseError,
     requests::{LightingEffectPreset, SegmentEffect, SegmentEffectType},
     responses::{LightingEffectResult, SegmentEffectRuleResult},
 };
-use crate::credentials::LoginState;
+use crate::commands::StorageState;
+use crate::credentials::{Login, LoginState};
 use crate::segments::{build_segment_view, change_motion, paint_segments, start_painting, PaintedSegment, SegmentSource};
+use crate::session::{sort_error, ErrorKind, RenewalReason, Session, StripError, StripState, StripStates, StripStatus};
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 // ============ Device Handle ============
 
@@ -25,10 +31,8 @@ pub enum DeviceHandle {
 // ============ TapoDevice ============
 
 pub struct TapoDevice {
-    pub email: String,
-    pub password: String,
-    pub device_ip: Option<String>,
-    pub handle: Option<DeviceHandle>,
+    login: Login,
+    session: Session<DeviceHandle>,
     /// Held by every method that changes the strip, from its first read to its last write.
     /// Locking it twice in one task never returns, so such a method must not call another one.
     change_lock: Mutex<()>,
@@ -75,7 +79,7 @@ fn model_has_segments(model: &str) -> bool {
 fn log_segment_reply<Reply: Serialize>(
     call: &str,
     reply: Result<Reply, tapo::Error>,
-) -> Result<Option<Reply>, String> {
+) -> Result<Option<Reply>, StripError> {
     match reply {
         Ok(reply) => {
             debug!("{}: {}", call, serde_json::to_string(&reply).unwrap_or_default());
@@ -85,50 +89,40 @@ fn log_segment_reply<Reply: Serialize>(
             debug!("{} failed: {}", call, error);
             match error {
                 tapo::Error::Tapo(TapoResponseError::DeviceError { kind: "UNKNOWN_METHOD", .. }) => Ok(None),
-                _ => Err(format!("{} failed: {}", call, error)),
+                _ => Err(StripError::with_context(&format!("{} failed", call), error)),
             }
         }
     }
 }
 
-impl TapoDevice {
-    pub fn new(email: &str, password: &str) -> Self {
-        Self {
-            email: email.to_string(),
-            password: password.to_string(),
-            device_ip: None,
-            handle: None,
-            change_lock: Mutex::new(()),
-        }
-    }
+/// Logs in to the strip, whichever protocol it uses now.
+async fn log_in(login: &Login, ip: &str) -> Result<DeviceHandle, StripError> {
+    let client = ApiClient::new(login.email.clone(), login.password.clone()).with_timeout(REQUEST_TIMEOUT);
 
-    pub async fn connect(&mut self, ip: &str) -> Result<DeviceInfo, String> {
-        let client = ApiClient::new(self.email.clone(), self.password.clone());
+    // Try L930 first (most features), fallback to L920, then L900. All three send the same login,
+    // so the next one is pointless when the strip refused it or cannot be reached.
+    // ApiClient::l9xx() consumes self, so we clone between attempts
+    let stops_attempt = |error: &tapo::Error| {
+        sort_error(error) != ErrorKind::Other || matches!(error, tapo::Error::Http(_))
+    };
+    let result = match client.clone().l930(ip).await {
+        Err(error) if !stops_attempt(&error) => match client.clone().l920(ip).await {
+            Err(error) if !stops_attempt(&error) => client.l900(ip).await.map(DeviceHandle::Rgb),
+            result => result.map(DeviceHandle::Rgbic),
+        },
+        result => result.map(DeviceHandle::Rgbic),
+    };
+    result.map_err(|error| StripError::with_context(&format!("Failed to connect to {}", ip), error))
+}
 
-        // Try L930 first (most features), fallback to L920, then L900
-        // ApiClient::l9xx() consumes self, so we clone between attempts
-        let handle = match client.clone().l930(ip).await {
-            Ok(device) => DeviceHandle::Rgbic(device),
-            Err(_) => match client.clone().l920(ip).await {
-                Ok(device) => DeviceHandle::Rgbic(device),
-                Err(_) => match client.l900(ip).await {
-                    Ok(device) => DeviceHandle::Rgb(device),
-                    Err(e) => return Err(format!("Failed to connect to {}: {}", ip, e)),
-                },
-            },
-        };
-
-        self.device_ip = Some(ip.to_string());
-        self.handle = Some(handle);
-        self.get_info().await
-    }
-
-    pub async fn get_info(&self) -> Result<DeviceInfo, String> {
-        let ip = self.device_ip.clone().unwrap_or_default();
-        match &self.handle {
-            Some(DeviceHandle::Rgbic(device)) => {
+/// One try each, without renewing the session. `TapoDevice` does that for whole operations.
+impl DeviceHandle {
+    async fn get_info(&self, ip: &str) -> Result<DeviceInfo, StripError> {
+        let ip = ip.to_string();
+        match self {
+            DeviceHandle::Rgbic(device) => {
                 let info = device.get_device_info().await
-                    .map_err(|e| format!("Failed to get device info: {}", e))?;
+                    .map_err(|error| StripError::with_context("Failed to get device info", error))?;
                 Ok(DeviceInfo {
                     device_id: info.device_id,
                     nickname: info.nickname,
@@ -141,9 +135,9 @@ impl TapoDevice {
                     ip,
                 })
             }
-            Some(DeviceHandle::Rgb(device)) => {
+            DeviceHandle::Rgb(device) => {
                 let info = device.get_device_info().await
-                    .map_err(|e| format!("Failed to get device info: {}", e))?;
+                    .map_err(|error| StripError::with_context("Failed to get device info", error))?;
                 Ok(DeviceInfo {
                     device_id: info.device_id,
                     nickname: info.nickname,
@@ -156,16 +150,15 @@ impl TapoDevice {
                     ip,
                 })
             }
-            None => Err("Not connected to device".to_string()),
         }
     }
 
     /// Reads the segment data without changing the strip.
-    pub async fn get_raw_segment_data(&self) -> Result<RawSegmentData, String> {
-        let device = match &self.handle {
-            Some(DeviceHandle::Rgbic(device)) => {
+    async fn get_raw_segment_data(&self) -> Result<RawSegmentData, StripError> {
+        let device = match self {
+            DeviceHandle::Rgbic(device) => {
                 let info = device.get_device_info().await
-                    .map_err(|e| format!("Failed to get device info: {}", e))?;
+                    .map_err(|error| StripError::with_context("Failed to get device info", error))?;
                 SegmentDeviceInfo {
                     model: info.model,
                     firmware: info.fw_ver,
@@ -176,9 +169,9 @@ impl TapoDevice {
                     color_temp: info.color_temp,
                 }
             }
-            Some(DeviceHandle::Rgb(device)) => {
+            DeviceHandle::Rgb(device) => {
                 let info = device.get_device_info().await
-                    .map_err(|e| format!("Failed to get device info: {}", e))?;
+                    .map_err(|error| StripError::with_context("Failed to get device info", error))?;
                 SegmentDeviceInfo {
                     model: info.model,
                     firmware: info.fw_ver,
@@ -189,12 +182,11 @@ impl TapoDevice {
                     color_temp: info.color_temp,
                 }
             }
-            None => return Err("Not connected to device".to_string()),
         };
         debug!("device info: {}", serde_json::to_string(&device).unwrap_or_default());
 
-        match &self.handle {
-            Some(DeviceHandle::Rgbic(strip)) if model_has_segments(&device.model) => {
+        match self {
+            DeviceHandle::Rgbic(strip) if model_has_segments(&device.model) => {
                 // Make all three calls before failing, so the log shows every reply
                 let segment_count = log_segment_reply("get_device_segment", strip.get_device_segment().await);
                 let segment_effect_rule = log_segment_reply("get_segment_effect_rule", strip.get_segment_effect_rule().await);
@@ -215,51 +207,105 @@ impl TapoDevice {
         }
     }
 
+    async fn write_brightness(&self, brightness: u8) -> Result<(), StripError> {
+        let brightness = brightness.clamp(1, 100);
+        match self {
+            DeviceHandle::Rgbic(d) => d.set_brightness(brightness).await.map_err(StripError::from),
+            DeviceHandle::Rgb(d) => d.set_brightness(brightness).await.map_err(StripError::from),
+        }
+    }
+
+    async fn write_design(&self, design: SegmentEffect) -> Result<(), StripError> {
+        match self {
+            DeviceHandle::Rgbic(strip) => strip.set_segment_effect(design).await.map_err(StripError::from),
+            DeviceHandle::Rgb(_) => Err("This strip has no segment support".to_string().into()),
+        }
+    }
+}
+
+impl TapoDevice {
+    async fn connect(login: &Login, strip_state: Arc<StripState>) -> Result<(Self, DeviceInfo), StripError> {
+        let handle = log_in(login, &strip_state.ip).await?;
+        let info = handle.get_info(&strip_state.ip).await?;
+        let device = Self {
+            login: login.clone(),
+            session: Session::new(handle, strip_state),
+            change_lock: Mutex::new(()),
+        };
+        Ok((device, info))
+    }
+
+    /// Runs the operation, and repeats all of it once if the session had to be renewed.
+    async fn run<Reply, OperationFuture>(
+        &self,
+        operation: impl Fn(Arc<DeviceHandle>) -> OperationFuture,
+    ) -> Result<Reply, String>
+    where
+        OperationFuture: Future<Output = Result<Reply, StripError>>,
+    {
+        self.session.run(|| log_in(&self.login, &self.session.strip_state.ip), operation).await
+            .map_err(|error| error.message)
+    }
+
+    /// Logs in again because the user asked for it.
+    async fn reconnect(&self) -> Result<DeviceInfo, String> {
+        let ip = &self.session.strip_state.ip;
+        let used_handle = self.session.current_handle().await;
+        self.session.renew(&used_handle, RenewalReason::RequestedByUser, || log_in(&self.login, ip)).await
+            .map_err(|error| error.message)?
+            .ok_or(LOGIN_REFUSED)?;
+        self.get_info().await
+    }
+
+    pub async fn get_info(&self) -> Result<DeviceInfo, String> {
+        let ip = &self.session.strip_state.ip;
+        self.run(move |handle| async move { handle.get_info(ip).await }).await
+    }
+
+    /// Reads the segment data without changing the strip.
+    pub async fn get_raw_segment_data(&self) -> Result<RawSegmentData, String> {
+        self.run(|handle| async move { handle.get_raw_segment_data().await }).await
+    }
+
     pub async fn turn_on(&self) -> Result<(), String> {
         let _change_guard = self.change_lock.lock().await;
-        match &self.handle {
-            Some(DeviceHandle::Rgbic(d)) => d.on().await.map_err(|e| format!("{}", e)),
-            Some(DeviceHandle::Rgb(d)) => d.on().await.map_err(|e| format!("{}", e)),
-            None => Err("Not connected to device".to_string()),
-        }
+        self.run(|handle| async move {
+            match &*handle {
+                DeviceHandle::Rgbic(d) => d.on().await.map_err(StripError::from),
+                DeviceHandle::Rgb(d) => d.on().await.map_err(StripError::from),
+            }
+        }).await
     }
 
     pub async fn turn_off(&self) -> Result<(), String> {
         let _change_guard = self.change_lock.lock().await;
-        match &self.handle {
-            Some(DeviceHandle::Rgbic(d)) => d.off().await.map_err(|e| format!("{}", e)),
-            Some(DeviceHandle::Rgb(d)) => d.off().await.map_err(|e| format!("{}", e)),
-            None => Err("Not connected to device".to_string()),
-        }
+        self.run(|handle| async move {
+            match &*handle {
+                DeviceHandle::Rgbic(d) => d.off().await.map_err(StripError::from),
+                DeviceHandle::Rgb(d) => d.off().await.map_err(StripError::from),
+            }
+        }).await
     }
 
     pub async fn set_brightness(&self, brightness: u8) -> Result<(), String> {
         let _change_guard = self.change_lock.lock().await;
-        self.write_brightness(brightness).await
-    }
-
-    /// The caller holds `change_lock`.
-    async fn write_brightness(&self, brightness: u8) -> Result<(), String> {
-        let brightness = brightness.clamp(1, 100);
-        match &self.handle {
-            Some(DeviceHandle::Rgbic(d)) => d.set_brightness(brightness).await.map_err(|e| format!("{}", e)),
-            Some(DeviceHandle::Rgb(d)) => d.set_brightness(brightness).await.map_err(|e| format!("{}", e)),
-            None => Err("Not connected to device".to_string()),
-        }
+        self.run(move |handle| async move { handle.write_brightness(brightness).await }).await
     }
 
     /// Changes only the brightness: a running effect is dimmed and keeps running.
     pub async fn dim(&self, brightness: u8) -> Result<(), String> {
         let _change_guard = self.change_lock.lock().await;
         let brightness = brightness.clamp(1, 100);
-        let source = build_segment_view(&self.get_raw_segment_data().await?).source;
-        match (&self.handle, source) {
-            (Some(DeviceHandle::Rgbic(strip)), SegmentSource::SegmentEffectRule) =>
-                strip.set_segment_effect_rule_brightness(brightness).await.map_err(|e| format!("{}", e)),
-            (Some(DeviceHandle::Rgbic(strip)), SegmentSource::LightingEffect) =>
-                strip.set_lighting_effect_brightness(brightness).await.map_err(|e| format!("{}", e)),
-            _ => self.write_brightness(brightness).await,
-        }
+        self.run(move |handle| async move {
+            let source = build_segment_view(&handle.get_raw_segment_data().await?).source;
+            match (&*handle, source) {
+                (DeviceHandle::Rgbic(strip), SegmentSource::SegmentEffectRule) =>
+                    strip.set_segment_effect_rule_brightness(brightness).await.map_err(StripError::from),
+                (DeviceHandle::Rgbic(strip), SegmentSource::LightingEffect) =>
+                    strip.set_lighting_effect_brightness(brightness).await.map_err(StripError::from),
+                _ => handle.write_brightness(brightness).await,
+            }
+        }).await
     }
 
     /// Colors the painted segments and keeps the others.
@@ -267,59 +313,60 @@ impl TapoDevice {
         let requested_at = Instant::now();
         let _change_guard = self.change_lock.lock().await;
         let locked_at = Instant::now();
-        let raw = self.get_raw_segment_data().await?;
-        let read_at = Instant::now();
-        let design = paint_segments(&raw, painted_segments)?;
-        let result = self.write_design(design).await;
-        debug!(
-            "paint timing: {} ms waiting for the lock, {} ms reading, {} ms writing",
-            (locked_at - requested_at).as_millis(), (read_at - locked_at).as_millis(), read_at.elapsed().as_millis(),
-        );
-        result
+        self.run(move |handle| async move {
+            let started_at = Instant::now();
+            let raw = handle.get_raw_segment_data().await?;
+            let read_at = Instant::now();
+            let design = paint_segments(&raw, painted_segments)?;
+            let result = handle.write_design(design).await;
+            debug!(
+                "paint timing: {} ms waiting for the lock, {} ms reading, {} ms writing",
+                (locked_at - requested_at).as_millis(), (read_at - started_at).as_millis(), read_at.elapsed().as_millis(),
+            );
+            result
+        }).await
     }
 
     /// Moves the current design, or stills it for the type `None`.
     pub async fn set_motion(&self, motion: SegmentEffectType, speed: u8) -> Result<(), String> {
         let _change_guard = self.change_lock.lock().await;
-        let raw = self.get_raw_segment_data().await?;
-        self.write_design(change_motion(&raw, motion, speed)?).await
+        let motion = &motion;
+        self.run(move |handle| async move {
+            let raw = handle.get_raw_segment_data().await?;
+            handle.write_design(change_motion(&raw, motion.clone(), speed)?).await
+        }).await
     }
 
     /// Replaces a running scene with a still design in its colors.
     pub async fn start_painting(&self) -> Result<(), String> {
         let _change_guard = self.change_lock.lock().await;
-        let raw = self.get_raw_segment_data().await?;
-        self.write_design(start_painting(&raw)?).await
-    }
-
-    /// The caller holds `change_lock`.
-    async fn write_design(&self, design: SegmentEffect) -> Result<(), String> {
-        match &self.handle {
-            Some(DeviceHandle::Rgbic(strip)) => strip.set_segment_effect(design).await.map_err(|error| format!("{}", error)),
-            Some(DeviceHandle::Rgb(_)) => Err("This strip has no segment support".to_string()),
-            None => Err("Not connected to device".to_string()),
-        }
+        self.run(|handle| async move {
+            let raw = handle.get_raw_segment_data().await?;
+            handle.write_design(start_painting(&raw)?).await
+        }).await
     }
 
     pub async fn set_color(&self, hue: u16, saturation: u8) -> Result<(), String> {
         let _change_guard = self.change_lock.lock().await;
         let hue = hue.min(360);
         let saturation = saturation.min(100);
-        match &self.handle {
-            Some(DeviceHandle::Rgbic(d)) => d.set_hue_saturation(hue, saturation).await.map_err(|e| format!("{}", e)),
-            Some(DeviceHandle::Rgb(d)) => d.set_hue_saturation(hue, saturation).await.map_err(|e| format!("{}", e)),
-            None => Err("Not connected to device".to_string()),
-        }
+        self.run(move |handle| async move {
+            match &*handle {
+                DeviceHandle::Rgbic(d) => d.set_hue_saturation(hue, saturation).await.map_err(StripError::from),
+                DeviceHandle::Rgb(d) => d.set_hue_saturation(hue, saturation).await.map_err(StripError::from),
+            }
+        }).await
     }
 
     pub async fn set_color_temperature(&self, kelvin: u16) -> Result<(), String> {
         let _change_guard = self.change_lock.lock().await;
         let kelvin = kelvin.clamp(2500, 6500);
-        match &self.handle {
-            Some(DeviceHandle::Rgbic(d)) => d.set_color_temperature(kelvin).await.map_err(|e| format!("{}", e)),
-            Some(DeviceHandle::Rgb(d)) => d.set_color_temperature(kelvin).await.map_err(|e| format!("{}", e)),
-            None => Err("Not connected to device".to_string()),
-        }
+        self.run(move |handle| async move {
+            match &*handle {
+                DeviceHandle::Rgbic(d) => d.set_color_temperature(kelvin).await.map_err(StripError::from),
+                DeviceHandle::Rgb(d) => d.set_color_temperature(kelvin).await.map_err(StripError::from),
+            }
+        }).await
     }
 
     pub async fn set_effect(&self, effect_name: &str) -> Result<(), String> {
@@ -345,10 +392,13 @@ impl TapoDevice {
             _ => return Err(format!("Unknown effect: {}", effect_name)),
         };
 
-        match &self.handle {
-            Some(DeviceHandle::Rgbic(d)) => d.set_lighting_effect(effect).await.map_err(|e| format!("{}", e)),
-            _ => Err("Effects only supported on L920/L930 devices".to_string()),
-        }
+        let effect = &effect;
+        self.run(move |handle| async move {
+            match &*handle {
+                DeviceHandle::Rgbic(d) => d.set_lighting_effect(effect.clone()).await.map_err(StripError::from),
+                DeviceHandle::Rgb(_) => Err("Effects only supported on L920/L930 devices".to_string().into()),
+            }
+        }).await
     }
 
     pub fn get_available_effects() -> Vec<String> {
@@ -382,21 +432,82 @@ pub fn new_device_manager() -> DeviceManager {
     Arc::new(RwLock::new(HashMap::new()))
 }
 
+const LOGIN_REFUSED: &str = "The strip refused the login";
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum ConnectReason {
+    /// Never logs in to a strip that refused the login.
+    Automatic,
+    /// The user pressed Reconnect.
+    Reconnect,
+    /// The user adds the device, so it may not be saved yet.
+    Add,
+}
+
 /// Connects with the login in memory and keeps the device.
-pub async fn connect_device(
-    ip: &str,
-    device_manager: &DeviceManager,
-    login_state: &LoginState,
-) -> Result<DeviceInfo, String> {
+pub async fn connect_device(app: &tauri::AppHandle, ip: &str, reason: ConnectReason) -> Result<DeviceInfo, String> {
+    let device_manager = app.state::<DeviceManager>();
+    let login_state = app.state::<LoginState>();
+    let strip_state = app.state::<StripStates>().get(ip);
+
+    // Before waiting, so that a login which is refused meanwhile also stops this attempt
+    if reason != ConnectReason::Automatic {
+        strip_state.allow_login();
+    }
+    let _connecting_guard = strip_state.connecting.lock().await;
+
+    {
+        let connected_devices = device_manager.read().await;
+        if let Some(device) = connected_devices.get(ip) {
+            return match reason {
+                ConnectReason::Automatic => device.get_info().await,
+                ConnectReason::Reconnect | ConnectReason::Add => device.reconnect().await,
+            };
+        }
+    }
+    if strip_state.login_refused() {
+        return Err(LOGIN_REFUSED.to_string());
+    }
+
     let login = login_state.read().await.clone().ok_or("Not signed in")?;
-    let mut device = TapoDevice::new(&login.email, &login.password);
-    let info = device.connect(ip).await?;
+    let connection = TapoDevice::connect(&login, strip_state.clone()).await;
 
     // Connecting can take a while, and logging out meanwhile must not leave a device connected
     let current_login = login_state.read().await;
     if current_login.as_ref() != Some(&login) {
         return Err("Signed out while connecting".to_string());
     }
-    device_manager.write().await.insert(ip.to_string(), device);
+    let (device, info) = connection.map_err(|error| {
+        strip_state.note_failed_login(&error);
+        error.message
+    })?;
+
+    let mut connected_devices = device_manager.write().await;
+    let is_saved = || app.state::<StorageState>().0.get_saved_devices().iter().any(|saved_device| saved_device.ip == ip);
+    if reason != ConnectReason::Add && !is_saved() {
+        return Err("The device was removed while connecting".to_string());
+    }
+    connected_devices.insert(ip.to_string(), device);
+    info!("Connected to {}", ip);
     Ok(info)
+}
+
+/// Connects the saved strips that are not connected, checks the others, and tells the interface
+/// about each one that it shows differently.
+pub async fn connect_saved_strips(app: &tauri::AppHandle) {
+    for saved_device in app.state::<StorageState>().0.get_saved_devices() {
+        let result = connect_device(app, &saved_device.ip, ConnectReason::Automatic).await;
+        if app.state::<LoginState>().read().await.is_none() {
+            return;
+        }
+        if let Err(error) = &result {
+            debug!("{} is not connected: {}", saved_device.ip, error);
+        }
+
+        let strip_state = app.state::<StripStates>().get(&saved_device.ip);
+        let status = StripStatus { connected: result.is_ok(), login_refused: strip_state.login_refused() };
+        if strip_state.update_shown_status(status) {
+            app.emit("devices-reconnected", ()).ok();
+        }
+    }
 }

@@ -215,7 +215,7 @@ export function ChangeError({ ip }: { ip: string }) {
 }
 
 /** Shows the strip's segment colors. Render it with the device's ip as key. */
-export function SegmentStrip({ ip, brush, brightness, onBrightnessRead, onPowerRead }: {
+export function SegmentStrip({ ip, brush, brightness, onBrightnessRead, onPowerRead, onReadFailed }: {
   ip: string;
   /** Makes the segments paintable with this brush. */
   brush?: Brush;
@@ -223,6 +223,7 @@ export function SegmentStrip({ ip, brush, brightness, onBrightnessRead, onPowerR
   brightness: number;
   onBrightnessRead: (brightness: number) => void;
   onPowerRead: (isOn: boolean) => void;
+  onReadFailed: () => void;
 }) {
   const [view, setView] = useState<SegmentView | null>(null);
   const [readFailed, setReadFailed] = useState(false);
@@ -255,6 +256,7 @@ export function SegmentStrip({ ip, brush, brightness, onBrightnessRead, onPowerR
       } catch {
         if (stopped) return;
         setReadFailed(true);
+        onReadFailed();
       } finally {
         reading = false;
       }
