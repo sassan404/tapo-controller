@@ -239,7 +239,7 @@ export default function App() {
     setOffBrushChosen(false);
     if (mode === 'segments') return;
     const stripChanges = getStripChanges(selectedDevice);
-    stripChanges.dropWaitingStrokes();
+    stripChanges.dropWaitingChanges();
     clearTimeout(colorTimeout.current);
     colorTimeout.current = setTimeout(async () => {
       await stripChanges.sendWholeStripChange('device_color', { hue: Math.round(newColor.h), saturation: Math.round(newColor.s) });
@@ -249,7 +249,7 @@ export default function App() {
   const handleColorTemp = (val: number) => {
     setColorTemp(val);
     const stripChanges = getStripChanges(selectedDevice);
-    stripChanges.dropWaitingStrokes();
+    stripChanges.dropWaitingChanges();
     clearTimeout(tempTimeout.current);
     tempTimeout.current = setTimeout(async () => {
       await stripChanges.sendWholeStripChange('device_temperature', { kelvin: val });

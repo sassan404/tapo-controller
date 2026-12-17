@@ -3,6 +3,7 @@ import { Palette } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { animateSegments, canAnimate, SegmentAnimation, SegmentColor } from '../segmentAnimation';
 import { Brush, getStripChanges } from '../stripChanges';
+import { MotionControls } from './MotionControls';
 
 interface SegmentView {
   segment_count: number;
@@ -14,6 +15,7 @@ interface SegmentView {
   animation: SegmentAnimation | null;
   /** The unscaled color of each segment, or null when the strip cannot be painted. */
   design: Brush[] | null;
+  can_change_motion: boolean;
 }
 
 interface Stroke {
@@ -51,10 +53,16 @@ function scaledColor({ hue, saturation, brightness }: Brush, overallBrightness: 
   return { hue, saturation, brightness: brightness === 0 ? 0 : scaledBrightness };
 }
 
-function notPaintableReason(view: SegmentView) {
+/** Says why the strip cannot be painted or moved, or returns null when both work. */
+function limitationReason(view: SegmentView) {
   if (view.segment_count === 1) return 'This strip has no segment support.';
   if (view.source === 'off') return 'Turn the strip on to paint it.';
-  return `A ${view.animation ? 'motion' : 'scene'} is running. Choose a color or white first to paint segments.`;
+  if (view.can_change_motion) return view.design ? null : 'Choose Still to paint.';
+  // A color cycle without a motion can be painted, but not moved
+  if (view.design) return 'This is a color cycle. Paint it or choose a color or white first to use a motion.';
+  let running = 'A scene';
+  if (view.animation) running = view.animation.carousel_colors.length > 0 ? 'A color cycle' : 'An unknown motion';
+  return `${running} is running. Choose a color or white first to paint segments or use a motion.`;
 }
 
 function pointerPoint(event: React.PointerEvent<HTMLDivElement>): GridPoint {
@@ -188,7 +196,7 @@ export function SegmentStrip({ ip, brush, brightness, onBrightnessRead }: {
   const [view, setView] = useState<SegmentView | null>(null);
   const [readFailed, setReadFailed] = useState(false);
   const changes = getStripChanges(ip);
-  const [{ unconfirmed, busy, paintError, readNeeded }, setChangesState] = useState(() => changes.getState());
+  const [{ unconfirmed, unconfirmedMotion, busy, changeError, readNeeded }, setChangesState] = useState(() => changes.getState());
 
   useEffect(() => changes.subscribe(setChangesState), [changes]);
 
@@ -233,12 +241,21 @@ export function SegmentStrip({ ip, brush, brightness, onBrightnessRead }: {
 
   if (!view && !readFailed) return null;
 
-  const segmentsDisabled = !view?.design || readNeeded;
-  const hasUnconfirmed = unconfirmed.size > 0;
+  const segmentsDisabled = !view?.design || readNeeded || unconfirmedMotion !== null;
+  const hasUnconfirmed = unconfirmed.size > 0 || unconfirmedMotion !== null;
   // The design also replaces the unpainted segments, as painting turns a white strip into colors
   const shownSegments = hasUnconfirmed && view?.design
     ? view.design.map((color, position) => scaledColor(unconfirmed.get(position) ?? color, brightness))
     : view?.segments;
+
+  let shownAnimation = view?.animation ?? null;
+  let isAnimated = view?.animated;
+  let limitation = view && limitationReason(view);
+  if (unconfirmedMotion) {
+    isAnimated = unconfirmedMotion.motion !== 'none';
+    shownAnimation = isAnimated ? { ...unconfirmedMotion, carousel_colors: [] } : null;
+    limitation = isAnimated ? 'Choose Still to paint.' : null;
+  }
 
   return (
     <div className="bg-zinc-900/50 rounded-xl p-4">
@@ -246,10 +263,10 @@ export function SegmentStrip({ ip, brush, brightness, onBrightnessRead }: {
         <div className="flex items-center gap-2 min-w-0">
           <Palette size={14} className="text-violet-400 shrink-0" />
           <span className="text-sm text-zinc-400 truncate">{view?.effect_name ?? 'Strip'}</span>
-          {view?.animated && (
-            <span title={canAnimate(view.animation) ? 'Estimated motion, not in step with the strip' : undefined}
+          {isAnimated && (
+            <span title={canAnimate(shownAnimation) ? 'Estimated motion, not in step with the strip' : undefined}
               className="px-1.5 py-0.5 bg-violet-600/20 text-violet-400 rounded text-xs">
-              {canAnimate(view.animation) ? 'Preview' : 'Animated'}
+              {canAnimate(shownAnimation) ? 'Preview' : 'Animated'}
             </span>
           )}
         </div>
@@ -260,7 +277,7 @@ export function SegmentStrip({ ip, brush, brightness, onBrightnessRead }: {
         </div>
       </div>
       {view && shownSegments && (
-        <SegmentCells segments={shownSegments} animation={view.animation} disabled={segmentsDisabled}
+        <SegmentCells segments={shownSegments} animation={shownAnimation} disabled={segmentsDisabled}
           brush={brush} overallBrightness={brightness} onPaint={paintStroke} />
       )}
       {brush && view && (
@@ -270,8 +287,12 @@ export function SegmentStrip({ ip, brush, brightness, onBrightnessRead }: {
           {brush.brightness === 0 ? 'Turn all off' : 'Paint all'}
         </button>
       )}
-      {brush && view && !view.design && <p className="mt-3 text-xs text-zinc-400">{notPaintableReason(view)}</p>}
-      {paintError && <p role="alert" className="mt-3 text-xs text-red-400">Painting failed: {paintError}</p>}
+      {brush && view && (
+        <MotionControls animation={shownAnimation} disabled={!view.can_change_motion}
+          lastSpeed={changes.lastSpeed} onChoose={choice => changes.chooseMotion(choice)} />
+      )}
+      {brush && limitation && <p className="mt-3 text-xs text-zinc-400">{limitation}</p>}
+      {changeError && <p role="alert" className="mt-3 text-xs text-red-400">{changeError}</p>}
     </div>
   );
 }

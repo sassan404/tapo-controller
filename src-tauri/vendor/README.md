@@ -19,12 +19,16 @@ the first three only read:
 | `set_segment_effect_rule_brightness` | `get_segment_effect_rule`, then `apply_segment_effect_rule` |
 | `set_lighting_effect_brightness` | `set_lighting_effect` |
 
+It also adds the optional `speed` and `carousel` fields to `SegmentEffect`, as a custom effect
+does not move without a speed. They are left out of the request when they are not set.
+
 Changed files, all under `tapo/src`:
 
 - `requests/tapo_request.rs`: five request variants
+- `requests/set_device_info/segment_effect.rs`: the two fields and their `with_...` methods
 - `api/api_client.rs`: five methods that send them
 - `api/rgbic_light_strip_handler.rs`: the public methods
 - `responses.rs`, `responses/light_strip_segment_result.rs`: the response types
 
 Remove this directory and the `[patch.crates-io]` entry once a published version of
-`tapo` can do both.
+`tapo` can do all of this.

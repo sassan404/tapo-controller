@@ -78,6 +78,13 @@ pub struct SegmentEffect {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "type")]
     pub r#type: Option<SegmentEffectType>,
+    /// Animation speed from 1 to 10, and 0 without an animation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<u8>,
+    /// Whether the strip takes the states in turn (serialized as 1/0).
+    #[serde_as(as = "Option<BoolFromInt>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carousel: Option<bool>,
 }
 
 #[cfg(feature = "python")]
@@ -109,6 +116,8 @@ impl SegmentEffect {
             segments: None,
             states: None,
             r#type: Some(r#type),
+            speed: None,
+            carousel: None,
         }
     }
 
@@ -124,6 +133,8 @@ impl SegmentEffect {
             segments: None,
             states: None,
             r#type: None,
+            speed: None,
+            carousel: None,
         }
     }
 
@@ -174,6 +185,16 @@ impl SegmentEffect {
 
     pub fn with_states(mut self, states: Vec<[u16; 4]>) -> Self {
         self.states = Some(states);
+        self
+    }
+
+    pub fn with_speed(mut self, speed: u8) -> Self {
+        self.speed = Some(speed);
+        self
+    }
+
+    pub fn with_carousel(mut self, carousel: bool) -> Self {
+        self.carousel = Some(carousel);
         self
     }
 

@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use log::debug;
 use tapo::{
     ApiClient, TapoResponseError,
-    requests::LightingEffectPreset,
+    requests::{LightingEffectPreset, SegmentEffect, SegmentEffectType},
     responses::{LightingEffectResult, SegmentEffectRuleResult},
 };
-use crate::segments::{build_segment_view, paint_segments, PaintedSegment, SegmentSource};
+use crate::segments::{build_segment_view, change_motion, paint_segments, PaintedSegment, SegmentSource};
 
 // ============ Device Handle ============
 
@@ -269,16 +269,28 @@ impl TapoDevice {
         let raw = self.get_raw_segment_data().await?;
         let read_at = Instant::now();
         let design = paint_segments(&raw, painted_segments)?;
-        let result = match &self.handle {
-            Some(DeviceHandle::Rgbic(strip)) => strip.set_segment_effect(design).await.map_err(|error| format!("{}", error)),
-            Some(DeviceHandle::Rgb(_)) => Err("This strip has no segment support".to_string()),
-            None => Err("Not connected to device".to_string()),
-        };
+        let result = self.write_design(design).await;
         debug!(
             "paint timing: {} ms waiting for the lock, {} ms reading, {} ms writing",
             (locked_at - requested_at).as_millis(), (read_at - locked_at).as_millis(), read_at.elapsed().as_millis(),
         );
         result
+    }
+
+    /// Moves the current design, or stills it for the type `None`.
+    pub async fn set_motion(&self, motion: SegmentEffectType, speed: u8) -> Result<(), String> {
+        let _change_guard = self.change_lock.lock().await;
+        let raw = self.get_raw_segment_data().await?;
+        self.write_design(change_motion(&raw, motion, speed)?).await
+    }
+
+    /// The caller holds `change_lock`.
+    async fn write_design(&self, design: SegmentEffect) -> Result<(), String> {
+        match &self.handle {
+            Some(DeviceHandle::Rgbic(strip)) => strip.set_segment_effect(design).await.map_err(|error| format!("{}", error)),
+            Some(DeviceHandle::Rgb(_)) => Err("This strip has no segment support".to_string()),
+            None => Err("Not connected to device".to_string()),
+        }
     }
 
     pub async fn set_color(&self, hue: u16, saturation: u8) -> Result<(), String> {

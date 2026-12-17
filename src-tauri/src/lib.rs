@@ -197,6 +197,7 @@ pub fn run() {
             commands::device_info,
             commands::device_segments,
             commands::paint_segments,
+            commands::set_motion,
             commands::device_power,
             commands::device_brightness,
             commands::device_color,

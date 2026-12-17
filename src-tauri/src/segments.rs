@@ -49,6 +49,8 @@ pub struct SegmentView {
     /// The unscaled color of each segment that `paint_segments` starts from,
     /// or `None` when the strip cannot be painted.
     pub design: Option<Vec<SegmentColor>>,
+    /// Whether `change_motion` accepts the strip's current state.
+    pub can_change_motion: bool,
 }
 
 /// A new color for one segment.
@@ -88,6 +90,26 @@ pub fn paint_segments(raw: &RawSegmentData, painted_segments: &[PaintedSegment])
             .ok_or_else(|| format!("The strip has no segment {}", position.saturating_add(1)))?;
         *segment_state = [hue, saturation, brightness, 0];
     }
+    build_design(segment_states, overall_brightness, SegmentEffectType::None)
+}
+
+/// Builds the design that moves the current colors, or stills them for the type `None`.
+/// Keeps the color of every segment and the overall brightness.
+pub fn change_motion(raw: &RawSegmentData, motion: SegmentEffectType, speed: u8) -> Result<SegmentEffect, String> {
+    if !(1..=10).contains(&speed) {
+        return Err(format!("Invalid speed: {}", speed));
+    }
+    let (segment_states, overall_brightness) = read_movable_states(raw)?;
+    let speed = if motion == SegmentEffectType::None { 0 } else { speed };
+    Ok(build_design(segment_states, overall_brightness, motion)?.with_speed(speed).with_carousel(false))
+}
+
+/// Merges neighboring segments with the same state into bands.
+fn build_design(
+    mut segment_states: Vec<SegmentState>,
+    overall_brightness: u8,
+    motion: SegmentEffectType,
+) -> Result<SegmentEffect, String> {
     // One state for off, so that neighboring off segments merge into one band
     for state in segment_states.iter_mut().filter(|state| state[2] == 0) {
         *state = OFF;
@@ -107,22 +129,47 @@ pub fn paint_segments(raw: &RawSegmentData, painted_segments: &[PaintedSegment])
         }
     }
 
-    Ok(SegmentEffect::new(PAINTED_DESIGN_NAME, SegmentEffectType::None, true, true, overall_brightness, display_colors)
+    Ok(SegmentEffect::new(PAINTED_DESIGN_NAME, motion, true, true, overall_brightness, display_colors)
         .with_id(PAINTED_DESIGN_ID)
         .with_segments(band_ends)
         .with_states(band_states))
 }
 
+/// Returns the number of segments, or the reason why none of them can change.
+fn lit_segment_count(raw: &RawSegmentData) -> Result<usize, String> {
+    match raw.segment_count {
+        Some(segment_count) if segment_count > 0 && raw.device.device_on => Ok(usize::from(segment_count)),
+        Some(segment_count) if segment_count > 0 => Err("The strip is off".to_string()),
+        _ => Err("This strip has no segment support".to_string()),
+    }
+}
+
+/// Like `read_paintable_states`, but also reads a running motion and rejects every color cycle.
+fn read_movable_states(raw: &RawSegmentData) -> Result<(Vec<SegmentState>, u8), String> {
+    let segment_count = lit_segment_count(raw)?;
+    if let Some(rule) = running_segment_effect_rule(raw).filter(|rule| rule.custom == Some(true)) {
+        if rule.carousel == Some(true) {
+            return Err("A color cycle is running".to_string());
+        }
+        let states = rule.states.as_deref().unwrap_or_default();
+        let segments = rule.segments.as_deref().unwrap_or_default();
+        match rule.r#type.as_deref() {
+            None | Some("none") => {}
+            Some("flicker" | "breathe" | "circulating" | "chasing" | "bloom" | "stacking")
+                if are_band_ends(segments, states.len(), segment_count, true) => return Ok((
+                    fill_bands(states, segments, segment_count, &OFF),
+                    rule.brightness.unwrap_or(raw.device.brightness),
+                )),
+            Some(_) => return Err("The colors of the running motion are unclear".to_string()),
+        }
+    }
+    read_paintable_states(raw)
+}
+
 /// Returns one unscaled state per segment and the overall brightness,
 /// or the reason why the strip cannot be painted.
 fn read_paintable_states(raw: &RawSegmentData) -> Result<(Vec<SegmentState>, u8), String> {
-    let segment_count = match raw.segment_count {
-        Some(segment_count) if segment_count > 0 => usize::from(segment_count),
-        _ => return Err("This strip has no segment support".to_string()),
-    };
-    if !raw.device.device_on {
-        return Err("The strip is off".to_string());
-    }
+    let segment_count = lit_segment_count(raw)?;
 
     if let Some(rule) = running_segment_effect_rule(raw) {
         return match (rule.r#type.as_deref(), rule.states.as_deref()) {
@@ -168,6 +215,7 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
             .map(|[hue, saturation, brightness, _]| SegmentColor::Color { hue, saturation, brightness })
             .collect()
     });
+    let can_change_motion = read_movable_states(raw).is_ok();
 
     if !raw.device.device_on {
         return SegmentView {
@@ -179,6 +227,7 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
             animated: false,
             animation: None,
             design,
+            can_change_motion,
         };
     }
 
@@ -208,6 +257,7 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
                 animated,
                 animation,
                 design,
+                can_change_motion,
             };
         }
     }
@@ -227,6 +277,7 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
                 animated: effect.r#type.as_deref() != Some("static"),
                 animation: None,
                 design,
+                can_change_motion,
             };
         }
     }
@@ -250,6 +301,7 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
         animated: false,
         animation: None,
         design,
+        can_change_motion,
     }
 }
 
@@ -691,5 +743,134 @@ mod tests {
 
         let white = view(device(true, 2500), json!(50), Value::Null, haunted_mansion(false));
         assert_eq!(white.design, Some(vec![color(28, 70, 100); 50]));
+    }
+
+    const MOTIONS: [SegmentEffectType; 6] = [
+        SegmentEffectType::Flicker, SegmentEffectType::Breathe, SegmentEffectType::Circulating,
+        SegmentEffectType::Chasing, SegmentEffectType::Bloom, SegmentEffectType::Stacking,
+    ];
+
+    /// The strip reports back what it was sent.
+    fn strip_running(design: &SegmentEffect) -> RawSegmentData {
+        raw_data(device(true, 0), json!(50), serde_json::to_value(design).unwrap(), haunted_mansion(false))
+    }
+
+    fn start_motion(raw: &RawSegmentData, motion: SegmentEffectType, speed: u8) -> SegmentEffect {
+        assert!(build_segment_view(raw).can_change_motion);
+        change_motion(raw, motion, speed).unwrap()
+    }
+
+    fn assert_motion_rejected(raw: &RawSegmentData, reason: &str) {
+        for motion in [SegmentEffectType::Flicker, SegmentEffectType::None] {
+            assert_eq!(change_motion(raw, motion, 5), Err(reason.to_string()));
+        }
+        assert!(!build_segment_view(raw).can_change_motion);
+    }
+
+    #[test]
+    fn every_motion_keeps_the_bands_colors_and_brightness() {
+        let states = [RED, GREEN, [240, 100, 60, 0], OFF];
+        let mut rule = painted_rule(true, "none", json!([9, 24, 39, 49]), json!(states));
+        rule["brightness"] = json!(50);
+        let still = raw_data(device(true, 0), json!(50), rule, haunted_mansion(false));
+        for motion in MOTIONS {
+            let moving = start_motion(&still, motion.clone(), 5);
+            assert_bands(&moving, &[9, 24, 39, 49], &states);
+            assert_eq!(moving.brightness, 50);
+            assert_eq!(moving.r#type, Some(motion));
+            assert_eq!(moving.id, PAINTED_DESIGN_ID);
+        }
+    }
+
+    #[test]
+    fn a_motion_starts_from_a_solid_color_or_white() {
+        for (color_temp, state) in [(0, [31, 61, 100, 0]), (2500, [28, 70, 100, 0])] {
+            let solid = raw_data(device(true, color_temp), json!(50), Value::Null, haunted_mansion(false));
+            let moving = start_motion(&solid, SegmentEffectType::Breathe, 5);
+            assert_bands(&moving, &[49], &[state]);
+            assert_eq!(moving.brightness, 1);
+        }
+    }
+
+    #[test]
+    fn a_running_motion_can_change_its_type_and_speed() {
+        let still = still_design(json!([9, 49]), json!([RED, [240, 100, 60, 0]]));
+        let flickering = strip_running(&start_motion(&still, SegmentEffectType::Flicker, 5));
+        assert_eq!(build_segment_view(&flickering).design, None);
+        for (motion, speed) in [(SegmentEffectType::Flicker, 10), (SegmentEffectType::Chasing, 1)] {
+            let changed = start_motion(&flickering, motion.clone(), speed);
+            assert_bands(&changed, &[9, 49], &[RED, [240, 100, 60, 0]]);
+            assert_eq!((changed.r#type, changed.speed, changed.brightness), (Some(motion), Some(speed), 1));
+        }
+    }
+
+    #[test]
+    fn still_brings_back_the_original_design() {
+        let original = paint_blue(&still_design(json!([9, 39]), json!([[0, 100, 60, 0], GREEN])), &[24]);
+        let original_view = build_segment_view(&strip_running(&original));
+        for motion in MOTIONS {
+            let moving = strip_running(&start_motion(&strip_running(&original), motion, 5));
+            let still = start_motion(&moving, SegmentEffectType::None, 5);
+            assert_eq!(still, original.clone().with_speed(0).with_carousel(false));
+            assert_eq!(build_segment_view(&strip_running(&still)), original_view);
+        }
+    }
+
+    #[test]
+    fn a_motion_request_contains_its_type_speed_and_carousel() {
+        let red = still_design(json!([49]), json!([RED]));
+        let names = ["flicker", "breathe", "circulating", "chasing", "bloom", "stacking"];
+        let choices = MOTIONS.into_iter().zip(names).map(|(motion, name)| (motion, name, 7));
+        for (motion, name, sent_speed) in choices.chain([(SegmentEffectType::None, "none", 0)]) {
+            let request = serde_json::to_value(start_motion(&red, motion, 7)).unwrap();
+            assert_eq!(request["type"], json!(name));
+            assert_eq!(request["speed"], json!(sent_speed));
+            assert_eq!(request["carousel"], json!(0));
+        }
+    }
+
+    #[test]
+    fn a_painting_request_has_no_speed_or_carousel() {
+        let painted = paint_blue(&still_design(json!([49]), json!([RED])), &[0]);
+        assert_eq!(serde_json::to_value(painted).unwrap(), json!({
+            "brightness": 1, "custom": 1, "deviceType": "strip", "display_colors": [BLUE, RED], "enable": 1,
+            "id": PAINTED_DESIGN_ID, "name": PAINTED_DESIGN_NAME, "segments": [0, 49], "states": [BLUE, RED],
+            "type": "none"
+        }));
+    }
+
+    #[test]
+    fn a_motion_needs_a_lit_strip_with_clear_colors() {
+        let running = |rule, effect| raw_data(device(true, 0), json!(50), rule, effect);
+        for effect_type in ["none", "circulating"] {
+            let mut color_cycle = painted_rule(true, effect_type, json!([49]), json!([RED]));
+            color_cycle["carousel"] = json!(1);
+            assert_motion_rejected(&running(color_cycle, Value::Null), "A color cycle is running");
+        }
+        for segments in [json!([50]), json!([9, 48]), json!([49, 9]), json!([9, 29, 49]), Value::Null] {
+            assert_motion_rejected(&running(painted_rule(true, "flicker", segments, json!([RED, GREEN])), Value::Null),
+                "The colors of the running motion are unclear");
+        }
+        assert_motion_rejected(&running(painted_rule(true, "random", json!([49]), json!([RED])), Value::Null),
+            "The colors of the running motion are unclear");
+        assert_motion_rejected(&running(preset_rule("cyan", true, json!([[186, 50, 100, 0]])), Value::Null),
+            "A scene is running");
+        assert_motion_rejected(&running(Value::Null, haunted_mansion(true)), "A scene is running");
+
+        let flicker = || painted_rule(true, "flicker", json!([49]), json!([RED]));
+        assert_motion_rejected(&raw_data(device(false, 0), json!(50), flicker(), Value::Null), "The strip is off");
+        assert_motion_rejected(&raw_data(device(true, 0), Value::Null, flicker(), Value::Null),
+            "This strip has no segment support");
+    }
+
+    #[test]
+    fn a_motion_rejects_a_speed_outside_1_to_10() {
+        let red = still_design(json!([49]), json!([RED]));
+        for speed in [0, 11] {
+            assert_eq!(change_motion(&red, SegmentEffectType::Flicker, speed), Err(format!("Invalid speed: {}", speed)));
+        }
+        for speed in [1, 10] {
+            assert_eq!(start_motion(&red, SegmentEffectType::Flicker, speed).speed, Some(speed));
+        }
     }
 }

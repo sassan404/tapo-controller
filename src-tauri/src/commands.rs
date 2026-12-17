@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use tauri::State;
 use serde::{Deserialize, Serialize};
+use tapo::requests::SegmentEffectType;
 use tauri_plugin_store::StoreExt;
 
 use crate::device::{DeviceManager, TapoDevice, DeviceInfo};
@@ -54,6 +55,14 @@ pub struct ColorRequest {
 #[derive(Deserialize)]
 pub struct PaintSegmentsRequest {
     segments: Vec<PaintedSegment>,
+    ip: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct MotionRequest {
+    /// `none` stills the design.
+    motion: SegmentEffectType,
+    speed: u8,
     ip: Option<String>,
 }
 
@@ -366,6 +375,27 @@ pub async fn paint_segments(
     match device {
         Some(device) => {
             device.paint_segments(&req.segments).await?;
+            Ok(SuccessResponse { success: true })
+        }
+        None => Err("Not connected to device".to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn set_motion(
+    req: MotionRequest,
+    devices: State<'_, DeviceManager>,
+) -> Result<SuccessResponse, String> {
+    let connected_devices = devices.read().await;
+    let device = if let Some(ref ip) = req.ip {
+        connected_devices.get(ip)
+    } else {
+        connected_devices.values().next()
+    };
+
+    match device {
+        Some(device) => {
+            device.set_motion(req.motion, req.speed).await?;
             Ok(SuccessResponse { success: true })
         }
         None => Err("Not connected to device".to_string()),

@@ -31,6 +31,7 @@
 - **Brightness** - Smooth brightness adjustment (1-100%) that keeps effects running
 - **Segment Display** - Live view of each segment's color, with a preview of custom animations (L920/L930)
 - **Segment Painting** - Pick a color, a darker shade or Off, then click or drag across segments, or paint them all (L920/L930)
+- **Motions** - Make the painted design flicker, breathe, circulate, chase, bloom or stack at 10 speeds (L920/L930)
 - **White Temperature** - Warm to cool white (2500K-6500K)
 - **Quick Colors** - 8 preset colors for instant access
 - **Custom Presets** - Save and apply your favorite color/brightness combinations
@@ -119,14 +120,14 @@ tapo-controller/
 │   ├── App.tsx            # Main application component
 │   ├── segmentAnimation.ts # Estimated motion of custom effects
 │   ├── stripChanges.ts    # Sends changes to a strip one at a time
-│   ├── components/        # UI components (TitleBar, SegmentStrip)
+│   ├── components/        # UI components (TitleBar, SegmentStrip, MotionControls)
 │   └── styles/            # Tailwind CSS styles
 ├── src-tauri/             # Tauri + Rust backend
 │   ├── src/
 │   │   ├── lib.rs         # App setup, tray, auto-reconnect
 │   │   ├── commands.rs    # Tauri command handlers (IPC API)
 │   │   ├── device.rs      # Tapo device abstraction (L900/L920/L930)
-│   │   ├── segments.rs    # Converts segment data and paints segments
+│   │   ├── segments.rs    # Converts segment data, paints and moves segments
 │   │   ├── storage.rs     # JSON persistence (devices, presets, schedules)
 │   │   ├── scheduler.rs   # Cron-based schedule execution
 │   │   ├── discovery.rs   # Local network device scanning
