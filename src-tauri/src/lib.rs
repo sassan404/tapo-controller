@@ -5,6 +5,9 @@ mod scheduler;
 mod discovery;
 mod credentials;
 mod scenes;
+mod scene_designs;
+mod saved_scenes;
+mod saved_files;
 mod segments;
 mod session;
 mod music;
@@ -29,7 +32,8 @@ use show::show_library::ShowLibrary;
 use show::show_library_commands::ShowLibraryState;
 use session::{StripStates, RECONNECT_INTERVAL};
 use storage::Storage;
-use commands::{StorageState, SchedulerState};
+use commands::{SceneLibraryState, StorageState, SchedulerState};
+use saved_scenes::SceneLibrary;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -63,6 +67,7 @@ pub fn run() {
             app.manage(CurrentMusic::default());
             app.manage(CurrentShow::default());
             app.manage(ShowLibraryState(ShowLibrary::new(storage.shows_path())));
+            app.manage(SceneLibraryState(SceneLibrary::new(storage.scenes_path())));
 
             // Auto-reconnect and start scheduler in background
             let dm_clone = device_manager.clone();
@@ -215,6 +220,10 @@ pub fn run() {
             commands::start_painting,
             commands::list_scenes,
             commands::start_scene,
+            commands::list_saved_scenes,
+            commands::save_scene,
+            commands::rename_saved_scene,
+            commands::delete_saved_scene,
             commands::device_power,
             commands::device_brightness,
             commands::device_color,

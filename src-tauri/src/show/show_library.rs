@@ -1,11 +1,12 @@
-use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::PathBuf;
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::light_show::Show;
+use crate::saved_files::{self, write_safely};
 
 const FILE_VERSION: u32 = 1;
 const LONGEST_NAME: usize = 100;
@@ -43,34 +44,7 @@ pub struct ShowLibrary {
 }
 
 fn valid_name(name: &str) -> Result<String, String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("Give the show a name".to_string());
-    }
-    Ok(name.chars().take(LONGEST_NAME).collect())
-}
-
-/// Writes next to the file first and then replaces it, so that a crash leaves the old or the new
-/// file, but never a damaged one.
-fn write_safely(path: &Path, content: &[u8]) -> Result<(), String> {
-    let folder = path.parent().ok_or("The shows have no folder")?;
-    fs::create_dir_all(folder).map_err(|error| format!("The folder for the shows could not be made: {error}"))?;
-    let unfinished = path.with_extension("json.unfinished");
-    let write = || -> std::io::Result<()> {
-        let mut file = File::create(&unfinished)?;
-        file.write_all(content)?;
-        file.sync_all()?;
-        fs::rename(&unfinished, path)?;
-        // So that the new name also survives a crash
-        if let Ok(folder) = File::open(folder) {
-            folder.sync_all().ok();
-        }
-        Ok(())
-    };
-    write().map_err(|error| {
-        fs::remove_file(&unfinished).ok();
-        format!("The shows could not be saved: {error}")
-    })
+    saved_files::valid_name(name, LONGEST_NAME, "Give the show a name")
 }
 
 impl ShowLibrary {
@@ -97,7 +71,7 @@ impl ShowLibrary {
     fn write(&self, shows: Vec<SavedShow>) -> Result<(), String> {
         let content = serde_json::to_vec(&ShowFile { version: FILE_VERSION, shows })
             .map_err(|error| format!("The shows could not be saved: {error}"))?;
-        write_safely(&self.path, &content)
+        write_safely(&self.path, &content, "shows")
     }
 
     /// Reads, changes and writes the shows, but only if they could be read.
@@ -166,6 +140,7 @@ impl ShowLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use crate::show::light_show::{Action, Moment, StripPart};
 
     /// A folder of its own for each test, inside the build folder, so that no real shows are touched.

@@ -18,6 +18,7 @@ interface SegmentView {
   /** The unscaled color of each segment, or null when the strip cannot be painted. */
   design: Brush[] | null;
   can_change_motion: boolean;
+  save_problem: string | null;
 }
 
 interface Stroke {

@@ -84,9 +84,18 @@ export function MusicTab({ ip }: { ip: string }) {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    invoke<ColorSet[]>('music_color_sets').then(sets => setColorSets([...sets, STRIP_COLORS])).catch(listError => setError(String(listError)));
+    // Saved scenes change only in the Scenes tab, so this list is current while it is shown
+    const savedScenes = invoke<ColorSet[]>('list_saved_scenes').catch(() => []);
+    Promise.all([invoke<ColorSet[]>('music_color_sets'), savedScenes])
+      .then(([sets, saved]) => setColorSets([...sets, STRIP_COLORS, ...saved]))
+      .catch(listError => setError(String(listError)));
     invoke<Microphone[]>('microphones').then(setMicrophones).catch(() => {});
   }, []);
+
+  // A saved scene that was chosen and then deleted gives way to the first built-in set
+  useEffect(() => {
+    if (colorSets.length > 0 && !colorSets.some(set => set.key === choices.colors)) choose({ colors: colorSets[0].key });
+  }, [colorSets]);
 
   const choose = (changed: Partial<MusicChoices>) => {
     const newChoices = { ...choices, ...changed };

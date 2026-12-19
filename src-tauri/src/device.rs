@@ -15,7 +15,7 @@ use crate::commands::StorageState;
 use crate::credentials::{Login, LoginState};
 use crate::music::earlier_lights::{StripAccess, StripWrite};
 use crate::music::live_output::LiveOutput;
-use crate::scenes::{start_scene, SceneEffect};
+use crate::scenes::{start_chosen_scene, SceneChoice, SceneEffect};
 use crate::segments::{build_segment_view, change_motion, paint_segments, start_painting, PaintedSegment, SegmentSource};
 use crate::session::{sort_error, ErrorKind, RenewalReason, Session, StripError, StripState, StripStates, StripStatus};
 
@@ -366,12 +366,12 @@ impl TapoDevice {
         }).await
     }
 
-    /// Starts a built-in scene at the current brightness, also when the strip is off.
-    pub async fn start_scene(&self, key: &str) -> Result<(), String> {
+    /// Starts a scene at the current brightness, also when the strip is off.
+    pub async fn start_scene(&self, choice: &SceneChoice) -> Result<(), String> {
         let _change_guard = self.live_output.begin_change().await;
         self.run(move |handle| async move {
             let raw = handle.get_raw_segment_data().await?;
-            handle.write_scene(start_scene(&raw, key)?, !raw.device.device_on).await
+            handle.write_scene(start_chosen_scene(&raw, choice)?, !raw.device.device_on).await
         }).await
     }
 

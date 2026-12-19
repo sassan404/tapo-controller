@@ -54,6 +54,16 @@ pub struct SegmentView {
     pub design: Option<Vec<SegmentColor>>,
     /// Whether `change_motion` accepts the strip's current state.
     pub can_change_motion: bool,
+    /// Why `read_look` rejects the strip's current state, or `None` when it can be saved.
+    pub save_problem: Option<String>,
+}
+
+/// What a saved scene keeps: one unscaled color per segment, the motion and its speed, 0 when still.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Look {
+    pub colors: Vec<SegmentState>,
+    pub motion: SegmentEffectType,
+    pub speed: u8,
 }
 
 /// A new color for one segment.
@@ -223,6 +233,14 @@ fn read_paintable_states(raw: &RawSegmentData) -> Result<(Vec<SegmentState>, u8)
     Ok((vec![[hue, saturation, 100, 0]; segment_count], raw.device.brightness))
 }
 
+/// Reads what the strip shows so that it can be saved: a design with or without its motion, or a
+/// plain color or white. Rejects what `change_motion` rejects, such as scenes and color cycles.
+pub fn read_look(raw: &RawSegmentData) -> Result<Look, String> {
+    let (colors, _) = read_movable_states(raw)?;
+    let (motion, speed) = running_motion(raw).unwrap_or((SegmentEffectType::None, 0));
+    Ok(Look { colors, motion, speed })
+}
+
 /// Approximates a white from 2500 K (warm) to 6500 K (neutral), as states have no color temperature.
 pub fn white_as_hue_saturation(color_temp: u16) -> (u16, u16) {
     (28, (6500 - color_temp.clamp(2500, 6500)) * 7 / 400)
@@ -265,6 +283,7 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
             .collect()
     });
     let can_change_motion = read_movable_states(raw).is_ok();
+    let save_problem = read_look(raw).err();
 
     if !raw.device.device_on {
         return SegmentView {
@@ -278,6 +297,7 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
             animation: None,
             design,
             can_change_motion,
+            save_problem,
         };
     }
 
@@ -309,6 +329,7 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
                 animation,
                 design,
                 can_change_motion,
+                save_problem,
             };
         }
     }
@@ -330,6 +351,7 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
                 animation: None,
                 design,
                 can_change_motion,
+                save_problem,
             };
         }
     }
@@ -355,6 +377,7 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
         animation: None,
         design,
         can_change_motion,
+        save_problem,
     }
 }
 
@@ -399,7 +422,7 @@ fn fill_bands<Color: Clone>(colors: &[Color], band_ends: &[u16], segment_count: 
         .collect()
 }
 
-fn spread_evenly<Color: Clone>(colors: &[Color], segment_count: usize) -> Vec<Color> {
+pub fn spread_evenly<Color: Clone>(colors: &[Color], segment_count: usize) -> Vec<Color> {
     (0..segment_count)
         .map(|position| colors[position * colors.len() / segment_count].clone())
         .collect()
@@ -1122,6 +1145,46 @@ mod tests {
         for segment_count in [Value::Null, json!(0)] {
             assert_eq!(start_painting(&raw_data(device(true, 0), segment_count, cyan(), Value::Null)),
                 Err("This strip has no segment support".to_string()));
+        }
+    }
+
+    #[test]
+    fn a_look_keeps_the_unscaled_colors_of_a_design_with_or_without_its_motion() {
+        // The overall brightness is 1
+        let still = still_design(json!([9, 49]), json!([[0, 100, 60, 0], GREEN]));
+        let expected_colors = [vec![[0, 100, 60, 0]; 10], vec![GREEN; 40]].concat();
+        assert_eq!(read_look(&still), Ok(Look { colors: expected_colors.clone(), motion: SegmentEffectType::None, speed: 0 }));
+        assert_eq!(build_segment_view(&still).save_problem, None);
+        for motion in MOTIONS {
+            let moving = strip_running(&start_motion(&still, motion.clone(), 7));
+            assert_eq!(read_look(&moving), Ok(Look { colors: expected_colors.clone(), motion, speed: 7 }));
+        }
+    }
+
+    #[test]
+    fn a_look_keeps_a_plain_color_or_white_at_full_strength() {
+        for (color_temp, state) in [(0, [31, 61, 100, 0]), (2500, [28, 70, 100, 0])] {
+            let solid = raw_data(device(true, color_temp), json!(50), Value::Null, haunted_mansion(false));
+            assert_eq!(read_look(&solid), Ok(Look { colors: vec![state; 50], motion: SegmentEffectType::None, speed: 0 }));
+        }
+    }
+
+    #[test]
+    fn a_look_cannot_be_read_from_a_scene_a_color_cycle_or_a_strip_that_is_off() {
+        let running = |rule, effect| raw_data(device(true, 0), json!(50), rule, effect);
+        let mut color_cycle = painted_rule(true, "circulating", json!([49]), json!([RED]));
+        color_cycle["carousel"] = json!(1);
+        let mut still_color_cycle = painted_rule(true, "none", json!([49]), json!([RED]));
+        still_color_cycle["carousel"] = json!(1);
+        for (raw, reason) in [
+            (running(color_cycle, Value::Null), "A color cycle is running"),
+            (running(still_color_cycle, Value::Null), "A color cycle is running"),
+            (running(preset_rule("cyan", true, json!([[186, 50, 100, 0]])), Value::Null), "A scene is running"),
+            (running(Value::Null, haunted_mansion(true)), "A scene is running"),
+            (raw_data(device(false, 0), json!(50), painted_rule(true, "none", json!([49]), json!([RED])), Value::Null), "The strip is off"),
+        ] {
+            assert_eq!(read_look(&raw), Err(reason.to_string()));
+            assert_eq!(build_segment_view(&raw).save_problem.as_deref(), Some(reason));
         }
     }
 }

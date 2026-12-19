@@ -33,9 +33,12 @@
 - **Segment Painting** - Pick a color, a darker shade or Off, then click or drag across segments, or paint them all, also while a motion runs (L920/L930)
 - **Undo** - Take back up to 50 strokes with a button or Ctrl+Z
 - **Scenes** - Start the 72 built-in scenes of the Tapo app with one click, at the current brightness (L920/L930)
+- **Extra Scenes** - 20 more scenes from the app, such as Lava, Northern Lights and Confetti, built as smooth gradients or blocks of color (L920/L930)
+- **Surprise Me** - Let the app invent a scene of colors that suit each other, with a gentle motion most of the time (L920/L930)
+- **My Scenes** - Save what the strip shows under a name, then start, rename or delete it; saved scenes fit strips with any number of segments (L920/L930)
 - **Scenes to Designs** - Turn a running scene into a still design to paint on, or a color cycle into one that keeps its motion (L920/L930)
 - **Motions** - Make the painted design flicker, breathe, circulate, chase, bloom or stack at 10 speeds (L920/L930)
-- **Music** - Lights that follow what this computer plays or a microphone hears, in four styles and the colors of a scene or your design, with a calibrated light delay (L920/L930)
+- **Music** - Lights that follow what this computer plays or a microphone hears, in four styles and the colors of a scene, your design or one of your saved scenes, with a calibrated light delay (L920/L930)
 - **Light Shows** - Get a show designed for any song, or play a Beat Saber map that you downloaded from BeatSaver, with the lights on the strip in time with the song (L920/L930)
 - **Show Editor** - Save shows under a name, change them on a timeline with the song's waveform and beats, tap along, and add notes from a MIDI file
 - **White Temperature** - Warm to cool white (2500K-6500K)

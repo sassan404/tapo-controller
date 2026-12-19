@@ -15,7 +15,7 @@ use super::live_session::{live_output_status, start_live_session, stop_live_sess
 use super::sound_analysis::SoundLevels;
 use super::sound_devices::{list_microphones, Microphone};
 use super::sound_input::{SoundInput, SoundSource};
-use crate::commands::StorageState;
+use crate::commands::{SceneLibraryState, StorageState};
 use crate::device::RawSegmentData;
 
 const SOUND_EVENT_INTERVAL: Duration = Duration::from_millis(50);
@@ -116,7 +116,8 @@ pub async fn start_music(req: StartMusicRequest, app: AppHandle) -> Result<(), S
 
     let (source_app, ip) = (app.clone(), req.ip.clone());
     start_live_session(&app, &ip, move |started| {
-        let palette = palette(&req.settings.colors, started.segment_count, &started.earlier_lights)?;
+        let saved_scenes = source_app.state::<SceneLibraryState>().0.list().unwrap_or_default();
+        let palette = palette(&req.settings.colors, started.segment_count, &started.earlier_lights, &saved_scenes)?;
         let choices = Arc::new(Mutex::new(MusicChoices {
             settings: req.settings,
             palette,
@@ -134,11 +135,12 @@ pub async fn start_music(req: StartMusicRequest, app: AppHandle) -> Result<(), S
 
 /// Changes the style, colors or sliders of the music that plays.
 #[tauri::command]
-pub fn update_music(settings: MusicSettings, current: State<'_, CurrentMusic>) -> Result<(), String> {
+pub fn update_music(settings: MusicSettings, current: State<'_, CurrentMusic>, library: State<'_, SceneLibraryState>) -> Result<(), String> {
     let Some((choices, earlier_lights, segment_count)) = playing_choices(&current) else { return Ok(()) };
     let mut choices = choices.lock().unwrap();
     if settings.colors != choices.settings.colors {
-        choices.palette = palette(&settings.colors, segment_count, &earlier_lights)?;
+        let saved_scenes = library.0.list().unwrap_or_default();
+        choices.palette = palette(&settings.colors, segment_count, &earlier_lights, &saved_scenes)?;
     }
     choices.settings = settings;
     Ok(())

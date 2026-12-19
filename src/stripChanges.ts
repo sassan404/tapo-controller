@@ -37,6 +37,7 @@ interface StripRead {
   design: Brush[] | null;
   effect_id: string | null;
   segment_count: number;
+  save_problem: string | null;
 }
 
 interface StripChangesState {
@@ -56,6 +57,10 @@ interface StripChangesState {
   /** Blocks painting after a failure, until the strip has been read again. */
   readNeeded: boolean;
   canUndo: boolean;
+  /** Whether the last read came after every change, so that it shows what the strip does now. */
+  isReadCurrent: boolean;
+  /** Why the last read cannot be saved as a scene, or null when it can. */
+  saveProblem: string | null;
 }
 
 /** Sends the changes to one strip. Lives outside the components, so that leaving a view loses nothing. */
@@ -75,6 +80,8 @@ class StripChanges {
   private wholeStripRequestCount = 0;
   private changeError = '';
   private readNeeded = false;
+  private changedSinceRead = true;
+  private saveProblem: string | null = null;
   /** The design of the last read, or null when it is unknown or no longer applies. */
   private readDesign: Brush[] | null = null;
   /** The colors that each stroke replaced, by position. The newest stroke comes last. */
@@ -96,6 +103,8 @@ class StripChanges {
       changeError: this.changeError,
       readNeeded: this.readNeeded,
       canUndo: this.undoSteps.length > 0,
+      isReadCurrent: !this.changedSinceRead && !this.sendingChanges && !this.sendingScenes && this.wholeStripRequestCount === 0,
+      saveProblem: this.saveProblem,
     };
   }
 
@@ -124,6 +133,7 @@ class StripChanges {
   /** Replaces a choice that is still waiting. */
   chooseMotion(choice: MotionChoice) {
     this.changeError = '';
+    this.changedSinceRead = true;
     this.lastSpeed = choice.speed;
     this.waitingMotion = choice;
     if (!this.sendingChanges) this.sendChanges();
@@ -133,6 +143,7 @@ class StripChanges {
   /** Replaces a scene that is still waiting. */
   startScene(key: string) {
     this.dropWaitingChanges();
+    this.changedSinceRead = true;
     this.waitingScene = key;
     if (!this.sendingScenes) this.sendScenes();
     this.publish();
@@ -148,6 +159,7 @@ class StripChanges {
   /** For changes that replace every painted segment. Returns whether the change worked. */
   async sendWholeStripChange(command: keyof typeof WHOLE_STRIP_ACTIONS, request: Record<string, unknown>) {
     this.wholeStripRequestCount += 1;
+    this.changedSinceRead = true;
     this.readDesign = null;
     this.dropWaitingChanges();
     try {
@@ -174,7 +186,7 @@ class StripChanges {
   }
 
   /** Call it after a read that did not overlap with any change. */
-  confirmRead({ design, effect_id: effectId, segment_count: segmentCount }: StripRead) {
+  confirmRead({ design, effect_id: effectId, segment_count: segmentCount, save_problem: saveProblem }: StripRead) {
     const expectedDesign = this.expectedDesign();
     const isExpected = design && expectedDesign && design.length === expectedDesign.length
       && design.every((color, position) => isSameColor(color, expectedDesign[position]));
@@ -186,6 +198,8 @@ class StripChanges {
     this.runningEffectId = effectId;
     this.hasSegments = segmentCount > 1;
     this.readNeeded = false;
+    this.changedSinceRead = false;
+    this.saveProblem = saveProblem;
     this.publish();
   }
 
@@ -197,6 +211,7 @@ class StripChanges {
 
   private queueStrokes(strokes: ReadonlyMap<number, Brush>) {
     this.changeError = '';
+    this.changedSinceRead = true;
     for (const [position, brush] of strokes) this.waitingStrokes.set(position, brush);
     if (!this.sendingChanges) this.sendChanges();
     this.publish();

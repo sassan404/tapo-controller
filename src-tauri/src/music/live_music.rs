@@ -24,7 +24,7 @@ const LIVELY_DRIFT_SPEED: f32 = 6.0;
 #[derive(Debug, Clone, Deserialize)]
 pub struct MusicSettings {
     pub style: MusicStyle,
-    /// A color set from `color_sets`, or `STRIP_COLORS`.
+    /// A color set from `color_sets`, `STRIP_COLORS` or the key of a saved scene.
     pub colors: String,
     /// From 0 to 1. Higher reacts to quieter music, and also to more noise.
     pub sensitivity: f32,

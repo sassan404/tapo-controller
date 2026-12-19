@@ -62,6 +62,7 @@ impl Frame {
                 .map(|&[hue, saturation, brightness, _]| SegmentColor::Color { hue, saturation, brightness })
                 .collect()),
             can_change_motion: true,
+            save_problem: Some("Music is playing".to_string()),
         }
     }
 }
