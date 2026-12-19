@@ -7,20 +7,30 @@ use tokio::time::Instant;
 
 use super::beat_detection::Tempo;
 use super::click_player::ClickPlayer;
+use super::color_sets::{color_sets, palette, ColorSet};
 use super::light_delay::{ClickFlashes, LightDelays, MAXIMUM_LIGHT_DELAY_MILLISECONDS};
+use super::live_music::{MusicChoices, MusicSettings, MusicSource};
 use super::live_output::LiveOutputStatus;
 use super::live_session::{live_output_status, start_live_session, stop_live_session};
 use super::sound_analysis::SoundLevels;
 use super::sound_devices::{list_microphones, Microphone};
 use super::sound_input::{SoundInput, SoundSource};
-use super::speed_test::{SpeedTest, SpeedTestMeasurement, SpeedTestSource};
 use crate::commands::StorageState;
+use crate::device::RawSegmentData;
 
 const SOUND_EVENT_INTERVAL: Duration = Duration::from_millis(50);
 
-/// The one sound input, while the app listens.
+/// The music that plays, which can be changed while it runs. It ends when the strip stops it, and
+/// with it the listening.
 #[derive(Default)]
-pub struct Listening(Mutex<Option<Arc<SoundInput>>>);
+pub struct CurrentMusic(Mutex<Option<PlayingMusic>>);
+
+struct PlayingMusic {
+    ip: String,
+    choices: Weak<Mutex<MusicChoices>>,
+    earlier_lights: RawSegmentData,
+    segment_count: usize,
+}
 
 #[derive(Clone, Serialize)]
 struct SoundEvent {
@@ -32,21 +42,16 @@ struct SoundEvent {
     problem: String,
 }
 
-#[derive(Clone, Serialize)]
-struct SpeedTestEvent<'event> {
-    ip: &'event str,
-    result: super::speed_test::SpeedTestResult,
-}
-
 #[derive(Deserialize)]
 pub struct StripRequest {
     ip: String,
 }
 
 #[derive(Deserialize)]
-pub struct SpeedTestRequest {
+pub struct StartMusicRequest {
     ip: String,
-    test: SpeedTest,
+    source: SoundSource,
+    settings: MusicSettings,
 }
 
 #[derive(Deserialize)]
@@ -75,17 +80,22 @@ fn report_sound(app: AppHandle, input: Weak<SoundInput>) {
     });
 }
 
-/// Replaces what the app listens to.
-#[tauri::command]
-pub fn start_listening(source: SoundSource, app: AppHandle, listening: State<'_, Listening>) {
+fn start_input(app: &AppHandle, source: SoundSource) -> Arc<SoundInput> {
     let input = Arc::new(SoundInput::start(source));
-    report_sound(app, Arc::downgrade(&input));
-    *listening.0.lock().unwrap() = Some(input);
+    report_sound(app.clone(), Arc::downgrade(&input));
+    input
+}
+
+/// The choices of the music that plays, if any.
+fn playing_choices(current: &CurrentMusic) -> Option<(Arc<Mutex<MusicChoices>>, RawSegmentData, usize)> {
+    let current = current.0.lock().unwrap();
+    let playing = current.as_ref()?;
+    Some((playing.choices.upgrade()?, playing.earlier_lights.clone(), playing.segment_count))
 }
 
 #[tauri::command]
-pub fn stop_listening(listening: State<'_, Listening>) {
-    listening.0.lock().unwrap().take();
+pub fn music_color_sets() -> Vec<ColorSet> {
+    color_sets()
 }
 
 #[tauri::command]
@@ -93,13 +103,54 @@ pub async fn microphones() -> Result<Vec<Microphone>, String> {
     spawn_blocking(list_microphones).await.map_err(|error| error.to_string())?
 }
 
+/// Starts listening and lights the strip with the music, until it is stopped.
 #[tauri::command]
-pub async fn start_speed_test(req: SpeedTestRequest, app: AppHandle) -> Result<(), String> {
-    let mut measurement = SpeedTestMeasurement::default();
-    let (event_app, ip) = (app.clone(), req.ip.clone());
-    start_live_session(&app, &req.ip, |segment_count| SpeedTestSource::new(req.test, segment_count), move |write| {
-        event_app.emit("speed-test-result", SpeedTestEvent { ip: &ip, result: measurement.add(write) }).ok();
-    }).await
+pub async fn start_music(req: StartMusicRequest, app: AppHandle) -> Result<(), String> {
+    // Only one strip plays music
+    let other_ip = app.state::<CurrentMusic>().0.lock().unwrap().as_ref()
+        .filter(|playing| playing.ip != req.ip && playing.choices.strong_count() > 0)
+        .map(|playing| playing.ip.clone());
+    if let Some(other_ip) = other_ip {
+        stop_live_session(&app, &other_ip).await;
+    }
+
+    let (source_app, ip) = (app.clone(), req.ip.clone());
+    start_live_session(&app, &ip, move |started| {
+        let palette = palette(&req.settings.colors, started.segment_count, &started.earlier_lights)?;
+        let choices = Arc::new(Mutex::new(MusicChoices {
+            settings: req.settings,
+            palette,
+            input: start_input(&source_app, req.source),
+        }));
+        *source_app.state::<CurrentMusic>().0.lock().unwrap() = Some(PlayingMusic {
+            ip: req.ip,
+            choices: Arc::downgrade(&choices),
+            earlier_lights: started.earlier_lights.clone(),
+            segment_count: started.segment_count,
+        });
+        Ok(MusicSource::new(choices))
+    }, |_| {}).await
+}
+
+/// Changes the style, colors or sliders of the music that plays.
+#[tauri::command]
+pub fn update_music(settings: MusicSettings, current: State<'_, CurrentMusic>) -> Result<(), String> {
+    let Some((choices, earlier_lights, segment_count)) = playing_choices(&current) else { return Ok(()) };
+    let mut choices = choices.lock().unwrap();
+    if settings.colors != choices.settings.colors {
+        choices.palette = palette(&settings.colors, segment_count, &earlier_lights)?;
+    }
+    choices.settings = settings;
+    Ok(())
+}
+
+/// Listens to something else while the music plays.
+#[tauri::command]
+pub fn change_music_source(source: SoundSource, app: AppHandle, current: State<'_, CurrentMusic>) {
+    if let Some((choices, _, _)) = playing_choices(&current) {
+        let input = start_input(&app, source);
+        choices.lock().unwrap().input = input;
+    }
 }
 
 /// Plays a click every 2 seconds and flashes the strip with it, until the music is stopped.
@@ -110,7 +161,7 @@ pub async fn start_calibration(req: StripRequest, app: AppHandle) -> Result<(), 
     let click_player = spawn_blocking(move || ClickPlayer::start(move |heard_at| {
         *click_time.lock().unwrap() = Some(Instant::from_std(heard_at));
     })).await.map_err(|error| error.to_string())??;
-    start_live_session(&app, &req.ip, |segment_count| ClickFlashes::new(last_click, Some(click_player), segment_count), |_| {}).await
+    start_live_session(&app, &req.ip, |started| Ok(ClickFlashes::new(last_click, Some(click_player), started.segment_count)), |_| {}).await
 }
 
 #[tauri::command]

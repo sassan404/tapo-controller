@@ -224,7 +224,7 @@ fn read_paintable_states(raw: &RawSegmentData) -> Result<(Vec<SegmentState>, u8)
 }
 
 /// Approximates a white from 2500 K (warm) to 6500 K (neutral), as states have no color temperature.
-fn white_as_hue_saturation(color_temp: u16) -> (u16, u16) {
+pub fn white_as_hue_saturation(color_temp: u16) -> (u16, u16) {
     (28, (6500 - color_temp.clamp(2500, 6500)) * 7 / 400)
 }
 

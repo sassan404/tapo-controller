@@ -7,13 +7,21 @@ use cpal::{Device, Host};
 use serde::{Deserialize, Serialize};
 
 use super::beat_detection::Tempo;
-use super::sound_analysis::{SoundAnalyzer, SoundLevels};
+use super::sound_analysis::{SoundAnalyzer, SoundLevels, STEP_LENGTH};
 use super::sound_devices::{device_id, output_listener, sound_host};
 
 /// How often the default output is checked, and a stream that failed is opened again.
 const CHECK_INTERVAL: Duration = Duration::from_secs(2);
 /// How long it has to stay silent before the user is told.
 const SILENT_MESSAGE_AFTER: Duration = Duration::from_secs(5);
+/// How fast the levels follow louder and quieter sound, so that slow frames do not pick single peaks.
+const RISING_SECONDS: f32 = 0.03;
+const FALLING_SECONDS: f32 = 0.25;
+
+fn smooth(shown: f32, heard: f32, step_seconds: f32) -> f32 {
+    let seconds = if heard > shown { RISING_SECONDS } else { FALLING_SECONDS };
+    shown + (heard - shown) * (1.0 - (-step_seconds / seconds).exp())
+}
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
@@ -33,6 +41,8 @@ pub struct LiveSound {
     /// When the sound of the last beat was taken.
     pub last_beat_at: Option<Instant>,
     pub tempo: Option<Tempo>,
+    /// How many times louder than the background noise the sound is.
+    pub above_noise: f32,
     /// Why nothing can be heard, if so.
     pub problem: String,
 }
@@ -60,6 +70,14 @@ impl SoundInput {
             }
         });
         Self { source, sound, _stop: stop }
+    }
+}
+
+#[cfg(test)]
+impl SoundInput {
+    /// An input that hears nothing and opens no sound device.
+    pub fn start_for_test() -> Self {
+        Self { source: SoundSource::ThisComputer, sound: Default::default(), _stop: channel().0 }
     }
 }
 
@@ -159,7 +177,15 @@ fn open_stream(host: &Host, source: &SoundSource, output_id: Option<String>, sou
                 if !step.silent {
                     *callback_sound_at.lock().unwrap() = Instant::now();
                 }
-                sound.levels = step.levels;
+                let step_seconds = STEP_LENGTH as f32 / sample_rate as f32;
+                let shown = sound.levels;
+                sound.levels = SoundLevels {
+                    volume: smooth(shown.volume, step.levels.volume, step_seconds),
+                    bass: smooth(shown.bass, step.levels.bass, step_seconds),
+                    middle: smooth(shown.middle, step.levels.middle, step_seconds),
+                    high: smooth(shown.high, step.levels.high, step_seconds),
+                };
+                sound.above_noise = step.above_noise;
                 sound.silent = step.silent;
                 sound.tempo = step.tempo;
                 if let Some(beat_seconds) = step.beat_seconds {

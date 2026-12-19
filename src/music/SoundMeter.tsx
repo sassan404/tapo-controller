@@ -16,6 +16,29 @@ interface SoundEvent {
 const BEAT_LIGHT_MILLISECONDS = 120;
 const LEVEL_LABELS = { volume: 'Volume', bass: 'Bass', middle: 'Middle', high: 'High' } as const;
 
+/** Says in the title bar while the app listens, also on other screens. */
+export function ListeningIndicator() {
+  const [source, setSource] = useState<SoundSource | null>(null);
+
+  useEffect(() => {
+    const levelsListening = listen<SoundEvent>('sound-levels', event => setSource(event.payload.source));
+    const stopListening = listen('sound-stopped', () => setSource(null));
+    return () => {
+      levelsListening.then(stop => stop());
+      stopListening.then(stop => stop());
+    };
+  }, []);
+
+  if (!source) return null;
+  const usesMicrophone = source.kind === 'room';
+  return (
+    <span role="status" className={`flex items-center gap-1 text-xs font-medium ${usesMicrophone ? 'text-red-400' : 'text-emerald-400'}`}>
+      {usesMicrophone ? <Mic size={12} /> : <MonitorSpeaker size={12} />}
+      {usesMicrophone ? 'Microphone on' : 'Listening'}
+    </span>
+  );
+}
+
 /** Shows what the app hears, and clearly says while it listens. */
 export function SoundMeter() {
   const [sound, setSound] = useState<SoundEvent | null>(null);
@@ -41,7 +64,7 @@ export function SoundMeter() {
     };
   }, []);
 
-  if (!sound) return <p className="text-xs text-zinc-500">Not listening.</p>;
+  if (!sound) return <p className="text-xs text-zinc-500">Starting to listen...</p>;
 
   const usesMicrophone = sound.source.kind === 'room';
   return (

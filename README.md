@@ -35,7 +35,7 @@
 - **Scenes** - Start the 72 built-in scenes of the Tapo app with one click, at the current brightness (L920/L930)
 - **Scenes to Designs** - Turn a running scene into a still design to paint on, or a color cycle into one that keeps its motion (L920/L930)
 - **Motions** - Make the painted design flicker, breathe, circulate, chase, bloom or stack at 10 speeds (L920/L930)
-- **Music (in progress)** - A temporary Music tab that measures how fast the strip takes changes, shows what the app hears from this computer or a microphone, and lines up the lights with the sound (L920/L930)
+- **Music** - Lights that follow what this computer plays or a microphone hears, in four styles and the colors of a scene or your design, with a calibrated light delay (L920/L930)
 - **White Temperature** - Warm to cool white (2500K-6500K)
 - **Quick Colors** - 8 preset colors for instant access
 - **Custom Presets** - Save and apply your favorite color/brightness combinations
@@ -111,15 +111,22 @@ When a strip no longer knows the session, for example after a power cut, the app
 
 A strip locks itself after too many failed logins. If it refuses a login, the app stops trying that strip and says so. The password may have changed, so sign out and sign in again. The Reconnect button makes one new attempt.
 
-### Music (in progress)
+### Music
 
-The Music tab is a test screen for now:
+Open a strip and choose the **Music** tab. Everything is preselected, so **Start** works at once:
 
-- **Listen to** *This computer* hears what the default output plays, and follows it when you switch outputs. *Room* uses a microphone. The app listens only while you have pressed Listen, says so clearly, and never stores or sends the sound.
-- **Speed test** runs whole-strip pulses, colors moving along the strip, or a motion that changes its speed, for 30 seconds each, and shows how many changes the strip took per second, how long they took and how many failed.
-- **Light delay** plays a click every 2 seconds and flashes the strip gently. Move the slider until both come together. The delay is kept for each strip.
+- **Listen to** *This computer* hears what the default output plays, and follows it when you switch outputs. *Room* uses a microphone, which you can choose under **More**.
+- **Style** *Pulse* brightens the colors on the beat and fades them until the next. *Level* fills the strip from the center as the music gets louder. *Flow* lets the colors drift, faster with livelier music. *Spectrum* shows the bass at one end and high sounds at the other.
+- **Colors** come from the built-in scenes Disco, Rock, Jazz, Dancing, Electro Dance and Lyric, or *On the strip now* keeps the colors of your design in their places.
+- **Sensitivity** sets how much louder than the background noise music has to be. **Strength** sets how much the lights change.
 
-While the strip plays a test, the app sends only the newest frame, never more than one at a time, and limits large brightness changes on a quarter of the strip or more to 3 flashes per second. Stopping, the end of a test, quitting from the tray and signing out bring back what the strip showed before. Painting, a color, a scene, the power, the tray or a schedule stops the test instead, and the brightness slider dims it.
+Style, colors and sliders can change while the music plays, and the app remembers them. With a steady tempo the app predicts the next beat and sends it early by the light delay, otherwise it follows the beats as they come. Up to 160 BPM every beat pulses, faster songs pulse on every second beat, as the L930 takes about 7 to 8 changes per second. In silence or mere noise the strip settles into a calm, dim version of the colors.
+
+The app listens only between Start and Stop, shows *Listening* or *Microphone on* in the title bar meanwhile, and never stores or sends the sound. The music keeps playing while the window is hidden.
+
+**More** also has the **light delay**: it plays a click every 2 seconds and flashes the strip gently. Move the slider until both come together. The delay is kept for each strip.
+
+While the music plays, the app sends only the newest frame, never more than one at a time, and limits large brightness changes on a quarter of the strip or more to 3 flashes per second. Stop, quitting from the tray and signing out bring back what the strip showed before. Painting, a color, a scene, the power, the tray or a schedule stops the music instead, and the brightness slider dims it. If the strip cannot be reached for 30 seconds, the music stops and says so.
 
 ### Quick Tips
 
@@ -148,7 +155,7 @@ tapo-controller/
 │   ├── App.tsx            # Main application component
 │   ├── segmentAnimation.ts # Estimated motion of custom effects
 │   ├── stripChanges.ts    # Sends changes to a strip one at a time
-│   ├── music/             # Sound meter, light delay, live output and the music test screen
+│   ├── music/             # Music tab, sound meter, light delay and live output
 │   ├── components/        # UI components (TitleBar, SegmentStrip, MotionControls, Scenes)
 │   └── styles/            # Tailwind CSS styles
 ├── src-tauri/             # Tauri + Rust backend
@@ -159,7 +166,7 @@ tapo-controller/
 │   │   ├── session.rs     # Renews expired sessions, stops after a refused login
 │   │   ├── scenes.rs      # Lists and starts the built-in scenes
 │   │   ├── segments.rs    # Converts segment data, paints and moves segments
-│   │   ├── music/         # Sound input and analysis, fast frame output, flash limit, restoring the lights
+│   │   ├── music/         # Sound input and analysis, beats, styles, fast frame output, flash limit, restoring the lights
 │   │   ├── storage.rs     # JSON persistence (devices, presets, schedules)
 │   │   ├── scheduler.rs   # Cron-based schedule execution
 │   │   ├── discovery.rs   # Local network device scanning

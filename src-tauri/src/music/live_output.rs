@@ -33,6 +33,7 @@ struct State {
 pub struct StartedOutput {
     pub id: u64,
     pub segment_count: usize,
+    pub earlier_lights: RawSegmentData,
 }
 
 /// Decides who may change one strip: the music, which writes many frames, or anything else, which
@@ -103,8 +104,8 @@ impl LiveOutput {
         state.last_id += 1;
         state.message.clear();
         let id = state.last_id;
-        state.running = Some(RunningOutput { id, ..running });
-        Ok(StartedOutput { id, segment_count })
+        state.running = Some(RunningOutput { id, ..running.clone() });
+        Ok(StartedOutput { id, segment_count, earlier_lights: running.earlier_lights.clone() })
     }
 
     /// Returns the overall brightness of the running output.

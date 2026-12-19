@@ -35,7 +35,7 @@ pub enum WriterEnd {
 }
 
 pub enum WriteReport<'frame> {
-    Sent { frame: &'frame Frame, overall_brightness: u8, duration: Duration },
+    Sent { frame: &'frame Frame, overall_brightness: u8 },
     Failed,
 }
 
@@ -72,7 +72,7 @@ pub async fn write_frames(
 
         match target.write_frame(&frame).await {
             Ok(Some(overall_brightness)) => {
-                report(WriteReport::Sent { frame: &frame, overall_brightness, duration: started_at.elapsed() });
+                report(WriteReport::Sent { frame: &frame, overall_brightness });
                 last_sent = Some((frame, overall_brightness));
                 shown_until = appears_at;
                 failing_since = None;

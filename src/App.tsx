@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { HsvColor, HsvColorPicker } from 'react-colorful';
 import { Scenes } from './components/Scenes';
-import { MusicTest } from './music/MusicTest';
+import { MusicTab } from './music/MusicTab';
 import { ChangeError, SegmentStrip, segmentStyle } from './components/SegmentStrip';
 import { TitleBar } from './components/TitleBar';
 import { getStripChanges } from './stripChanges';
@@ -684,7 +684,7 @@ export default function App() {
           {view === 'music' && (
             <>
               {brightnessCard}
-              <MusicTest key={openDevice.ip} ip={openDevice.ip} />
+              <MusicTab key={openDevice.ip} ip={openDevice.ip} />
             </>
           )}
 

@@ -22,7 +22,7 @@ use credentials::LoginState;
 use device::{connect_saved_strips, new_device_manager};
 use music::light_delay::LightDelays;
 use music::live_session::stop_all_live_sessions;
-use music::music_commands::Listening;
+use music::music_commands::CurrentMusic;
 use session::{StripStates, RECONNECT_INTERVAL};
 use storage::Storage;
 use commands::{StorageState, SchedulerState};
@@ -55,7 +55,7 @@ pub fn run() {
             app.manage(login_state);
             app.manage(StripStates::default());
             app.manage(LightDelays::new(storage.load_settings().light_delay_milliseconds));
-            app.manage(Listening::default());
+            app.manage(CurrentMusic::default());
 
             // Auto-reconnect and start scheduler in background
             let dm_clone = device_manager.clone();
@@ -224,10 +224,11 @@ pub fn run() {
             commands::delete_schedule_cmd,
             commands::toggle_schedule,
             commands::get_saved_credentials,
-            music::music_commands::start_listening,
-            music::music_commands::stop_listening,
+            music::music_commands::music_color_sets,
             music::music_commands::microphones,
-            music::music_commands::start_speed_test,
+            music::music_commands::start_music,
+            music::music_commands::update_music,
+            music::music_commands::change_music_source,
             music::music_commands::start_calibration,
             music::music_commands::stop_music,
             music::music_commands::music_status,

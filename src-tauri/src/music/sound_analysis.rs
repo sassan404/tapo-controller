@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
@@ -6,11 +7,17 @@ use serde::Serialize;
 use super::beat_detection::{BeatDetector, Tempo};
 
 const WINDOW_LENGTH: usize = 1024;
-const STEP_LENGTH: usize = 512;
+pub const STEP_LENGTH: usize = 512;
 /// Quieter sound counts as silence: about -60 dB.
 const SILENCE: f32 = 0.001;
 /// How long a silence has to last to end the tempo, as there can be quiet moments between beats.
 const TEMPO_SILENCE_SECONDS: f64 = 2.0;
+/// The background noise is the quietest moment of this long.
+const NOISE_SECONDS: f64 = 4.0;
+/// How fast the background noise may grow per second, so that dense music does not count as noise.
+const NOISE_GROWTH_PER_SECOND: f32 = 1.01;
+/// How far back the loudest moment counts, as music is quieter between its beats.
+const LOUDEST_SECONDS: f64 = 0.5;
 /// How long the loudest recent level takes to halve, so that quiet and loud music both fill the meter.
 const PEAK_HALVING_SECONDS: f32 = 8.0;
 /// Upper ends of the bass and middle in Hz. The high sounds end at the upper end of hearing.
@@ -33,6 +40,8 @@ pub struct AnalysisStep {
     /// When the beat was, if one was found. It can lie one step back.
     pub beat_seconds: Option<f64>,
     pub tempo: Option<Tempo>,
+    /// How many times louder than the background noise the loudest recent moment was.
+    pub above_noise: f32,
 }
 
 /// Scales a level by the loudest recent one.
@@ -65,6 +74,11 @@ pub struct SoundAnalyzer {
     scales: [LevelScale; 4],
     beats: BeatDetector,
     silent_seconds: f64,
+    /// The unscaled volume of each step, the newest last.
+    recent_volumes: VecDeque<f32>,
+    noise: f32,
+    noise_growth: f32,
+    recent_above_noise: VecDeque<f32>,
 }
 
 impl SoundAnalyzer {
@@ -85,6 +99,10 @@ impl SoundAnalyzer {
             scales: std::array::from_fn(|_| LevelScale::new(step_seconds)),
             beats: BeatDetector::new(f64::from(step_seconds)),
             silent_seconds: 0.0,
+            recent_volumes: VecDeque::new(),
+            noise: f32::MAX,
+            noise_growth: NOISE_GROWTH_PER_SECOND.powf(step_seconds),
+            recent_above_noise: VecDeque::new(),
         }
     }
 
@@ -136,6 +154,7 @@ impl SoundAnalyzer {
         if self.silent_seconds >= TEMPO_SILENCE_SECONDS {
             self.beats.forget_tempo();
         }
+        let above_noise = self.compare_with_noise(unscaled[0], step_seconds);
         // The middle of the window that found the beat
         let half_window_seconds = (WINDOW_LENGTH / 2) as f64 / f64::from(self.sample_rate);
         AnalysisStep {
@@ -143,7 +162,22 @@ impl SoundAnalyzer {
             silent,
             beat_seconds: is_beat.then(|| seconds - step_seconds - half_window_seconds),
             tempo: self.beats.tempo(),
+            above_noise,
         }
+    }
+
+    fn compare_with_noise(&mut self, volume: f32, step_seconds: f64) -> f32 {
+        let keep = |history: &mut VecDeque<f32>, value: f32, seconds: f64| {
+            history.push_back(value);
+            if history.len() as f64 > seconds / step_seconds {
+                history.pop_front();
+            }
+        };
+        keep(&mut self.recent_volumes, volume, NOISE_SECONDS);
+        let quietest = self.recent_volumes.iter().copied().fold(f32::MAX, f32::min);
+        self.noise = (self.noise * self.noise_growth).min(quietest);
+        keep(&mut self.recent_above_noise, volume / self.noise.max(SILENCE), LOUDEST_SECONDS);
+        self.recent_above_noise.iter().copied().fold(0.0, f32::max)
     }
 }
 
@@ -185,17 +219,19 @@ mod tests {
         beat_seconds: Vec<f64>,
         tempo: Option<Tempo>,
         loudest_volume: f32,
+        last_above_noise: f32,
     }
 
     fn analyze(sound: &[f32]) -> Result {
         let mut analyzer = SoundAnalyzer::new(SAMPLE_RATE);
-        let mut result = Result { beat_seconds: Vec::new(), tempo: None, loudest_volume: 0.0 };
+        let mut result = Result { beat_seconds: Vec::new(), tempo: None, loudest_volume: 0.0, last_above_noise: 0.0 };
         // In uneven pieces, as a sound card delivers them
         for piece in sound.chunks(441) {
             analyzer.push(piece, |step| {
                 result.beat_seconds.extend(step.beat_seconds);
                 result.tempo = step.tempo;
                 result.loudest_volume = result.loudest_volume.max(step.levels.volume);
+                result.last_above_noise = step.above_noise;
             });
         }
         result
@@ -231,6 +267,16 @@ mod tests {
         let silence = analyze(&clicks(120.0, 0.0, 0.0001, 20.0));
         assert!(silence.beat_seconds.is_empty() && silence.tempo.is_none());
         assert_eq!(silence.loudest_volume, 0.0);
+    }
+
+    #[test]
+    fn music_stands_out_from_steady_noise() {
+        let noise = analyze(&clicks(120.0, 0.0, 0.05, 20.0));
+        assert!(noise.last_above_noise < 1.6, "noise is {} times louder than itself", noise.last_above_noise);
+        for (loudness, noise_loudness) in [(0.5, 0.05), (0.02, 0.0), (0.9, 0.0)] {
+            let music = analyze(&clicks(120.0, loudness, noise_loudness, 20.0));
+            assert!(music.last_above_noise > 4.0, "{} at loudness {loudness}", music.last_above_noise);
+        }
     }
 
     #[test]

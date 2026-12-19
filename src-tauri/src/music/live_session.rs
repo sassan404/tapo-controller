@@ -5,7 +5,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use super::frame::Frame;
 use super::frame_writer::{write_frames, FrameSource, FrameTarget, WriteReport, WriterEnd};
 use super::light_delay::LightDelays;
-use super::live_output::LiveOutputStatus;
+use super::live_output::{LiveOutputStatus, StartedOutput};
 use crate::device::DeviceManager;
 use crate::segments::SegmentView;
 
@@ -57,11 +57,11 @@ async fn emit_status(app: &AppHandle, ip: &str) {
 }
 
 /// Shows the frames of a source on the strip until the source ends or something stops it, and then
-/// gives the lights back. `create_source` gets the number of segments.
+/// gives the lights back.
 pub async fn start_live_session<Source: FrameSource + 'static>(
     app: &AppHandle,
     ip: &str,
-    create_source: impl FnOnce(usize) -> Source,
+    create_source: impl FnOnce(&StartedOutput) -> Result<Source, String>,
     mut report: impl FnMut(&WriteReport) + Send + 'static,
 ) -> Result<(), String> {
     let devices = app.state::<DeviceManager>().inner().clone();
@@ -70,7 +70,13 @@ pub async fn start_live_session<Source: FrameSource + 'static>(
         let device = connected_devices.get(ip).ok_or("Not connected to device")?;
         device.live_output.start(device).await?
     };
-    let mut source = create_source(started.segment_count);
+    let mut source = match create_source(&started) {
+        Ok(source) => source,
+        Err(error) => {
+            stop_live_session(app, ip).await;
+            return Err(error);
+        }
+    };
     emit_status(app, ip).await;
 
     let strip = ConnectedStrip { app: app.clone(), ip: ip.to_string(), output_id: started.id };
