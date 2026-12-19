@@ -29,6 +29,9 @@ Changed files, all under `tapo/src`:
 - `api/api_client.rs`: five methods that send them
 - `api/rgbic_light_strip_handler.rs`: the public methods
 - `responses.rs`, `responses/light_strip_segment_result.rs`: the response types
+- `responses/device_info_result/rgbic_light_strip.rs`: drops the placeholder of
+  `lighting_effect` before parsing it, as the L930 can report it without a `brightness`
+  (firmware 1.4.3), which made every device info request fail
 
 Remove this directory and the `[patch.crates-io]` entry once a published version of
 `tapo` can do all of this.

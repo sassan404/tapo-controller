@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { AnimatedSegment, animateSegments, canAnimate, SegmentAnimation, SegmentColor } from '../segmentAnimation';
 import { Brush, getStripChanges } from '../stripChanges';
 import { MotionControls } from './MotionControls';
+import { useLiveOutput } from '../music/liveOutput';
 
 interface SegmentView {
   segment_count: number;
@@ -232,12 +233,21 @@ export function SegmentStrip({ ip, brush, brightness, onBrightnessRead, onPowerR
   const changes = getStripChanges(ip);
   const [{ unconfirmed, unconfirmedMotion, busy, readNeeded, canUndo }, setChangesState] = useState(() => changes.getState());
   const activeStroke = useRef<ActiveStroke | null>(null);
+  const live = useLiveOutput<SegmentView>(ip);
 
   useEffect(() => changes.subscribe(setChangesState), [changes]);
 
-  // Changes stop the reads, which also ignores a running one, and then start them again
+  // The music's frames replace the reads
   useEffect(() => {
-    if (busy) return;
+    if (!live.frame) return;
+    setView(live.frame);
+    setReadFailed(false);
+    onBrightnessRead(live.frame.brightness);
+  }, [live.frame]);
+
+  // Changes and the music stop the reads, which also ignores a running one, and then start them again
+  useEffect(() => {
+    if (busy || live.running) return;
     let stopped = false;
     let reading = false;
     let nextRead: ReturnType<typeof setTimeout> | undefined;
@@ -272,7 +282,7 @@ export function SegmentStrip({ ip, brush, brightness, onBrightnessRead, onPowerR
       clearTimeout(nextRead);
       document.removeEventListener('visibilitychange', read);
     };
-  }, [ip, busy]);
+  }, [ip, busy, live.running]);
 
   const paintStroke = (stroke: Stroke) => changes.paint(stroke.positions, stroke.brush);
 

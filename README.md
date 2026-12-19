@@ -35,6 +35,7 @@
 - **Scenes** - Start the 72 built-in scenes of the Tapo app with one click, at the current brightness (L920/L930)
 - **Scenes to Designs** - Turn a running scene into a still design to paint on, or a color cycle into one that keeps its motion (L920/L930)
 - **Motions** - Make the painted design flicker, breathe, circulate, chase, bloom or stack at 10 speeds (L920/L930)
+- **Music (in progress)** - A temporary Music tab that measures how fast the strip takes changes, shows what the app hears from this computer or a microphone, and lines up the lights with the sound (L920/L930)
 - **White Temperature** - Warm to cool white (2500K-6500K)
 - **Quick Colors** - 8 preset colors for instant access
 - **Custom Presets** - Save and apply your favorite color/brightness combinations
@@ -74,6 +75,8 @@ Grab the latest release for your platform from the [Releases page](https://githu
 
 **Prerequisites:** [Node.js 18+](https://nodejs.org/), [Rust](https://rustup.rs/), [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/)
 
+On Linux, listening to sound also needs the ALSA development files: `alsa-devel` on openSUSE and Fedora, `libasound2-dev` on Debian and Ubuntu. The app reaches PipeWire or PulseAudio without further libraries.
+
 ```bash
 git clone https://github.com/BartaG512/tapo-controller.git
 cd tapo-controller
@@ -108,6 +111,16 @@ When a strip no longer knows the session, for example after a power cut, the app
 
 A strip locks itself after too many failed logins. If it refuses a login, the app stops trying that strip and says so. The password may have changed, so sign out and sign in again. The Reconnect button makes one new attempt.
 
+### Music (in progress)
+
+The Music tab is a test screen for now:
+
+- **Listen to** *This computer* hears what the default output plays, and follows it when you switch outputs. *Room* uses a microphone. The app listens only while you have pressed Listen, says so clearly, and never stores or sends the sound.
+- **Speed test** runs whole-strip pulses, colors moving along the strip, or a motion that changes its speed, for 30 seconds each, and shows how many changes the strip took per second, how long they took and how many failed.
+- **Light delay** plays a click every 2 seconds and flashes the strip gently. Move the slider until both come together. The delay is kept for each strip.
+
+While the strip plays a test, the app sends only the newest frame, never more than one at a time, and limits large brightness changes on a quarter of the strip or more to 3 flashes per second. Stopping, the end of a test, quitting from the tray and signing out bring back what the strip showed before. Painting, a color, a scene, the power, the tray or a schedule stops the test instead, and the brightness slider dims it.
+
 ### Quick Tips
 
 - **System tray**: Close the window to minimize to tray. Right-click the tray icon for quick power and brightness controls.
@@ -121,7 +134,7 @@ A strip locks itself after too many failed logins. If it refuses a login, the ap
 |----------|------------|
 | Frontend | React 19, TypeScript, Tailwind CSS, Vite |
 | Desktop  | Tauri v2 |
-| Backend  | Rust (tokio, serde, keyring) |
+| Backend  | Rust (tokio, serde, keyring, cpal, rustfft) |
 | Device API | [tapo](https://github.com/mihai-dinculescu/tapo) crate |
 | Icons    | Lucide React |
 
@@ -135,6 +148,7 @@ tapo-controller/
 │   ├── App.tsx            # Main application component
 │   ├── segmentAnimation.ts # Estimated motion of custom effects
 │   ├── stripChanges.ts    # Sends changes to a strip one at a time
+│   ├── music/             # Sound meter, light delay, live output and the music test screen
 │   ├── components/        # UI components (TitleBar, SegmentStrip, MotionControls, Scenes)
 │   └── styles/            # Tailwind CSS styles
 ├── src-tauri/             # Tauri + Rust backend
@@ -145,6 +159,7 @@ tapo-controller/
 │   │   ├── session.rs     # Renews expired sessions, stops after a refused login
 │   │   ├── scenes.rs      # Lists and starts the built-in scenes
 │   │   ├── segments.rs    # Converts segment data, paints and moves segments
+│   │   ├── music/         # Sound input and analysis, fast frame output, flash limit, restoring the lights
 │   │   ├── storage.rs     # JSON persistence (devices, presets, schedules)
 │   │   ├── scheduler.rs   # Cron-based schedule execution
 │   │   ├── discovery.rs   # Local network device scanning

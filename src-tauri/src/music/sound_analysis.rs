@@ -1,0 +1,244 @@
+use std::sync::Arc;
+use rustfft::num_complex::Complex;
+use rustfft::{Fft, FftPlanner};
+use serde::Serialize;
+
+use super::beat_detection::{BeatDetector, Tempo};
+
+const WINDOW_LENGTH: usize = 1024;
+const STEP_LENGTH: usize = 512;
+/// Quieter sound counts as silence: about -60 dB.
+const SILENCE: f32 = 0.001;
+/// How long a silence has to last to end the tempo, as there can be quiet moments between beats.
+const TEMPO_SILENCE_SECONDS: f64 = 2.0;
+/// How long the loudest recent level takes to halve, so that quiet and loud music both fill the meter.
+const PEAK_HALVING_SECONDS: f32 = 8.0;
+/// Upper ends of the bass and middle in Hz. The high sounds end at the upper end of hearing.
+const BASS_END: f32 = 250.0;
+const MIDDLE_END: f32 = 2000.0;
+const HIGH_END: f32 = 16000.0;
+
+/// From 0 to 1, compared with the loudest recent sound.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct SoundLevels {
+    pub volume: f32,
+    pub bass: f32,
+    pub middle: f32,
+    pub high: f32,
+}
+
+pub struct AnalysisStep {
+    pub levels: SoundLevels,
+    pub silent: bool,
+    /// When the beat was, if one was found. It can lie one step back.
+    pub beat_seconds: Option<f64>,
+    pub tempo: Option<Tempo>,
+}
+
+/// Scales a level by the loudest recent one.
+struct LevelScale {
+    peak: f32,
+    decay: f32,
+}
+
+impl LevelScale {
+    fn new(step_seconds: f32) -> Self {
+        Self { peak: 0.0, decay: 0.5f32.powf(step_seconds / PEAK_HALVING_SECONDS) }
+    }
+
+    fn scale(&mut self, level: f32) -> f32 {
+        self.peak = (self.peak * self.decay).max(level);
+        (level / self.peak.max(SILENCE)).min(1.0)
+    }
+}
+
+/// Turns mono sound into levels, beats and the tempo, one step of about 10 milliseconds at a time.
+pub struct SoundAnalyzer {
+    sample_rate: f32,
+    fft: Arc<dyn Fft<f32>>,
+    window: Vec<f32>,
+    /// Turns the summed power of some frequencies into their share of the sound's average power.
+    power_scale: f32,
+    samples: Vec<f32>,
+    analyzed_sample_count: u64,
+    last_magnitudes: Vec<f32>,
+    scales: [LevelScale; 4],
+    beats: BeatDetector,
+    silent_seconds: f64,
+}
+
+impl SoundAnalyzer {
+    pub fn new(sample_rate: u32) -> Self {
+        let step_seconds = STEP_LENGTH as f32 / sample_rate as f32;
+        let window: Vec<f32> = (0..WINDOW_LENGTH)
+            .map(|position| 0.5 - 0.5 * (std::f32::consts::TAU * position as f32 / WINDOW_LENGTH as f32).cos())
+            .collect();
+        let power_scale = 2.0 / (WINDOW_LENGTH as f32 * window.iter().map(|weight| weight * weight).sum::<f32>());
+        Self {
+            sample_rate: sample_rate as f32,
+            fft: FftPlanner::new().plan_fft_forward(WINDOW_LENGTH),
+            window,
+            power_scale,
+            samples: Vec::with_capacity(2 * WINDOW_LENGTH),
+            analyzed_sample_count: 0,
+            last_magnitudes: vec![0.0; WINDOW_LENGTH / 2],
+            scales: std::array::from_fn(|_| LevelScale::new(step_seconds)),
+            beats: BeatDetector::new(f64::from(step_seconds)),
+            silent_seconds: 0.0,
+        }
+    }
+
+    /// Returns how many samples have been taken, so that the caller can tell their time.
+    pub fn sample_count(&self) -> u64 {
+        self.analyzed_sample_count + self.samples.len() as u64
+    }
+
+    pub fn push(&mut self, mono: &[f32], mut on_step: impl FnMut(AnalysisStep)) {
+        for &sample in mono {
+            self.samples.push(if sample.is_finite() { sample } else { 0.0 });
+            if self.samples.len() == WINDOW_LENGTH {
+                on_step(self.analyze());
+                self.samples.drain(..STEP_LENGTH);
+                self.analyzed_sample_count += STEP_LENGTH as u64;
+            }
+        }
+    }
+
+    fn analyze(&mut self) -> AnalysisStep {
+        let mut spectrum: Vec<Complex<f32>> = self.samples.iter().zip(&self.window)
+            .map(|(sample, weight)| Complex::new(sample * weight, 0.0))
+            .collect();
+        self.fft.process(&mut spectrum);
+        let magnitudes: Vec<f32> = spectrum[..WINDOW_LENGTH / 2].iter().map(|bin| bin.norm()).collect();
+
+        let bin_width = self.sample_rate / WINDOW_LENGTH as f32;
+        let band_level = |lowest: f32, highest: f32| {
+            let power: f32 = magnitudes.iter().enumerate()
+                .filter(|&(bin, _)| (lowest..highest).contains(&(bin as f32 * bin_width)))
+                .map(|(_, magnitude)| magnitude * magnitude)
+                .sum();
+            (power * self.power_scale).sqrt()
+        };
+        let volume = band_level(bin_width, HIGH_END);
+        let unscaled = [volume, band_level(bin_width, BASS_END), band_level(BASS_END, MIDDLE_END), band_level(MIDDLE_END, HIGH_END)];
+        let [volume, bass, middle, high] = std::array::from_fn(|index| self.scales[index].scale(unscaled[index]));
+
+        let onset: f32 = magnitudes.iter().zip(&self.last_magnitudes)
+            .map(|(magnitude, last)| (magnitude - last).max(0.0))
+            .sum();
+        self.last_magnitudes = magnitudes;
+
+        let seconds = (self.analyzed_sample_count + WINDOW_LENGTH as u64) as f64 / f64::from(self.sample_rate);
+        let silent = unscaled[0] < SILENCE;
+        let is_beat = self.beats.add(if silent { 0.0 } else { onset }, seconds);
+        let step_seconds = STEP_LENGTH as f64 / f64::from(self.sample_rate);
+        self.silent_seconds = if silent { self.silent_seconds + step_seconds } else { 0.0 };
+        if self.silent_seconds >= TEMPO_SILENCE_SECONDS {
+            self.beats.forget_tempo();
+        }
+        // The middle of the window that found the beat
+        let half_window_seconds = (WINDOW_LENGTH / 2) as f64 / f64::from(self.sample_rate);
+        AnalysisStep {
+            levels: if silent { SoundLevels::default() } else { SoundLevels { volume, bass, middle, high } },
+            silent,
+            beat_seconds: is_beat.then(|| seconds - step_seconds - half_window_seconds),
+            tempo: self.beats.tempo(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE_RATE: u32 = 48000;
+
+    /// Repeatable noise from -1 to 1.
+    struct Noise(u32);
+
+    impl Noise {
+        fn next(&mut self) -> f32 {
+            self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223);
+            (self.0 >> 8) as f32 / (1 << 23) as f32 - 1.0
+        }
+    }
+
+    /// Clicks with a low and a high tone, at this tempo and loudness, mixed with noise.
+    fn clicks(beats_per_minute: f32, loudness: f32, noise_loudness: f32, seconds: f32) -> Vec<f32> {
+        let mut noise = Noise(7);
+        let beat_samples = 60.0 / beats_per_minute * SAMPLE_RATE as f32;
+        (0..(seconds * SAMPLE_RATE as f32) as usize)
+            .map(|position| {
+                let since_click = (position as f32 % beat_samples) / SAMPLE_RATE as f32;
+                let click = if since_click < 0.04 {
+                    let tone = (since_click * 150.0 * std::f32::consts::TAU).sin() + 0.5 * (since_click * 2000.0 * std::f32::consts::TAU).sin();
+                    tone * (1.0 - since_click / 0.04)
+                } else {
+                    0.0
+                };
+                loudness * click + noise_loudness * noise.next()
+            })
+            .collect()
+    }
+
+    struct Result {
+        beat_seconds: Vec<f64>,
+        tempo: Option<Tempo>,
+        loudest_volume: f32,
+    }
+
+    fn analyze(sound: &[f32]) -> Result {
+        let mut analyzer = SoundAnalyzer::new(SAMPLE_RATE);
+        let mut result = Result { beat_seconds: Vec::new(), tempo: None, loudest_volume: 0.0 };
+        // In uneven pieces, as a sound card delivers them
+        for piece in sound.chunks(441) {
+            analyzer.push(piece, |step| {
+                result.beat_seconds.extend(step.beat_seconds);
+                result.tempo = step.tempo;
+                result.loudest_volume = result.loudest_volume.max(step.levels.volume);
+            });
+        }
+        result
+    }
+
+    #[test]
+    fn finds_beats_and_tempo_of_clicks_at_any_speed_and_loudness() {
+        for beats_per_minute in [70.0, 95.0, 120.0, 140.0, 175.0] {
+            for (loudness, noise_loudness) in [(0.9, 0.0), (0.01, 0.0), (0.5, 0.05), (0.02, 0.002)] {
+                let case = format!("{beats_per_minute} BPM, loudness {loudness}, noise {noise_loudness}");
+                let result = analyze(&clicks(beats_per_minute, loudness, noise_loudness, 20.0));
+                let tempo = result.tempo.unwrap_or_else(|| panic!("no tempo at {case}"));
+                assert!((tempo.beats_per_minute / beats_per_minute - 1.0).abs() < 0.02, "{tempo:?} at {case}");
+                assert!(tempo.steady, "{case}");
+
+                let beat_length = 60.0 / f64::from(beats_per_minute);
+                let expected_count = (20.0 / beat_length).ceil() as usize;
+                assert!(result.beat_seconds.len().abs_diff(expected_count) <= 1, "{} beats at {case}", result.beat_seconds.len());
+                for beat in &result.beat_seconds {
+                    let distance = (beat / beat_length).fract().min(1.0 - (beat / beat_length).fract()) * beat_length;
+                    assert!(distance < 0.025, "a beat {distance} s away from a click at {case}");
+                }
+                assert!(result.loudest_volume > 0.9, "the meter only reaches {} at {case}", result.loudest_volume);
+            }
+        }
+    }
+
+    #[test]
+    fn noise_alone_has_no_steady_tempo_and_silence_has_no_beats() {
+        let noise = analyze(&clicks(120.0, 0.0, 0.3, 20.0));
+        assert!(noise.tempo.is_none_or(|tempo| !tempo.steady), "{:?}", noise.tempo);
+
+        let silence = analyze(&clicks(120.0, 0.0, 0.0001, 20.0));
+        assert!(silence.beat_seconds.is_empty() && silence.tempo.is_none());
+        assert_eq!(silence.loudest_volume, 0.0);
+    }
+
+    #[test]
+    fn damaged_samples_are_ignored() {
+        let mut sound = clicks(120.0, 0.5, 0.0, 10.0);
+        sound.iter_mut().step_by(100).for_each(|sample| *sample = f32::NAN);
+        sound.iter_mut().skip(50).step_by(100).for_each(|sample| *sample = f32::INFINITY);
+        let result = analyze(&sound);
+        assert!(result.tempo.is_some_and(|tempo| (tempo.beats_per_minute - 120.0).abs() < 2.4));
+    }
+}

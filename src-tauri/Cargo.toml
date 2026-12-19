@@ -27,6 +27,12 @@ tokio-cron-scheduler = "0.13"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 log = "0.4"
 env_logger = "0.11"
+# The PulseAudio support, which PipeWire also offers, can listen to the computer's own sound
+cpal = { version = "0.18", features = ["pulseaudio"] }
+rustfft = "6"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 
 # Reads segment data and dims running effects, see vendor/README.md
 [patch.crates-io]

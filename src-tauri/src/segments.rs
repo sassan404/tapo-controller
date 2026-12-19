@@ -74,9 +74,9 @@ const PAINTED_DESIGN_NAME: &str = "Painted segments";
 const MAXIMUM_DISPLAY_COLORS: usize = 4;
 
 /// Hue, saturation, brightness and 0, as the strip stores them. All 0 is off.
-type SegmentState = [u16; 4];
+pub type SegmentState = [u16; 4];
 
-const OFF: SegmentState = [0, 0, 0, 0];
+pub const OFF: SegmentState = [0, 0, 0, 0];
 
 /// Builds the design that gives the painted segments their new colors and keeps the other
 /// segments, the overall brightness and a running motion with its speed.
@@ -144,7 +144,7 @@ pub fn start_painting(raw: &RawSegmentData) -> Result<SegmentEffect, String> {
 }
 
 /// Merges neighboring segments with the same state into bands.
-fn build_design(
+pub fn build_design(
     mut segment_states: Vec<SegmentState>,
     overall_brightness: u8,
     motion: SegmentEffectType,
@@ -248,11 +248,11 @@ fn running_motion(raw: &RawSegmentData) -> Option<(SegmentEffectType, u8)> {
 }
 
 /// An effect with an empty id is a placeholder.
-fn running_segment_effect_rule(raw: &RawSegmentData) -> Option<&SegmentEffectRuleResult> {
+pub fn running_segment_effect_rule(raw: &RawSegmentData) -> Option<&SegmentEffectRuleResult> {
     raw.segment_effect_rule.as_ref().filter(|rule| rule.enable && !rule.id.is_empty())
 }
 
-fn running_lighting_effect(raw: &RawSegmentData) -> Option<&LightingEffectResult> {
+pub fn running_lighting_effect(raw: &RawSegmentData) -> Option<&LightingEffectResult> {
     raw.lighting_effect.as_ref().filter(|effect| effect.enable && !effect.id.is_empty())
 }
 
@@ -359,7 +359,7 @@ pub fn build_segment_view(raw: &RawSegmentData) -> SegmentView {
 }
 
 /// The effect's brightness scales each color. A lit color stays at 1 or more, as 0 means off.
-fn scaled_color(hue: u16, saturation: u16, brightness: u16, effect_brightness: Option<u8>) -> SegmentColor {
+pub fn scaled_color(hue: u16, saturation: u16, brightness: u16, effect_brightness: Option<u8>) -> SegmentColor {
     if brightness == 0 {
         return DARK;
     }

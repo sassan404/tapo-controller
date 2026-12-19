@@ -7,6 +7,7 @@ mod credentials;
 mod scenes;
 mod segments;
 mod session;
+mod music;
 
 use std::sync::Arc;
 use tauri::{
@@ -19,6 +20,9 @@ use log::info;
 
 use credentials::LoginState;
 use device::{connect_saved_strips, new_device_manager};
+use music::light_delay::LightDelays;
+use music::live_session::stop_all_live_sessions;
+use music::music_commands::Listening;
 use session::{StripStates, RECONNECT_INTERVAL};
 use storage::Storage;
 use commands::{StorageState, SchedulerState};
@@ -50,6 +54,8 @@ pub fn run() {
             app.manage(device_manager.clone());
             app.manage(login_state);
             app.manage(StripStates::default());
+            app.manage(LightDelays::new(storage.load_settings().light_delay_milliseconds));
+            app.manage(Listening::default());
 
             // Auto-reconnect and start scheduler in background
             let dm_clone = device_manager.clone();
@@ -149,7 +155,12 @@ pub fn run() {
                             });
                         }
                         "quit" => {
-                            app.exit(0);
+                            // Gives the lights back first
+                            let app = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                stop_all_live_sessions(&app).await;
+                                app.exit(0);
+                            });
                         }
                         _ => {}
                     }
@@ -213,6 +224,15 @@ pub fn run() {
             commands::delete_schedule_cmd,
             commands::toggle_schedule,
             commands::get_saved_credentials,
+            music::music_commands::start_listening,
+            music::music_commands::stop_listening,
+            music::music_commands::microphones,
+            music::music_commands::start_speed_test,
+            music::music_commands::start_calibration,
+            music::music_commands::stop_music,
+            music::music_commands::music_status,
+            music::music_commands::light_delay,
+            music::music_commands::set_light_delay,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

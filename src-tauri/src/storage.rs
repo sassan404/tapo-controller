@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -34,15 +35,12 @@ pub struct Schedule {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Settings {
     pub last_device_ip: Option<String>,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self { last_device_ip: None }
-    }
+    /// How long each strip takes to show a change, by IP address.
+    #[serde(default)]
+    pub light_delay_milliseconds: HashMap<String, u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,6 +198,12 @@ impl Storage {
 
     pub fn get_last_ip(&self) -> Option<String> {
         self.load_settings().last_device_ip
+    }
+
+    pub fn save_light_delay(&self, ip: &str, milliseconds: u16) -> Result<(), String> {
+        let mut settings = self.load_settings();
+        settings.light_delay_milliseconds.insert(ip.to_string(), milliseconds);
+        self.save_settings(&settings)
     }
 
     // ============ Saved Devices ============

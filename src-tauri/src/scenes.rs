@@ -22,6 +22,15 @@ pub enum SceneEffect {
     Lighting(LightingEffect),
 }
 
+impl SceneEffect {
+    fn with_brightness(self, brightness: u8) -> Self {
+        match self {
+            SceneEffect::Segment(effect) => SceneEffect::Segment(effect.with_brightness(brightness)),
+            SceneEffect::Lighting(effect) => SceneEffect::Lighting(effect.with_brightness(brightness)),
+        }
+    }
+}
+
 /// A scene that is built into the strip.
 #[derive(Debug, Clone, Serialize)]
 pub struct Scene {
@@ -102,6 +111,11 @@ pub fn scene_name(id: &str) -> Option<String> {
     scenes().into_iter().find(|scene| scene.id == id).map(|scene| scene.name)
 }
 
+/// Returns the built-in scene with this id.
+pub fn scene_effect(id: &str, brightness: u8) -> Option<SceneEffect> {
+    scenes().into_iter().find(|scene| scene.id == id).map(|scene| scene.effect.with_brightness(brightness))
+}
+
 /// Returns the scene as the library defines it, but with the strip's current brightness.
 pub fn start_scene(raw: &RawSegmentData, key: &str) -> Result<SceneEffect, String> {
     if raw.segment_count.unwrap_or(0) == 0 {
@@ -109,11 +123,7 @@ pub fn start_scene(raw: &RawSegmentData, key: &str) -> Result<SceneEffect, Strin
     }
     let scene = scenes().into_iter().find(|scene| scene.key == key)
         .ok_or_else(|| format!("Unknown scene: {}", key))?;
-    let brightness = build_segment_view(raw).brightness;
-    Ok(match scene.effect {
-        SceneEffect::Segment(effect) => SceneEffect::Segment(effect.with_brightness(brightness)),
-        SceneEffect::Lighting(effect) => SceneEffect::Lighting(effect.with_brightness(brightness)),
-    })
+    Ok(scene.effect.with_brightness(build_segment_view(raw).brightness))
 }
 
 #[cfg(test)]

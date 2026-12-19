@@ -1,0 +1,75 @@
+import { useEffect, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
+import { Mic, MonitorSpeaker } from 'lucide-react';
+
+export type SoundSource = { kind: 'this_computer' } | { kind: 'room'; microphone_id: string | null };
+
+interface SoundEvent {
+  source: SoundSource;
+  levels: { volume: number; bass: number; middle: number; high: number };
+  silent: boolean;
+  beat_count: number;
+  tempo: { beats_per_minute: number; steady: boolean } | null;
+  problem: string;
+}
+
+const BEAT_LIGHT_MILLISECONDS = 120;
+const LEVEL_LABELS = { volume: 'Volume', bass: 'Bass', middle: 'Middle', high: 'High' } as const;
+
+/** Shows what the app hears, and clearly says while it listens. */
+export function SoundMeter() {
+  const [sound, setSound] = useState<SoundEvent | null>(null);
+  const [beatLit, setBeatLit] = useState(false);
+  const lastBeatCount = useRef(0);
+  const beatTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  useEffect(() => {
+    const levelsListening = listen<SoundEvent>('sound-levels', event => {
+      setSound(event.payload);
+      if (event.payload.beat_count !== lastBeatCount.current) {
+        lastBeatCount.current = event.payload.beat_count;
+        setBeatLit(true);
+        clearTimeout(beatTimeout.current);
+        beatTimeout.current = setTimeout(() => setBeatLit(false), BEAT_LIGHT_MILLISECONDS);
+      }
+    });
+    const stopListening = listen('sound-stopped', () => setSound(null));
+    return () => {
+      clearTimeout(beatTimeout.current);
+      levelsListening.then(stop => stop());
+      stopListening.then(stop => stop());
+    };
+  }, []);
+
+  if (!sound) return <p className="text-xs text-zinc-500">Not listening.</p>;
+
+  const usesMicrophone = sound.source.kind === 'room';
+  return (
+    <div className="space-y-2">
+      <p role="status" className={`flex items-center gap-1.5 text-xs font-medium ${usesMicrophone ? 'text-red-400' : 'text-emerald-400'}`}>
+        {usesMicrophone ? <Mic size={14} /> : <MonitorSpeaker size={14} />}
+        {usesMicrophone ? 'Microphone on' : 'Listening to this computer'}
+      </p>
+      <div className="flex items-center gap-3">
+        <span aria-label={beatLit ? 'Beat' : 'Beat light'}
+          className={`w-6 h-6 shrink-0 rounded-full transition-colors duration-75 ${beatLit ? 'bg-amber-300' : 'bg-zinc-800'}`} />
+        <div className="flex-1 space-y-1 min-w-0">
+          {Object.entries(LEVEL_LABELS).map(([key, label]) => (
+            <div key={key} className="flex items-center gap-2">
+              <span className="w-14 shrink-0 text-xs text-zinc-500">{label}</span>
+              <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100}
+                aria-valuenow={Math.round(sound.levels[key as keyof typeof LEVEL_LABELS] * 100)}
+                className="flex-1 h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+                <div className="h-full bg-violet-500" style={{ width: `${sound.levels[key as keyof typeof LEVEL_LABELS] * 100}%` }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <p className="text-xs text-zinc-400">
+        {sound.tempo ? `${Math.round(sound.tempo.beats_per_minute)} BPM${sound.tempo.steady ? ', steady' : ''}` : 'No tempo yet'}
+      </p>
+      {sound.problem && <p role="alert" className="text-xs text-amber-400">{sound.problem}</p>}
+    </div>
+  );
+}

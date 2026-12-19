@@ -3,7 +3,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 use serde::{Deserialize, Serialize};
 use log::{debug, info};
 use tapo::{
@@ -13,6 +13,8 @@ use tapo::{
 };
 use crate::commands::StorageState;
 use crate::credentials::{Login, LoginState};
+use crate::music::earlier_lights::{StripAccess, StripWrite};
+use crate::music::live_output::LiveOutput;
 use crate::scenes::{start_scene, SceneEffect};
 use crate::segments::{build_segment_view, change_motion, paint_segments, start_painting, PaintedSegment, SegmentSource};
 use crate::session::{sort_error, ErrorKind, RenewalReason, Session, StripError, StripState, StripStates, StripStatus};
@@ -34,9 +36,9 @@ pub enum DeviceHandle {
 pub struct TapoDevice {
     login: Login,
     session: Session<DeviceHandle>,
-    /// Held by every method that changes the strip, from its first read to its last write.
-    /// Locking it twice in one task never returns, so such a method must not call another one.
-    change_lock: Mutex<()>,
+    /// Every method that changes the strip asks it first and holds the guard that it returns.
+    /// Asking twice in one task never returns, so such a method must not call another one.
+    pub live_output: LiveOutput,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,7 +248,7 @@ impl TapoDevice {
         let device = Self {
             login: login.clone(),
             session: Session::new(handle, strip_state),
-            change_lock: Mutex::new(()),
+            live_output: LiveOutput::default(),
         };
         Ok((device, info))
     }
@@ -284,7 +286,7 @@ impl TapoDevice {
     }
 
     pub async fn turn_on(&self) -> Result<(), String> {
-        let _change_guard = self.change_lock.lock().await;
+        let _change_guard = self.live_output.begin_power_change(self).await;
         self.run(|handle| async move {
             match &*handle {
                 DeviceHandle::Rgbic(d) => d.on().await.map_err(StripError::from),
@@ -294,7 +296,7 @@ impl TapoDevice {
     }
 
     pub async fn turn_off(&self) -> Result<(), String> {
-        let _change_guard = self.change_lock.lock().await;
+        let _change_guard = self.live_output.begin_power_change(self).await;
         self.run(|handle| async move {
             match &*handle {
                 DeviceHandle::Rgbic(d) => d.off().await.map_err(StripError::from),
@@ -304,14 +306,16 @@ impl TapoDevice {
     }
 
     pub async fn set_brightness(&self, brightness: u8) -> Result<(), String> {
-        let _change_guard = self.change_lock.lock().await;
+        let _change_guard = self.live_output.begin_change().await;
         self.run(move |handle| async move { handle.write_brightness(brightness).await }).await
     }
 
     /// Changes only the brightness: a running effect is dimmed and keeps running.
     pub async fn dim(&self, brightness: u8) -> Result<(), String> {
-        let _change_guard = self.change_lock.lock().await;
         let brightness = brightness.clamp(1, 100);
+        let Some(_change_guard) = self.live_output.begin_dimming(brightness).await else {
+            return Ok(());
+        };
         self.run(move |handle| async move {
             let source = build_segment_view(&handle.get_raw_segment_data().await?).source;
             match (&*handle, source) {
@@ -327,7 +331,7 @@ impl TapoDevice {
     /// Colors the painted segments and keeps the others.
     pub async fn paint_segments(&self, painted_segments: &[PaintedSegment]) -> Result<(), String> {
         let requested_at = Instant::now();
-        let _change_guard = self.change_lock.lock().await;
+        let _change_guard = self.live_output.begin_change().await;
         let locked_at = Instant::now();
         self.run(move |handle| async move {
             let started_at = Instant::now();
@@ -345,7 +349,7 @@ impl TapoDevice {
 
     /// Moves the current design, or stills it for the type `None`.
     pub async fn set_motion(&self, motion: SegmentEffectType, speed: u8) -> Result<(), String> {
-        let _change_guard = self.change_lock.lock().await;
+        let _change_guard = self.live_output.begin_change().await;
         let motion = &motion;
         self.run(move |handle| async move {
             let raw = handle.get_raw_segment_data().await?;
@@ -355,7 +359,7 @@ impl TapoDevice {
 
     /// Replaces a running scene or color cycle with a design in its colors that can be painted.
     pub async fn start_painting(&self) -> Result<(), String> {
-        let _change_guard = self.change_lock.lock().await;
+        let _change_guard = self.live_output.begin_change().await;
         self.run(|handle| async move {
             let raw = handle.get_raw_segment_data().await?;
             handle.write_design(start_painting(&raw)?).await
@@ -364,7 +368,7 @@ impl TapoDevice {
 
     /// Starts a built-in scene at the current brightness, also when the strip is off.
     pub async fn start_scene(&self, key: &str) -> Result<(), String> {
-        let _change_guard = self.change_lock.lock().await;
+        let _change_guard = self.live_output.begin_change().await;
         self.run(move |handle| async move {
             let raw = handle.get_raw_segment_data().await?;
             handle.write_scene(start_scene(&raw, key)?, !raw.device.device_on).await
@@ -372,7 +376,7 @@ impl TapoDevice {
     }
 
     pub async fn set_color(&self, hue: u16, saturation: u8) -> Result<(), String> {
-        let _change_guard = self.change_lock.lock().await;
+        let _change_guard = self.live_output.begin_change().await;
         let hue = hue.min(360);
         let saturation = saturation.min(100);
         self.run(move |handle| async move {
@@ -384,7 +388,7 @@ impl TapoDevice {
     }
 
     pub async fn set_color_temperature(&self, kelvin: u16) -> Result<(), String> {
-        let _change_guard = self.change_lock.lock().await;
+        let _change_guard = self.live_output.begin_change().await;
         let kelvin = kelvin.clamp(2500, 6500);
         self.run(move |handle| async move {
             match &*handle {
@@ -395,7 +399,7 @@ impl TapoDevice {
     }
 
     pub async fn set_effect(&self, effect_name: &str) -> Result<(), String> {
-        let _change_guard = self.change_lock.lock().await;
+        let _change_guard = self.live_output.begin_change().await;
         let effect = match effect_name.to_lowercase().as_str() {
             "aurora" => LightingEffectPreset::Aurora,
             "bubbling_cauldron" => LightingEffectPreset::BubblingCauldron,
@@ -446,6 +450,31 @@ impl TapoDevice {
             "sunset".to_string(),
             "valentines".to_string(),
         ]
+    }
+}
+
+impl StripAccess for TapoDevice {
+    async fn read(&self) -> Result<RawSegmentData, String> {
+        self.get_raw_segment_data().await
+    }
+
+    async fn write(&self, write: StripWrite) -> Result<(), String> {
+        let write = &write;
+        self.run(move |handle| async move {
+            let DeviceHandle::Rgbic(strip) = &*handle else {
+                return Err("This strip has no segment support".to_string().into());
+            };
+            let with_power = |device_on| if device_on { strip.set().on() } else { strip.set().off() };
+            match write.clone() {
+                StripWrite::Effect(effect) => return handle.write_scene(effect, false).await,
+                StripWrite::Color { hue, saturation, brightness, device_on } =>
+                    with_power(device_on).brightness(brightness).hue_saturation(hue, saturation).send(strip).await,
+                StripWrite::White { color_temp, brightness, device_on } =>
+                    with_power(device_on).brightness(brightness).color_temperature(color_temp).send(strip).await,
+                StripWrite::On => strip.on().await,
+                StripWrite::Off => strip.off().await,
+            }.map_err(StripError::from)
+        }).await
     }
 }
 
@@ -521,6 +550,12 @@ pub async fn connect_device(app: &tauri::AppHandle, ip: &str, reason: ConnectRea
 /// about each one that it shows differently.
 pub async fn connect_saved_strips(app: &tauri::AppHandle) {
     for saved_device in app.state::<StorageState>().0.get_saved_devices() {
+        // The music notices a lost strip by itself, and a read would only delay its frames
+        let plays_music = app.state::<DeviceManager>().read().await.get(&saved_device.ip)
+            .is_some_and(|device| device.live_output.status().running);
+        if plays_music {
+            continue;
+        }
         let result = connect_device(app, &saved_device.ip, ConnectReason::Automatic).await;
         if app.state::<LoginState>().read().await.is_none() {
             return;
@@ -534,5 +569,21 @@ pub async fn connect_saved_strips(app: &tauri::AppHandle) {
         if strip_state.update_shown_status(status) {
             app.emit("devices-reconnected", ()).ok();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tapo::responses::DeviceInfoRgbicLightStripResult;
+
+    /// Recorded from an L930 on firmware 1.4.3 after it changed from a painted design to a color,
+    /// with the identifying values replaced.
+    const DEVICE_INFO: &str = r#"{"device_id":"0000000000000000000000000000000000000000","fw_ver":"1.4.3 Build 260430 Rel.163123","hw_ver":"1.0","type":"SMART.TAPOBULB","model":"L930","mac":"00-00-00-00-00-00","hw_id":"00000000000000000000000000000000","fw_id":"00000000000000000000000000000000","oem_id":"00000000000000000000000000000000","color_temp_range":[2500,6500],"overheated":false,"ip":"192.168.0.2","time_diff":0,"ssid":"VGVzdA==","rssi":-58,"signal_level":2,"longitude":-1879048193,"latitude":-1879048193,"lang":"en_US","avatar":"light_strip","region":"Europe/London","specs":"","nickname":"VGVzdA==","has_set_location_info":false,"lighting_effect":{"enable":0,"id":"","name":"Painted segments","custom":0,"display_colors":[]},"music_rhythm_enable":false,"music_rhythm_mode":"single_lamp","segment_effect":{"id":"TapoController_PaintedSegments","name":"Painted segments","custom":1,"enable":0,"brightness":16,"display_colors":[[0,87,100,0],[298,58,100,0],[182,94,100,0],[135,80,100,0]]},"device_on":true,"brightness":1,"hue":240,"saturation":100,"color_temp":0,"default_states":{"type":"last_states","state":{"brightness":1,"hue":240,"saturation":100,"color_temp":0}}}"#;
+
+    #[test]
+    fn device_info_with_a_placeholder_without_brightness_can_be_read() {
+        let info: DeviceInfoRgbicLightStripResult = serde_json::from_str(DEVICE_INFO).unwrap();
+        assert!(info.lighting_effect.is_none());
+        assert_eq!((info.brightness, info.hue, info.device_on), (1, Some(240), true));
     }
 }

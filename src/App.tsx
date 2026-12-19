@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { HsvColor, HsvColorPicker } from 'react-colorful';
 import { Scenes } from './components/Scenes';
+import { MusicTest } from './music/MusicTest';
 import { ChangeError, SegmentStrip, segmentStyle } from './components/SegmentStrip';
 import { TitleBar } from './components/TitleBar';
 import { getStripChanges } from './stripChanges';
@@ -39,7 +40,7 @@ export default function App() {
   // Multi-device state
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
-  const [view, setView] = useState<'devices' | 'display' | 'edit' | 'scenes'>('devices');
+  const [view, setView] = useState<'devices' | 'display' | 'edit' | 'scenes' | 'music'>('devices');
   const [showAddDevice, setShowAddDevice] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [autoStart, setAutoStart] = useState(false);
@@ -619,8 +620,8 @@ export default function App() {
           </div>
           {connectionProblem(openDevice)}
 
-          <div className="flex gap-6 border-b border-zinc-800">
-            {(['display', 'edit', 'scenes'] as const).map(tab => (
+          <div className="flex gap-6 overflow-x-auto border-b border-zinc-800">
+            {(['display', 'edit', 'scenes', 'music'] as const).map(tab => (
               <button key={tab} onClick={() => setView(tab)}
                 className={`pb-2 -mb-px border-b-2 text-sm font-medium capitalize transition-colors ${view === tab ? 'border-violet-500 text-white' : 'border-transparent text-zinc-400 hover:text-zinc-200'}`}>
                 {tab}
@@ -677,6 +678,13 @@ export default function App() {
             <>
               {brightnessCard}
               <Scenes key={openDevice.ip} ip={openDevice.ip} />
+            </>
+          )}
+
+          {view === 'music' && (
+            <>
+              {brightnessCard}
+              <MusicTest key={openDevice.ip} ip={openDevice.ip} />
             </>
           )}
 

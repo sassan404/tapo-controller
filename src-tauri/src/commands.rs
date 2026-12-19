@@ -12,6 +12,7 @@ use crate::session::{StripStates, StripStatus};
 use crate::storage::{Storage, Preset, Schedule, SavedDevice};
 use crate::scheduler::SchedulerManager;
 use crate::discovery;
+use crate::music::live_session::{stop_all_live_sessions, stop_live_session};
 use crate::credentials::{
     Login, LoginState, SavedCredentials, load_saved_credentials, store_saved_credentials, restore_login,
     save_password_to_keyring, get_password_from_keyring, clear_password_from_keyring,
@@ -200,6 +201,7 @@ pub async fn logout(
     devices: State<'_, DeviceManager>,
     login_state: State<'_, LoginState>,
 ) -> Result<KeychainResponse, String> {
+    stop_all_live_sessions(&app).await;
     let mut current_login = login_state.write().await;
     *current_login = None;
     devices.write().await.clear();
@@ -276,7 +278,12 @@ pub async fn list_devices(
             brightness: None,
         };
 
-        if let Some(device) = connected.get(&s.ip) {
+        let music_brightness = connected.get(&s.ip).and_then(|device| device.live_output.running_brightness());
+        if let Some(brightness) = music_brightness {
+            // Reading would only delay the music's frames
+            item.device_on = Some(true);
+            item.brightness = Some(brightness);
+        } else if let Some(device) = connected.get(&s.ip) {
             match device.get_info().await {
                 Ok(info) => {
                     item.nickname = Some(info.nickname);
@@ -307,9 +314,11 @@ pub async fn list_devices(
 #[tauri::command]
 pub async fn delete_device(
     ip: String,
+    app: tauri::AppHandle,
     devices: State<'_, DeviceManager>,
     storage: State<'_, StorageState>,
 ) -> Result<SuccessResponse, String> {
+    stop_live_session(&app, &ip).await;
     // Held for both, so that a connection that is just being made is not kept
     let mut dm = devices.write().await;
     dm.remove(&ip);

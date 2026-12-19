@@ -93,15 +93,27 @@ crate::impl_to_dict!(LightingEffectSummary);
 /// A strip that has not run a lighting effect yet reports a placeholder with an
 /// empty `id`, named after its Wi-Fi state (`softAP` during setup, `station`
 /// afterwards). Until the strip reboots, the placeholder's `enable` is 1 even
-/// while the strip is off (L930, firmware 1.4.3), so it is dropped.
+/// while the strip is off (L930, firmware 1.4.3), so it is dropped. It can also lack the
+/// `brightness`, and be named after a segment effect, so it is dropped before it is parsed.
 fn lighting_effect_or_none<'de, D>(
     deserializer: D,
 ) -> Result<Option<LightingEffectSummary>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    Ok(Option::<LightingEffectSummary>::deserialize(deserializer)?
-        .filter(|lighting_effect| !lighting_effect.id.is_empty()))
+    let Some(lighting_effect) = Option::<serde_json::Value>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let is_placeholder = lighting_effect
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .is_none_or(str::is_empty);
+    if is_placeholder {
+        return Ok(None);
+    }
+    serde_json::from_value(lighting_effect)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }
 
 /// RGB IC Light Strip Default State.
@@ -167,6 +179,19 @@ mod tests {
                 "id": "",
                 "name": "station"
             }"#,
+        );
+
+        assert!(
+            lighting_effect_or_none(&mut deserializer)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn test_lighting_effect_placeholder_without_brightness_is_none() {
+        let mut deserializer = serde_json::Deserializer::from_str(
+            r#"{"enable":0,"id":"","name":"Painted segments","custom":0,"display_colors":[]}"#,
         );
 
         assert!(
