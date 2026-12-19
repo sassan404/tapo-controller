@@ -36,6 +36,7 @@
 - **Scenes to Designs** - Turn a running scene into a still design to paint on, or a color cycle into one that keeps its motion (L920/L930)
 - **Motions** - Make the painted design flicker, breathe, circulate, chase, bloom or stack at 10 speeds (L920/L930)
 - **Music** - Lights that follow what this computer plays or a microphone hears, in four styles and the colors of a scene or your design, with a calibrated light delay (L920/L930)
+- **Light Shows** - Get a show designed for any song, or play a Beat Saber map that you downloaded from BeatSaver, with the lights on the strip in time with the song (L920/L930)
 - **White Temperature** - Warm to cool white (2500K-6500K)
 - **Quick Colors** - 8 preset colors for instant access
 - **Custom Presets** - Save and apply your favorite color/brightness combinations
@@ -128,6 +129,21 @@ The app listens only between Start and Stop, shows *Listening* or *Microphone on
 
 While the music plays, the app sends only the newest frame, never more than one at a time, and limits large brightness changes on a quarter of the strip or more to 3 flashes per second. Stop, quitting from the tray and signing out bring back what the strip showed before. Painting, a color, a scene, the power, the tray or a schedule stops the music instead, and the brightness slider dims it. If the strip cannot be reached for 30 seconds, the music stops and says so.
 
+### Light Shows
+
+The **Show** tab plays a song with lights timed to it.
+
+**Open a song** takes an MP3, OGG, FLAC or WAV file and designs a show for it. The app first studies the whole song in the background, with its progress and a **Cancel** button: the beats and tempo, the strong moments such as a drop, and the quieter and louder sections. The show changes its colors and character between sections, lights similar sections in a similar way, and builds up before strong moments with faster, brighter flashes that end in a white flash. The same song always gets the same show. **Variation** designs another one, which takes over at once, also while the song plays.
+
+**Open a Beat Saber map** opens a map, a `.zip` file that you downloaded yourself from [BeatSaver](https://beatsaver.com). The app does not download, include or share maps.
+
+- Maps of format versions 2, 3 and 4 work, including tempo changes. The app uses the difficulty with the most light events.
+- The map's five light groups each light a fifth of the strip: left, rings, center, back and right. On, flash, fade and blend events show in the map's own colors and color boost, or in red and blue for a map without any. Other effects are left out.
+- The strip takes about 7 to 8 changes per second, so events that follow closer on one part of the strip are combined, keeping the strongest ones on the beat.
+- **Play**, **Pause**, **Stop**, the position slider and the volume control the song. The lights follow the position that you hear, sent early by the light delay, also after pausing and moving in the song. At the end of the song and on Stop, the strip shows what it showed before.
+
+Maps are read as untrusted files: the app limits their size and number of files, reads them in memory without unpacking anything to the disk, and says what is wrong with a damaged map. For a map without light events that the strip can show, the app offers an automatic show for its song instead.
+
 ### Quick Tips
 
 - **System tray**: Close the window to minimize to tray. Right-click the tray icon for quick power and brightness controls.
@@ -141,7 +157,7 @@ While the music plays, the app sends only the newest frame, never more than one 
 |----------|------------|
 | Frontend | React 19, TypeScript, Tailwind CSS, Vite |
 | Desktop  | Tauri v2 |
-| Backend  | Rust (tokio, serde, keyring, cpal, rustfft) |
+| Backend  | Rust (tokio, serde, keyring, cpal, rustfft, rodio, zip) |
 | Device API | [tapo](https://github.com/mihai-dinculescu/tapo) crate |
 | Icons    | Lucide React |
 
@@ -155,7 +171,7 @@ tapo-controller/
 │   ├── App.tsx            # Main application component
 │   ├── segmentAnimation.ts # Estimated motion of custom effects
 │   ├── stripChanges.ts    # Sends changes to a strip one at a time
-│   ├── music/             # Music tab, sound meter, light delay and live output
+│   ├── music/             # Music and Show tabs, sound meter, light delay and live output
 │   ├── components/        # UI components (TitleBar, SegmentStrip, MotionControls, Scenes)
 │   └── styles/            # Tailwind CSS styles
 ├── src-tauri/             # Tauri + Rust backend
@@ -167,6 +183,7 @@ tapo-controller/
 │   │   ├── scenes.rs      # Lists and starts the built-in scenes
 │   │   ├── segments.rs    # Converts segment data, paints and moves segments
 │   │   ├── music/         # Sound input and analysis, beats, styles, fast frame output, flash limit, restoring the lights
+│   │   ├── show/          # Light shows, Beat Saber maps, automatic shows and playing a song with them
 │   │   ├── storage.rs     # JSON persistence (devices, presets, schedules)
 │   │   ├── scheduler.rs   # Cron-based schedule execution
 │   │   ├── discovery.rs   # Local network device scanning

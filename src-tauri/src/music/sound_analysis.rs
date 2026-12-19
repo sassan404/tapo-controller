@@ -9,7 +9,7 @@ use super::beat_detection::{BeatDetector, Tempo};
 const WINDOW_LENGTH: usize = 1024;
 pub const STEP_LENGTH: usize = 512;
 /// Quieter sound counts as silence: about -60 dB.
-const SILENCE: f32 = 0.001;
+pub const SILENCE: f32 = 0.001;
 /// How long a silence has to last to end the tempo, as there can be quiet moments between beats.
 const TEMPO_SILENCE_SECONDS: f64 = 2.0;
 /// The background noise is the quietest moment of this long.
@@ -42,6 +42,10 @@ pub struct AnalysisStep {
     pub tempo: Option<Tempo>,
     /// How many times louder than the background noise the loudest recent moment was.
     pub above_noise: f32,
+    /// The levels before scaling, as the average amplitude of the sound.
+    pub loudness: SoundLevels,
+    /// How suddenly the sound grew.
+    pub onset: f32,
 }
 
 /// Scales a level by the loudest recent one.
@@ -163,6 +167,8 @@ impl SoundAnalyzer {
             beat_seconds: is_beat.then(|| seconds - step_seconds - half_window_seconds),
             tempo: self.beats.tempo(),
             above_noise,
+            loudness: SoundLevels { volume: unscaled[0], bass: unscaled[1], middle: unscaled[2], high: unscaled[3] },
+            onset: if silent { 0.0 } else { onset },
         }
     }
 

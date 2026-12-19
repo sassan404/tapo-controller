@@ -8,6 +8,7 @@ mod scenes;
 mod segments;
 mod session;
 mod music;
+mod show;
 
 use std::sync::Arc;
 use tauri::{
@@ -23,6 +24,7 @@ use device::{connect_saved_strips, new_device_manager};
 use music::light_delay::LightDelays;
 use music::live_session::stop_all_live_sessions;
 use music::music_commands::CurrentMusic;
+use show::show_commands::CurrentShow;
 use session::{StripStates, RECONNECT_INTERVAL};
 use storage::Storage;
 use commands::{StorageState, SchedulerState};
@@ -38,6 +40,7 @@ pub fn run() {
             Some(vec![]),
         ))
         .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // Initialize storage with app data dir
             let app_data_dir = app.path().app_data_dir()
@@ -56,6 +59,7 @@ pub fn run() {
             app.manage(StripStates::default());
             app.manage(LightDelays::new(storage.load_settings().light_delay_milliseconds));
             app.manage(CurrentMusic::default());
+            app.manage(CurrentShow::default());
 
             // Auto-reconnect and start scheduler in background
             let dm_clone = device_manager.clone();
@@ -234,6 +238,17 @@ pub fn run() {
             music::music_commands::music_status,
             music::music_commands::light_delay,
             music::music_commands::set_light_delay,
+            show::show_commands::open_map,
+            show::show_commands::open_song,
+            show::show_commands::design_show_for_map,
+            show::show_commands::cancel_song_analysis,
+            show::show_commands::next_variation,
+            show::show_commands::open_show,
+            show::show_commands::play_show,
+            show::show_commands::pause_show,
+            show::show_commands::seek_show,
+            show::show_commands::set_show_volume,
+            show::show_commands::stop_show,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
