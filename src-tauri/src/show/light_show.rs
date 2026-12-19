@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
 
 use crate::segments::{SegmentState, OFF};
 
@@ -11,7 +12,8 @@ const ON_LEVEL: f32 = 0.7;
 const FLASH_SECONDS: f32 = 0.25;
 const FADE_SECONDS: f32 = 1.0;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Action {
     On,
     Off,
@@ -24,7 +26,7 @@ pub enum Action {
 }
 
 /// From 0 (the start of the strip) to 1 (its end), so that a show fits any number of segments.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct StripPart {
     pub start: f32,
     pub end: f32,
@@ -37,7 +39,7 @@ impl StripPart {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Moment {
     /// From the start of the song.
     pub seconds: f64,
@@ -52,7 +54,7 @@ pub struct Moment {
 }
 
 /// Lights timed to a song.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Show {
     pub title: String,
     pub song_file: PathBuf,
@@ -61,7 +63,53 @@ pub struct Show {
     pub length_seconds: f64,
     /// The colors the show uses.
     pub colors: Vec<SegmentState>,
+    /// When each beat is heard, for snapping moments to them.
+    pub beats: Vec<f64>,
     pub moments: Vec<Moment>,
+}
+
+/// Limits for a show from a file, which may hold anything.
+const MOST_MOMENTS: usize = 1_000_000;
+const MOST_BEATS: usize = 200_000;
+const MOST_COLORS: usize = 32;
+const LONGEST_SECONDS: f64 = 3.0 * 60.0 * 60.0;
+/// The brightest a moment may be, as a strength above 1 brightens an on light.
+const STRONGEST: f32 = 2.0;
+
+fn is_valid_color(&[hue, saturation, brightness, _]: &SegmentState) -> bool {
+    hue <= 360 && saturation <= 100 && brightness <= 100
+}
+
+impl Moment {
+    fn is_valid(&self, length_seconds: f64) -> bool {
+        self.seconds.is_finite() && (0.0..=length_seconds).contains(&self.seconds)
+            && self.part.start.is_finite() && self.part.end.is_finite()
+            && 0.0 <= self.part.start && self.part.start < self.part.end && self.part.end <= 1.0
+            && is_valid_color(&self.color) && self.strength.is_finite()
+    }
+}
+
+impl Show {
+    /// Checks a show that came from a file or the interface. Values that make no sense are left
+    /// out, and too much of anything is refused.
+    pub fn validated(mut self) -> Result<Self, String> {
+        if !(self.length_seconds.is_finite() && self.length_seconds > 0.0 && self.length_seconds <= LONGEST_SECONDS) {
+            return Err("The show has no valid length".to_string());
+        }
+        if self.moments.len() > MOST_MOMENTS || self.beats.len() > MOST_BEATS || self.colors.len() > MOST_COLORS {
+            return Err("The show is too large".to_string());
+        }
+        let length_seconds = self.length_seconds;
+        self.moments.retain(|moment| moment.is_valid(length_seconds));
+        for moment in &mut self.moments {
+            moment.strength = moment.strength.clamp(0.0, STRONGEST);
+        }
+        self.beats.retain(|beat| beat.is_finite() && (0.0..=length_seconds).contains(beat));
+        self.beats.sort_by(f64::total_cmp);
+        self.colors.retain(is_valid_color);
+        self.title = self.title.chars().take(200).collect();
+        Ok(self)
+    }
 }
 
 /// Turns a show and a time into the color of every segment.
@@ -194,6 +242,7 @@ mod tests {
             song_in_archive: None,
             length_seconds: 600.0,
             colors: vec![RED, BLUE],
+            beats: Vec::new(),
             moments,
         }
     }
@@ -282,6 +331,39 @@ mod tests {
         assert_eq!(first_half[1].action, Action::Off);
         assert!((first_half[1].seconds - (10.035 + BUSIEST_GAP_SECONDS)).abs() < 1e-9);
         assert_eq!(kept.iter().filter(|moment| moment.part == WHOLE).count(), 1);
+    }
+
+    #[test]
+    fn a_show_from_a_file_is_checked() {
+        let mut odd_moments = vec![moment(1.0, WHOLE, Action::On, RED); 6];
+        odd_moments[1].seconds = f64::NAN;
+        odd_moments[2].seconds = 700.0;
+        odd_moments[3].part = StripPart { start: 0.8, end: 0.2 };
+        odd_moments[4].color = [400, 100, 100, 0];
+        odd_moments[5].strength = 1e9;
+        let mut checked = show(odd_moments);
+        checked.beats = vec![3.0, f64::INFINITY, 1.0, -2.0];
+        let checked = checked.validated().unwrap();
+        assert_eq!(checked.moments.len(), 2);
+        assert_eq!(checked.moments[1].strength, STRONGEST);
+        assert_eq!(checked.beats, [1.0, 3.0]);
+
+        let mut endless = show(Vec::new());
+        endless.length_seconds = f64::INFINITY;
+        assert!(endless.validated().is_err());
+        let crowded = show(vec![moment(1.0, WHOLE, Action::On, RED); MOST_MOMENTS + 1]);
+        assert_eq!(crowded.validated().unwrap_err(), "The show is too large");
+    }
+
+    #[test]
+    fn a_show_survives_saving_and_loading() {
+        let mut original = show(vec![moment(1.5, FIRST_HALF, Action::Blend, BLUE), moment(2.0, WHOLE, Action::Fade, RED)]);
+        original.beats = vec![0.5, 1.0];
+        original.song_in_archive = Some("song.egg".to_string());
+        let saved = serde_json::to_string(&original).unwrap();
+        assert!(saved.contains(r#""action":"blend""#));
+        let loaded: Show = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded.validated().unwrap(), original);
     }
 
     #[test]

@@ -81,6 +81,10 @@ impl Storage {
         self.data_dir.join("settings.json")
     }
 
+    pub fn shows_path(&self) -> PathBuf {
+        self.data_dir.join("shows.json")
+    }
+
     fn devices_path(&self) -> PathBuf {
         self.data_dir.join("devices.json")
     }

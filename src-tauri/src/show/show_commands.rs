@@ -13,6 +13,7 @@ use super::automatic_show::design_show;
 use super::beat_saber::{read_map, read_map_song, MapSong, NO_LIGHT_EVENTS};
 use super::light_show::Show;
 use super::map_archive::Limits;
+use super::midi_notes::MidiNotes;
 use super::show_playback::{ShowPlayback, ShowSource, ShownShow};
 use super::song_analysis::{analyze_song, AnalysisControl, SongAnalysis};
 use crate::music::live_session::{start_live_session, stop_live_session};
@@ -20,7 +21,7 @@ use crate::segments::SegmentColor;
 
 const POSITION_EVENT_INTERVAL: Duration = Duration::from_millis(200);
 const LARGEST_SONG_BYTES: u64 = 300 * 1024 * 1024;
-const SONG_KINDS: [&str; 4] = ["mp3", "ogg", "flac", "wav"];
+pub const SONG_KINDS: [&str; 4] = ["mp3", "ogg", "flac", "wav"];
 
 /// What the interface shows about the opened show.
 #[derive(Debug, Clone, Serialize)]
@@ -30,7 +31,7 @@ pub struct ShowSummary {
     /// Where the lights come from, such as a map's difficulty.
     origin: String,
     length_seconds: f64,
-    moment_count: usize,
+    pub moment_count: usize,
     colors: Vec<SegmentColor>,
     /// Set for an automatic show.
     variation: Option<u32>,
@@ -45,21 +46,23 @@ pub enum OpenedFile {
 }
 
 /// An automatic show, which can be designed again.
-struct Designed {
+pub struct Designed {
     analysis: Arc<SongAnalysis>,
     variation: u32,
 }
 
-struct OpenShow {
-    shown: ShownShow,
-    song: Arc<[u8]>,
-    song_kind: String,
-    summary: ShowSummary,
+pub struct OpenShow {
+    pub shown: ShownShow,
+    pub song: Arc<[u8]>,
+    pub song_kind: String,
+    pub summary: ShowSummary,
     designed: Option<Designed>,
     /// The strip and the playback, while it plays.
     playing: Option<(String, Weak<ShowPlayback>)>,
     /// Where the next playback starts.
     start_seconds: f64,
+    /// Made once, when the editor first asks for it.
+    pub waveform: Option<Arc<Vec<f32>>>,
 }
 
 impl OpenShow {
@@ -70,7 +73,9 @@ impl OpenShow {
 }
 
 pub struct ShowState {
-    open: Option<OpenShow>,
+    pub open: Option<OpenShow>,
+    /// The notes of the last MIDI file that was opened.
+    pub midi: Option<MidiNotes>,
     volume: f32,
     /// The last map that had no lights, for an automatic show of its song.
     map_without_lights: Option<PathBuf>,
@@ -78,11 +83,11 @@ pub struct ShowState {
     analysis_cancelled: Option<Arc<AtomicBool>>,
 }
 
-pub struct CurrentShow(Mutex<ShowState>);
+pub struct CurrentShow(pub Mutex<ShowState>);
 
 impl Default for CurrentShow {
     fn default() -> Self {
-        Self(Mutex::new(ShowState { open: None, volume: 1.0, map_without_lights: None, analysis_cancelled: None }))
+        Self(Mutex::new(ShowState { open: None, midi: None, volume: 1.0, map_without_lights: None, analysis_cancelled: None }))
     }
 }
 
@@ -98,7 +103,7 @@ pub struct StripRequest {
     ip: String,
 }
 
-fn open_limited(path: &Path, largest_bytes: u64, too_large: &str) -> Result<File, String> {
+pub fn open_limited(path: &Path, largest_bytes: u64, too_large: &str) -> Result<File, String> {
     let file = File::open(path).map_err(|error| format!("The file could not be opened: {error}"))?;
     let size = file.metadata().map_err(|error| format!("The file could not be read: {error}"))?.len();
     if size > largest_bytes {
@@ -107,7 +112,7 @@ fn open_limited(path: &Path, largest_bytes: u64, too_large: &str) -> Result<File
     Ok(file)
 }
 
-fn read_song_file(path: &Path) -> Result<MapSong, String> {
+pub fn read_song_file(path: &Path) -> Result<MapSong, String> {
     let mut bytes = Vec::new();
     open_limited(path, LARGEST_SONG_BYTES, "The song file is too large")?
         .read_to_end(&mut bytes).map_err(|error| format!("The file could not be read: {error}"))?;
@@ -117,11 +122,11 @@ fn read_song_file(path: &Path) -> Result<MapSong, String> {
     Ok(MapSong { song: bytes.into(), song_kind, file_name, title })
 }
 
-fn file_name(path: &Path) -> String {
+pub fn file_name(path: &Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-fn summary(show: &Show, origin: String, variation: Option<u32>) -> ShowSummary {
+pub fn summary(show: &Show, origin: String, variation: Option<u32>) -> ShowSummary {
     ShowSummary {
         title: show.title.clone(),
         file_name: file_name(&show.song_file),
@@ -154,7 +159,7 @@ fn report_position(app: AppHandle, playback: Weak<ShowPlayback>) {
     });
 }
 
-async fn pick_file(app: &AppHandle, title: &'static str, filter_name: &'static str, extensions: &'static [&'static str]) -> Result<Option<PathBuf>, String> {
+pub async fn pick_file(app: &AppHandle, title: String, filter_name: &'static str, extensions: &'static [&'static str]) -> Result<Option<PathBuf>, String> {
     let dialog_app = app.clone();
     let chosen = spawn_blocking(move || dialog_app.dialog().file().set_title(title).add_filter(filter_name, extensions).blocking_pick_file())
         .await.map_err(|error| error.to_string())?;
@@ -162,7 +167,7 @@ async fn pick_file(app: &AppHandle, title: &'static str, filter_name: &'static s
 }
 
 /// Stops what plays, and opens another show.
-async fn replace_show(app: &AppHandle, show: Show, song: Arc<[u8]>, song_kind: String, summary: ShowSummary, designed: Option<Designed>) {
+pub async fn replace_show(app: &AppHandle, show: Show, song: Arc<[u8]>, song_kind: String, summary: ShowSummary, designed: Option<Designed>) {
     let current = app.state::<CurrentShow>();
     let playing_ip = current.0.lock().unwrap().open.as_ref().and_then(OpenShow::playback).map(|(ip, _)| ip);
     if let Some(ip) = playing_ip {
@@ -176,6 +181,7 @@ async fn replace_show(app: &AppHandle, show: Show, song: Arc<[u8]>, song_kind: S
         designed,
         playing: None,
         start_seconds: 0.0,
+        waveform: None,
     });
 }
 
@@ -209,7 +215,7 @@ async fn open_automatic_show(app: &AppHandle, song: MapSong, song_file: PathBuf,
 /// Asks for a Beat Saber map and opens it. Returns `None` when no file was chosen.
 #[tauri::command]
 pub async fn open_map(app: AppHandle, current: State<'_, CurrentShow>) -> Result<Option<OpenedFile>, String> {
-    let Some(path) = pick_file(&app, "Open a Beat Saber map", "Beat Saber map", &["zip"]).await? else { return Ok(None) };
+    let Some(path) = pick_file(&app, "Open a Beat Saber map".to_string(), "Beat Saber map", &["zip"]).await? else { return Ok(None) };
     let map_path = path.clone();
     let opened = spawn_blocking(move || {
         let limits = Limits::default();
@@ -232,7 +238,7 @@ pub async fn open_map(app: AppHandle, current: State<'_, CurrentShow>) -> Result
 /// Asks for a song and designs a show for it. Returns `None` when no file was chosen.
 #[tauri::command]
 pub async fn open_song(app: AppHandle) -> Result<Option<ShowSummary>, String> {
-    let Some(path) = pick_file(&app, "Open a song", "Song", &SONG_KINDS).await? else { return Ok(None) };
+    let Some(path) = pick_file(&app, "Open a song".to_string(), "Song", &SONG_KINDS).await? else { return Ok(None) };
     let song_path = path.clone();
     let song = spawn_blocking(move || read_song_file(&song_path)).await.map_err(|error| error.to_string())??;
     open_automatic_show(&app, song, path, false).await.map(Some)

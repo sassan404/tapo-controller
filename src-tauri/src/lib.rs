@@ -25,6 +25,8 @@ use music::light_delay::LightDelays;
 use music::live_session::stop_all_live_sessions;
 use music::music_commands::CurrentMusic;
 use show::show_commands::CurrentShow;
+use show::show_library::ShowLibrary;
+use show::show_library_commands::ShowLibraryState;
 use session::{StripStates, RECONNECT_INTERVAL};
 use storage::Storage;
 use commands::{StorageState, SchedulerState};
@@ -60,6 +62,7 @@ pub fn run() {
             app.manage(LightDelays::new(storage.load_settings().light_delay_milliseconds));
             app.manage(CurrentMusic::default());
             app.manage(CurrentShow::default());
+            app.manage(ShowLibraryState(ShowLibrary::new(storage.shows_path())));
 
             // Auto-reconnect and start scheduler in background
             let dm_clone = device_manager.clone();
@@ -249,6 +252,17 @@ pub fn run() {
             show::show_commands::seek_show,
             show::show_commands::set_show_volume,
             show::show_commands::stop_show,
+            show::show_library_commands::list_saved_shows,
+            show::show_library_commands::save_show,
+            show::show_library_commands::open_saved_show,
+            show::show_library_commands::find_saved_song,
+            show::show_library_commands::rename_saved_show,
+            show::show_library_commands::delete_saved_show,
+            show::show_editor_commands::edited_show,
+            show::show_editor_commands::update_show_moments,
+            show::show_editor_commands::song_waveform,
+            show::show_editor_commands::open_midi,
+            show::show_editor_commands::midi_moments,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

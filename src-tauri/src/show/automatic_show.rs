@@ -207,6 +207,7 @@ pub fn design_show(analysis: &SongAnalysis, variation: u32, title: &str, song_fi
         song_in_archive: None,
         length_seconds: analysis.length_seconds,
         colors: palette,
+        beats: analysis.beats.clone(),
         moments: thin_busy_moments(designer.moments),
     }
 }

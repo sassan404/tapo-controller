@@ -33,6 +33,8 @@ rustfft = "6"
 rodio = { version = "0.23", default-features = false, features = ["playback", "vorbis", "mp3", "flac", "wav"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tauri-plugin-dialog = "2"
+# Without its thread pool, as notes files are small
+midly = { version = "0.5", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

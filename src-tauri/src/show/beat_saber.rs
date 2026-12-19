@@ -379,6 +379,11 @@ fn song_of<Reader: Read + Seek>(archive: &mut MapArchive<Reader>, info: &Value) 
     Ok(MapSong { song, song_kind, file_name, title })
 }
 
+/// When each beat is heard, up to the end of the song.
+fn beats_until(tempo: &TempoMap, length_seconds: f64) -> Vec<f64> {
+    (0..200_000).map(|beat| tempo.seconds(f64::from(beat))).take_while(|&seconds| seconds <= length_seconds).collect()
+}
+
 /// Reads only the song of a map, for an automatic show.
 pub fn read_map_song<Reader: Read + Seek>(reader: Reader, limits: Limits) -> Result<MapSong, String> {
     let mut archive = MapArchive::open(reader, limits)?;
@@ -451,6 +456,7 @@ pub fn read_map<Reader: Read + Seek>(reader: Reader, archive_path: &Path, limits
             song_in_archive: Some(song_file),
             length_seconds,
             colors: show_colors,
+            beats: beats_until(&tempo, length_seconds),
             moments,
         },
         song,
@@ -561,6 +567,8 @@ mod tests {
         // Ring rotation and unknown values are left out
         assert!(moments_on(&map, 1).is_empty());
         assert_eq!(map.show.moments.len(), 4);
+        assert_eq!(map.show.beats.len(), 21);
+        assert_eq!((map.show.beats[1], map.show.beats[20]), (0.5, 10.0));
     }
 
     #[test]

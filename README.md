@@ -37,6 +37,7 @@
 - **Motions** - Make the painted design flicker, breathe, circulate, chase, bloom or stack at 10 speeds (L920/L930)
 - **Music** - Lights that follow what this computer plays or a microphone hears, in four styles and the colors of a scene or your design, with a calibrated light delay (L920/L930)
 - **Light Shows** - Get a show designed for any song, or play a Beat Saber map that you downloaded from BeatSaver, with the lights on the strip in time with the song (L920/L930)
+- **Show Editor** - Save shows under a name, change them on a timeline with the song's waveform and beats, tap along, and add notes from a MIDI file
 - **White Temperature** - Warm to cool white (2500K-6500K)
 - **Quick Colors** - 8 preset colors for instant access
 - **Custom Presets** - Save and apply your favorite color/brightness combinations
@@ -144,6 +145,18 @@ The **Show** tab plays a song with lights timed to it.
 
 Maps are read as untrusted files: the app limits their size and number of files, reads them in memory without unpacking anything to the disk, and says what is wrong with a damaged map. For a map without light events that the strip can show, the app offers an automatic show for its song instead.
 
+### Editing and Saving Shows
+
+Below the player, the **editor** shows the song's waveform, its beats and every moment of the open show on a timeline. It always works on a copy: the map, the song or the saved show that it came from stays as it is.
+
+- Click the track to add a moment with the settings of **New moments**. Drag a moment, or use the arrow keys on it, to move it. Select it to change its time, part of the strip, action, color, strength and priority, or delete it with the Delete key.
+- **Snap to beats** places moments on the nearest beat. **Zoom** in and out with the + and − buttons. **Undo** and **Redo** take back changes, also with Ctrl+Z and Ctrl+Shift+Z.
+- Click the time line above the track to play from there. Changes take effect on the strip at once, also while the song plays.
+- **Tap along**: while the song plays, press T for the whole strip or 1 to 5 for a fifth of it. Each press adds a moment on the nearest beat.
+- **Add notes from a MIDI file**: choose which track lights which part of the strip, with higher notes further along it, and shift the notes in time until they match the recording.
+
+**Saved shows** keeps your shows under a name in `data/shows.json` in the app data folder. It stores where the song is, not a copy of it, and asks for the song if it has moved. Shows can be opened, renamed and deleted. Saving writes a new file next to the old one and then replaces it, so a crash cannot damage the saved shows, and a file that cannot be read is never overwritten.
+
 ### Quick Tips
 
 - **System tray**: Close the window to minimize to tray. Right-click the tray icon for quick power and brightness controls.
@@ -157,7 +170,7 @@ Maps are read as untrusted files: the app limits their size and number of files,
 |----------|------------|
 | Frontend | React 19, TypeScript, Tailwind CSS, Vite |
 | Desktop  | Tauri v2 |
-| Backend  | Rust (tokio, serde, keyring, cpal, rustfft, rodio, zip) |
+| Backend  | Rust (tokio, serde, keyring, cpal, rustfft, rodio, zip, midly) |
 | Device API | [tapo](https://github.com/mihai-dinculescu/tapo) crate |
 | Icons    | Lucide React |
 
@@ -171,7 +184,7 @@ tapo-controller/
 │   ├── App.tsx            # Main application component
 │   ├── segmentAnimation.ts # Estimated motion of custom effects
 │   ├── stripChanges.ts    # Sends changes to a strip one at a time
-│   ├── music/             # Music and Show tabs, sound meter, light delay and live output
+│   ├── music/             # Music and Show tabs, show editor, saved shows, sound meter, light delay and live output
 │   ├── components/        # UI components (TitleBar, SegmentStrip, MotionControls, Scenes)
 │   └── styles/            # Tailwind CSS styles
 ├── src-tauri/             # Tauri + Rust backend
@@ -183,7 +196,7 @@ tapo-controller/
 │   │   ├── scenes.rs      # Lists and starts the built-in scenes
 │   │   ├── segments.rs    # Converts segment data, paints and moves segments
 │   │   ├── music/         # Sound input and analysis, beats, styles, fast frame output, flash limit, restoring the lights
-│   │   ├── show/          # Light shows, Beat Saber maps, automatic shows and playing a song with them
+│   │   ├── show/          # Light shows, Beat Saber maps, automatic shows, saved shows, MIDI notes and playing
 │   │   ├── storage.rs     # JSON persistence (devices, presets, schedules)
 │   │   ├── scheduler.rs   # Cron-based schedule execution
 │   │   ├── discovery.rs   # Local network device scanning
