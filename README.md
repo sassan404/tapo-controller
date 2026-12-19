@@ -179,6 +179,14 @@ Below the player, the **editor** shows the song's waveform, its beats and every 
 
 ## Development
 
+After cloning, turn on the pre-commit hook. It refuses logs, archives, audio, large files and MAC addresses:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+Keep local test files, such as Beat Saber maps, songs and logs, in `local-test-files/`. Git ignores that folder.
+
 ### Architecture
 
 ```

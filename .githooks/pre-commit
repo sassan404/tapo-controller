@@ -1,0 +1,60 @@
+#!/bin/sh
+# Refuses commits that add or change files which must not be in the repository:
+# archives, audio, MIDI, logs, local test files, images outside the image folders,
+# files over 1 MB, and files with a MAC address outside src-tauri/vendor/.
+#
+# Enable it once per clone:   git config core.hooksPath .githooks
+# Deliberate exception:       git commit --no-verify
+
+max_bytes=1048576
+mac_pattern='([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}'
+# All-zero MACs are placeholders in test data, for example in src-tauri/src/device.rs.
+zero_mac_pattern='00([:-]00){5}'
+
+problems=$(
+    git diff --cached --name-only --diff-filter=ACMR -z | tr '\0' '\n' |
+    while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        lower_path=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')
+
+        case "$lower_path" in
+            local-test-files/*)
+                echo "  $path: local test files stay in local-test-files/, which is not committed" ;;
+            *.zip|*.7z|*.rar|*.tar|*.gz|*.tgz|*.bz2|*.xz|*.zst)
+                echo "  $path: archive" ;;
+            *.egg|*.ogg|*.mp3|*.wav|*.flac|*.m4a|*.aac|*.opus|*.wma)
+                echo "  $path: audio file" ;;
+            *.mid|*.midi)
+                echo "  $path: MIDI file" ;;
+            *.log|tapo-log*.txt|*/tapo-log*.txt)
+                echo "  $path: log file" ;;
+            *.png|*.jpg|*.jpeg|*.gif|*.webp|*.bmp|*.ico|*.icns|*.svg|*.tif|*.tiff|*.avif|*.heic)
+                case "$path" in
+                    docs/*|resources/*|src-tauri/icons/*) ;;
+                    *) echo "  $path: image outside docs/, resources/ and src-tauri/icons/" ;;
+                esac ;;
+        esac
+
+        size=$(git cat-file -s ":$path")
+        if [ "$size" -gt "$max_bytes" ]; then
+            echo "  $path: $size bytes, larger than 1 MB"
+        fi
+
+        case "$path" in
+            src-tauri/vendor/*) ;;
+            *)
+                if git show ":$path" | sed -E "s/$zero_mac_pattern//g" | grep -IqE "$mac_pattern"; then
+                    echo "  $path: contains a MAC address"
+                fi ;;
+        esac
+    done
+)
+
+if [ -n "$problems" ]; then
+    echo "pre-commit: commit refused. These files must not be committed:" >&2
+    echo "$problems" >&2
+    echo "Keep test media and logs in local-test-files/. Unstage with: git restore --staged <file>" >&2
+    echo "For a deliberate exception: git commit --no-verify" >&2
+    exit 1
+fi
+exit 0

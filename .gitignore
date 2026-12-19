@@ -22,6 +22,21 @@ Thumbs.db
 # Logs
 *.log
 npm-debug.log*
+tapo-log*.txt
+
+# Local test files: songs, maps, logs. Never commit them.
+local-test-files/
+
+# Archives, audio and MIDI
+*.zip
+*.egg
+*.ogg
+*.mp3
+*.wav
+*.flac
+*.m4a
+*.mid
+*.midi
 
 # Environment
 .env
