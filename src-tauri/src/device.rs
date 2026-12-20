@@ -198,7 +198,8 @@ impl DeviceHandle {
                     device,
                     segment_count: segment_count?.map(|reply| reply.segment),
                     segment_effect_rule: segment_effect_rule?,
-                    lighting_effect: lighting_effect?,
+                    // A placeholder is `None` as well, like an unsupported call
+                    lighting_effect: lighting_effect?.flatten(),
                 })
             }
             _ => Ok(RawSegmentData {
@@ -585,5 +586,19 @@ mod tests {
         let info: DeviceInfoRgbicLightStripResult = serde_json::from_str(DEVICE_INFO).unwrap();
         assert!(info.lighting_effect.is_none());
         assert_eq!((info.brightness, info.hue, info.device_on), (1, Some(240), true));
+    }
+
+    #[test]
+    fn device_info_with_leftover_bytes_in_the_unused_lighting_effect_can_be_read() {
+        // Recorded while a surprise ran, after a design with many bands, shortened
+        let leftover = r#""lighting_effect":{"enable":0,"id":"\u0004\b2","name":"Surprise","custom":31,"brightness":1431273696,"display_colors":[[42405,165,165],[42405,165,165]]}"#;
+        let device_info = DEVICE_INFO.replace(
+            r#""lighting_effect":{"enable":0,"id":"","name":"Painted segments","custom":0,"display_colors":[]}"#,
+            leftover,
+        );
+        assert!(device_info.contains("1431273696"));
+        let info: DeviceInfoRgbicLightStripResult = serde_json::from_str(&device_info).unwrap();
+        assert!(info.lighting_effect.is_none());
+        assert_eq!((info.brightness, info.device_on), (1, true));
     }
 }

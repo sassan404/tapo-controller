@@ -32,6 +32,13 @@ Changed files, all under `tapo/src`:
 - `responses/device_info_result/rgbic_light_strip.rs`: drops the placeholder of
   `lighting_effect` before parsing it, as the L930 can report it without a `brightness`
   (firmware 1.4.3), which made every device info request fail
+- `responses/light_strip_segment_result.rs`, `api/api_client.rs`, `api/rgbic_light_strip_handler.rs`:
+  `get_lighting_effect` returns `None` for an unused lighting effect without parsing it, and
+  the device info drops it the same way (`is_unused_lighting_effect`). An effect is unused when
+  it is switched off, or its `id` is empty or contains control characters. After a segment
+  effect rule with many bands, such as a gradient of 41, the L930 (firmware 1.4.3) fills the
+  unused effect with bytes of that rule, for example a `brightness` of 1683521568 and an `id`
+  of "\u0004\b2", which made every read of the strip fail
 
 Remove this directory and the `[patch.crates-io]` entry once a published version of
 `tapo` can do all of this.

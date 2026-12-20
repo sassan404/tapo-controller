@@ -2,7 +2,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::Error;
 use crate::requests::LightingEffect;
-use crate::responses::{DecodableResultExt, DefaultStateType, TapoResponseExt, decode_value};
+use crate::responses::{
+    DecodableResultExt, DefaultStateType, TapoResponseExt, decode_value, is_unused_lighting_effect,
+};
 use crate::utils::bool_from_int_or_bool;
 
 /// Device info of Tapo L920 and L930.
@@ -44,8 +46,8 @@ pub struct DeviceInfoRgbicLightStripResult {
     pub default_states: DefaultRgbicLightStripState,
     pub device_on: bool,
     pub hue: Option<u16>,
-    /// The lighting effect that the device ran last, which is running now when
-    /// its `enabled` is `true`. It is `None` when the device has not run one yet.
+    /// The lighting effect that is running now. It is `None` when none runs, as the
+    /// device can fill an unused one with leftover bytes.
     #[serde(deserialize_with = "lighting_effect_or_none")]
     pub lighting_effect: Option<LightingEffectSummary>,
     pub nickname: String,
@@ -94,7 +96,8 @@ crate::impl_to_dict!(LightingEffectSummary);
 /// empty `id`, named after its Wi-Fi state (`softAP` during setup, `station`
 /// afterwards). Until the strip reboots, the placeholder's `enable` is 1 even
 /// while the strip is off (L930, firmware 1.4.3), so it is dropped. It can also lack the
-/// `brightness`, and be named after a segment effect, so it is dropped before it is parsed.
+/// `brightness`, be named after a segment effect, or hold leftover bytes of one, also in its
+/// `id`, so an unused effect is dropped before it is parsed (see [`is_unused_lighting_effect`]).
 fn lighting_effect_or_none<'de, D>(
     deserializer: D,
 ) -> Result<Option<LightingEffectSummary>, D::Error>
@@ -104,11 +107,7 @@ where
     let Some(lighting_effect) = Option::<serde_json::Value>::deserialize(deserializer)? else {
         return Ok(None);
     };
-    let is_placeholder = lighting_effect
-        .get("id")
-        .and_then(serde_json::Value::as_str)
-        .is_none_or(str::is_empty);
-    if is_placeholder {
+    if is_unused_lighting_effect(&lighting_effect) {
         return Ok(None);
     }
     serde_json::from_value(lighting_effect)
@@ -186,6 +185,21 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn test_lighting_effect_with_leftover_bytes_is_none_and_a_running_one_is_kept() {
+        // Recorded from an L930 on firmware 1.4.3 while a surprise ran, shortened
+        let mut leftover = serde_json::Deserializer::from_str(
+            r#"{"enable":0,"id":"\u0004\b2","name":"Surprise","custom":31,"brightness":1431273696,"display_colors":[[42405,165,165]]}"#,
+        );
+        assert!(lighting_effect_or_none(&mut leftover).unwrap().is_none());
+
+        let mut running = serde_json::Deserializer::from_str(
+            r#"{"enable":1,"id":"TapoStrip_1MClvV18i15Jq3bvJVf0eP","name":"Aurora","custom":0,"brightness":35,"display_colors":[[120,100,100]]}"#,
+        );
+        let summary = lighting_effect_or_none(&mut running).unwrap().unwrap();
+        assert_eq!((summary.name.as_str(), summary.brightness), ("Aurora", 35));
     }
 
     #[test]

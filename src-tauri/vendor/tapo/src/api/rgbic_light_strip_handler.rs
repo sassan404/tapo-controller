@@ -143,8 +143,9 @@ impl RgbicLightStripHandler {
         self.client.read().await.get_segment_effect_rule().await
     }
 
-    /// Returns the *active lighting effect* as [`LightingEffectResult`].
-    pub async fn get_lighting_effect(&self) -> Result<LightingEffectResult, Error> {
+    /// Returns the *active lighting effect* as [`LightingEffectResult`], or `None` for a placeholder
+    /// with an empty `id`, which is not parsed further, as its other fields can hold leftover bytes.
+    pub async fn get_lighting_effect(&self) -> Result<Option<LightingEffectResult>, Error> {
         self.client.read().await.get_lighting_effect().await
     }
 

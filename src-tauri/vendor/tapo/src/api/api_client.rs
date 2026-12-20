@@ -31,7 +31,9 @@ use crate::responses::{
     WifiConnStatusResultRaw, WifiJoinResult, WifiNetwork, WifiScanResultRaw, WifiSecurity,
     validate_response,
 };
-use crate::responses::{DeviceSegmentResult, LightingEffectResult, SegmentEffectRuleResult};
+use crate::responses::{
+    DeviceSegmentResult, LightingEffectResult, SegmentEffectRuleResult, lighting_effect_from_reply,
+};
 use crate::utils::unix_timestamp_seconds;
 
 #[cfg(feature = "debug")]
@@ -1866,14 +1868,17 @@ impl ApiClient {
             .ok_or_else(|| Error::Tapo(TapoResponseError::EmptyResult))
     }
 
-    pub(crate) async fn get_lighting_effect(&self) -> Result<LightingEffectResult, Error> {
+    /// Returns `None` for a placeholder, which is not parsed, as its fields can hold leftover bytes.
+    pub(crate) async fn get_lighting_effect(&self) -> Result<Option<LightingEffectResult>, Error> {
         debug!("Get Lighting effect...");
         let request = TapoRequest::GetLightingEffect(TapoParams::new(EmptyParams));
 
-        self.protocol()?
+        let reply: serde_json::Value = self
+            .protocol()?
             .execute_request(request)
             .await?
-            .ok_or_else(|| Error::Tapo(TapoResponseError::EmptyResult))
+            .ok_or_else(|| Error::Tapo(TapoResponseError::EmptyResult))?;
+        Ok(lighting_effect_from_reply(reply)?)
     }
 
     /// Sends the running rule back as the device reported it, with a new
