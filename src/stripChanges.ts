@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { SceneDescription } from './components/SceneExplanation';
 
 /** Not scaled by the strip's overall brightness. */
 export interface Brush {
@@ -16,6 +17,7 @@ export interface MotionChoice {
 }
 
 const MAXIMUM_UNDO_STEPS = 50;
+const SURPRISE_KEY = 'surprise';
 
 /** The changes that replace every painted segment, as their error messages name them. */
 const WHOLE_STRIP_ACTIONS = {
@@ -61,6 +63,8 @@ interface StripChangesState {
   isReadCurrent: boolean;
   /** Why the last read cannot be saved as a scene, or null when it can. */
   saveProblem: string | null;
+  /** What the last surprise started from this app looks like. */
+  surpriseDescription: SceneDescription | null;
 }
 
 /** Sends the changes to one strip. Lives outside the components, so that leaving a view loses nothing. */
@@ -71,6 +75,7 @@ class StripChanges {
   private waitingMotion: MotionChoice | null = null;
   private sentScene: string | null = null;
   private waitingScene: string | null = null;
+  private waitingSceneChoices: Record<string, unknown> = {};
   private sendingScenes = false;
   private runningEffectId: string | null = null;
   private hasSegments: boolean | null = null;
@@ -82,6 +87,7 @@ class StripChanges {
   private readNeeded = false;
   private changedSinceRead = true;
   private saveProblem: string | null = null;
+  private surpriseDescription: SceneDescription | null = null;
   /** The design of the last read, or null when it is unknown or no longer applies. */
   private readDesign: Brush[] | null = null;
   /** The colors that each stroke replaced, by position. The newest stroke comes last. */
@@ -105,6 +111,7 @@ class StripChanges {
       canUndo: this.undoSteps.length > 0,
       isReadCurrent: !this.changedSinceRead && !this.sendingChanges && !this.sendingScenes && this.wholeStripRequestCount === 0,
       saveProblem: this.saveProblem,
+      surpriseDescription: this.surpriseDescription,
     };
   }
 
@@ -140,11 +147,12 @@ class StripChanges {
     this.publish();
   }
 
-  /** Replaces a scene that is still waiting. */
-  startScene(key: string) {
+  /** Replaces a scene that is still waiting. `choices` holds the options of a scene of the app, or of a surprise. */
+  startScene(key: string, choices: Record<string, unknown> = {}) {
     this.dropWaitingChanges();
     this.changedSinceRead = true;
     this.waitingScene = key;
+    this.waitingSceneChoices = choices;
     if (!this.sendingScenes) this.sendScenes();
     this.publish();
   }
@@ -157,7 +165,11 @@ class StripChanges {
   }
 
   /** For changes that replace every painted segment. Returns whether the change worked. */
-  async sendWholeStripChange(command: keyof typeof WHOLE_STRIP_ACTIONS, request: Record<string, unknown>) {
+  async sendWholeStripChange(
+    command: keyof typeof WHOLE_STRIP_ACTIONS,
+    request: Record<string, unknown>,
+    onReply?: (reply: unknown) => void,
+  ) {
     this.wholeStripRequestCount += 1;
     this.changedSinceRead = true;
     this.readDesign = null;
@@ -165,7 +177,8 @@ class StripChanges {
     try {
       // Setting the brightness turns the strip on, so it must not follow a power off
       if (command === 'device_power') await this.brightnessRequests;
-      await invoke(command, { req: { ...request, ip: this.ip } });
+      const reply = await invoke(command, { req: { ...request, ip: this.ip } });
+      onReply?.(reply);
       return true;
     } catch (error) {
       this.reportFailure(WHOLE_STRIP_ACTIONS[command], error);
@@ -258,8 +271,13 @@ class StripChanges {
     this.sendingScenes = true;
     while (this.waitingScene) {
       this.sentScene = this.waitingScene;
+      // A new surprise is unknown until the strip has it
+      if (this.sentScene === SURPRISE_KEY) this.surpriseDescription = null;
       // Also clears the waiting scene
-      const started = await this.sendWholeStripChange('start_scene', { key: this.sentScene });
+      const started = await this.sendWholeStripChange('start_scene', { ...this.waitingSceneChoices, key: this.sentScene }, reply => {
+        const { description } = reply as { description: SceneDescription | null };
+        if (description) this.surpriseDescription = description;
+      });
       if (!started) this.sentScene = null;
     }
     this.sendingScenes = false;

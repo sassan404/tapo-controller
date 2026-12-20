@@ -4,7 +4,15 @@ mod commands;
 mod scheduler;
 mod discovery;
 mod credentials;
+mod color_names;
+mod evolving_scenes;
+mod live_scenes;
+mod scene_commands;
+mod scene_settings;
+mod scene_start;
+mod surprise_generator;
 mod scenes;
+mod scene_descriptions;
 mod scene_designs;
 mod saved_scenes;
 mod saved_files;
@@ -25,7 +33,7 @@ use log::info;
 use credentials::LoginState;
 use device::{connect_saved_strips, new_device_manager};
 use music::light_delay::LightDelays;
-use music::live_session::stop_all_live_sessions;
+use music::live_session::{stop_all_live_sessions, stop_app_scenes};
 use music::music_commands::CurrentMusic;
 use show::show_commands::CurrentShow;
 use show::show_library::ShowLibrary;
@@ -68,6 +76,7 @@ pub fn run() {
             app.manage(CurrentShow::default());
             app.manage(ShowLibraryState(ShowLibrary::new(storage.shows_path())));
             app.manage(SceneLibraryState(SceneLibrary::new(storage.scenes_path())));
+            app.manage(scene_commands::LastSurprises::default());
 
             // Auto-reconnect and start scheduler in background
             let dm_clone = device_manager.clone();
@@ -196,10 +205,12 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Close to tray instead of quitting
+            // Close to tray instead of quitting. Live scenes need the window, while music goes on.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 window.hide().ok();
+                let app = window.app_handle().clone();
+                tauri::async_runtime::spawn(async move { stop_app_scenes(&app).await });
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -219,9 +230,9 @@ pub fn run() {
             commands::set_motion,
             commands::start_painting,
             commands::list_scenes,
-            commands::start_scene,
+            scene_commands::start_scene,
             commands::list_saved_scenes,
-            commands::save_scene,
+            scene_commands::save_scene,
             commands::rename_saved_scene,
             commands::delete_saved_scene,
             commands::device_power,

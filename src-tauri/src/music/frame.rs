@@ -7,8 +7,8 @@ use crate::segments::{
 };
 
 // The same id every time, as a new one makes the strip blink
-const LIVE_DESIGN_ID: &str = "TapoController_Music";
-const LIVE_DESIGN_NAME: &str = "Music";
+pub const LIVE_DESIGN_ID: &str = "TapoController_Music";
+pub const LIVE_DESIGN_NAME: &str = "Music";
 
 /// How closely `keep_short_flashes` looks between two frames.
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(20);

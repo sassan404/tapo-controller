@@ -101,7 +101,7 @@ export function MusicTab({ ip }: { ip: string }) {
     const newChoices = { ...choices, ...changed };
     setChoices(newChoices);
     localStorage.setItem(CHOICES_KEY, JSON.stringify(newChoices));
-    if (!live.running) return;
+    if (!live.musicRunning) return;
     const report = (changeError: unknown) => setError(String(changeError));
     if ('sourceKind' in changed || 'microphoneId' in changed) {
       invoke('change_music_source', { source: soundSource(newChoices) }).catch(report);
@@ -144,7 +144,7 @@ export function MusicTab({ ip }: { ip: string }) {
         <div className={rowClassName}>
           <span className={labelClassName}>Sound</span>
           <div className="flex-1 min-w-0">
-            {live.running ? <SoundMeter /> : <p className="text-xs text-zinc-500 sm:pt-2">The app listens only while the music runs.</p>}
+            {live.musicRunning ? <SoundMeter /> : <p className="text-xs text-zinc-500 sm:pt-2">The app listens only while the music runs.</p>}
           </div>
         </div>
 
@@ -178,7 +178,7 @@ export function MusicTab({ ip }: { ip: string }) {
           <Slider label="Strength" value={choices.strength} onChange={strength => choose({ strength })} />
         </div>
 
-        {live.running ? (
+        {live.musicRunning ? (
           <button type="button" onClick={() => stopMusic(ip)}
             className="w-full py-2.5 text-sm font-medium rounded-lg bg-zinc-800 hover:bg-zinc-700">
             Stop
@@ -190,7 +190,7 @@ export function MusicTab({ ip }: { ip: string }) {
           </button>
         )}
         {error && <p role="alert" className="text-xs text-red-400 break-words">{error}</p>}
-        {!live.running && live.message && <p role="status" className="text-xs text-amber-400">{live.message}</p>}
+        {!live.running && live.musicMessage && <p role="status" className="text-xs text-amber-400">{live.musicMessage}</p>}
       </section>
 
       <details className="bg-zinc-900/50 rounded-xl p-4">
@@ -204,8 +204,8 @@ export function MusicTab({ ip }: { ip: string }) {
               {microphones.map(microphone => <option key={microphone.id} value={microphone.id}>{microphone.name}</option>)}
             </select>
           </label>
-          <LightDelayCalibration ip={ip} running={live.running} onStart={() => invoke('start_calibration', { req: { ip } })} />
-          {live.running && (
+          <LightDelayCalibration ip={ip} running={live.musicRunning} onStart={() => invoke('start_calibration', { req: { ip } })} />
+          {live.musicRunning && (
             <p className="text-xs text-zinc-500">Stop the music to start the click.</p>
           )}
         </div>

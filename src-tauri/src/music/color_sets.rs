@@ -25,7 +25,8 @@ pub fn color_sets() -> Vec<ColorSet> {
         .collect()
 }
 
-fn state(color: &SegmentColor) -> SegmentState {
+/// The unscaled state of a color, with a white as a hue and saturation.
+pub fn color_state(color: &SegmentColor) -> SegmentState {
     match *color {
         SegmentColor::Color { hue, saturation, brightness } => [hue, saturation, brightness, 0],
         SegmentColor::White { color_temp, brightness } => {
@@ -42,11 +43,12 @@ fn earlier_colors(earlier: &RawSegmentData) -> Vec<SegmentState> {
     full_brightness.device.brightness = 100;
     full_brightness.segment_effect_rule.iter_mut().for_each(|rule| rule.brightness = Some(100));
     full_brightness.lighting_effect.iter_mut().for_each(|effect| effect.brightness = Some(100));
-    build_segment_view(&full_brightness).segments.iter().map(state).collect()
+    build_segment_view(&full_brightness).segments.iter().map(color_state).collect()
 }
 
 /// Gives every segment its color. Falls back to the first set when the strip was dark or the saved
-/// scene is gone. A saved scene keeps its colors in their places.
+/// scene is gone. A saved design keeps its colors in their places, and a saved live or evolving
+/// scene gives its main colors.
 pub fn palette(key: &str, segment_count: usize, earlier: &RawSegmentData, saved_scenes: &[SavedScene]) -> Result<Vec<SegmentState>, String> {
     if key == STRIP_COLORS {
         let colors = earlier_colors(earlier);
@@ -56,13 +58,16 @@ pub fn palette(key: &str, segment_count: usize, earlier: &RawSegmentData, saved_
         return palette(SCENE_KEYS[0], segment_count, earlier, saved_scenes);
     }
     if let Some(id) = key.strip_prefix(SAVED_SCENE_KEY_PREFIX) {
-        return match saved_scenes.iter().find(|saved| saved.id == id) {
-            Some(saved) => Ok(saved.design().segment_colors(segment_count)),
+        let colors = saved_scenes.iter().find(|saved| saved.id == id)
+            .map(|saved| saved.settings.segment_colors(segment_count))
+            .filter(|colors| colors.len() == segment_count);
+        return match colors {
+            Some(colors) => Ok(colors),
             None => palette(SCENE_KEYS[0], segment_count, earlier, saved_scenes),
         };
     }
     let set = color_sets().into_iter().find(|set| set.key == key).ok_or_else(|| format!("Unknown colors: {key}"))?;
-    let colors: Vec<SegmentState> = set.colors.iter().map(state).collect();
+    let colors: Vec<SegmentState> = set.colors.iter().map(color_state).collect();
     Ok((0..segment_count).map(|position| colors[position * colors.len() / segment_count]).collect())
 }
 
@@ -71,7 +76,9 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
     use crate::music::fake_strip::strip_data;
+    use crate::evolving_scenes::evolution::EvolvingSettings;
     use crate::saved_scenes::tests::{look, TestFolder};
+    use crate::scene_settings::SceneSettings;
     use crate::segments::Look;
 
     #[test]
@@ -114,12 +121,29 @@ mod tests {
         let folder = TestFolder::new();
         let library = folder.library();
         let colors = [vec![[0, 100, 100, 0]; 10], vec![[240, 100, 60, 0]; 40]].concat();
-        let saved = library.save("Mine", Look { colors: colors.clone(), ..look(0) }).unwrap();
+        let saved = library.save("Mine", SceneSettings::Look(Look { colors: colors.clone(), ..look(0) })).unwrap();
         let solid = strip_data(true, 0, Value::Null, Value::Null);
         assert_eq!(palette(&saved.key(), 50, &solid, &library.list().unwrap()), Ok(colors));
         assert_eq!(palette(&saved.key(), 25, &solid, &library.list().unwrap()).unwrap()[5], [240, 100, 60, 0]);
 
         library.delete(&saved.id).unwrap();
         assert_eq!(palette(&saved.key(), 50, &solid, &library.list().unwrap()), palette("disco", 50, &solid, &[]));
+    }
+
+    #[test]
+    fn saved_live_and_evolving_scenes_give_their_main_colors() {
+        let folder = TestFolder::new();
+        let library = folder.library();
+        let solid = strip_data(true, 0, Value::Null, Value::Null);
+        let candle = library.save("Candle", SceneSettings::Live {
+            scene: "live:candle".to_string(), colors: vec![[18, 100, 100, 0], [30, 100, 90, 0]],
+        }).unwrap();
+        let sunrise = library.save("Morning", SceneSettings::Evolving(EvolvingSettings::Sunrise { minutes: 10 })).unwrap();
+        let saved = library.list().unwrap();
+        let candle_colors = palette(&candle.key(), 50, &solid, &saved).unwrap();
+        assert_eq!((candle_colors[0], candle_colors[49]), ([18, 100, 100, 0], [30, 100, 90, 0]));
+        let sunrise_colors = palette(&sunrise.key(), 50, &solid, &saved).unwrap();
+        assert_eq!(sunrise_colors.len(), 50);
+        assert!(sunrise_colors.iter().all(|color| color[2] == 100), "bright, unlike the dim first step");
     }
 }

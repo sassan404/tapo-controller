@@ -5,7 +5,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use super::frame::Frame;
 use super::frame_writer::{write_frames, FrameSource, FrameTarget, WriteReport, WriterEnd};
 use super::light_delay::LightDelays;
-use super::live_output::{LiveOutputStatus, StartedOutput};
+use super::live_output::{LiveOutputStatus, OutputKind, OutputLabel, StartedOutput};
 use crate::device::DeviceManager;
 use crate::segments::SegmentView;
 
@@ -56,19 +56,21 @@ async fn emit_status(app: &AppHandle, ip: &str) {
     app.emit("live-output-changed", LiveOutputEvent { ip, status }).ok();
 }
 
-/// Shows the frames of a source on the strip until the source ends or something stops it, and then
-/// gives the lights back.
+/// Shows the frames of a source on the strip until the source ends or something stops it. Then
+/// music gives the lights back, and a live scene keeps its last frame.
 pub async fn start_live_session<Source: FrameSource + 'static>(
     app: &AppHandle,
     ip: &str,
+    label: OutputLabel,
     create_source: impl FnOnce(&StartedOutput) -> Result<Source, String>,
     mut report: impl FnMut(&WriteReport) + Send + 'static,
 ) -> Result<(), String> {
     let devices = app.state::<DeviceManager>().inner().clone();
+    let kind = label.kind;
     let started = {
         let connected_devices = devices.read().await;
         let device = connected_devices.get(ip).ok_or("Not connected to device")?;
-        device.live_output.start(device).await?
+        device.live_output.start(device, label.clone()).await?
     };
     let mut source = match create_source(&started) {
         Ok(source) => source,
@@ -82,21 +84,31 @@ pub async fn start_live_session<Source: FrameSource + 'static>(
     let strip = ConnectedStrip { app: app.clone(), ip: ip.to_string(), output_id: started.id };
     tauri::async_runtime::spawn(async move {
         let (app, ip) = (&strip.app, strip.ip.as_str());
-        let light_delay = || app.state::<LightDelays>().get(ip);
+        // A scene of the app is not in step with anything that is heard
+        let light_delay = || match kind {
+            OutputKind::Music => app.state::<LightDelays>().get(ip),
+            OutputKind::Scene => Duration::ZERO,
+        };
         let end = write_frames(&strip, &mut source, light_delay, |write| {
             report(&write);
             if let WriteReport::Sent { frame, overall_brightness, .. } = write {
-                app.emit("live-frame", LiveFrameEvent { ip, view: frame.view(overall_brightness) }).ok();
+                app.emit("live-frame", LiveFrameEvent { ip, view: label.label_view(frame.view(overall_brightness)) }).ok();
             }
         }).await;
 
         if let Some(device) = devices.read().await.get(ip) {
             match end {
-                WriterEnd::Finished => device.live_output.stop(device).await,
+                WriterEnd::Finished => device.live_output.finish_source(device, strip.output_id).await,
                 WriterEnd::Stopped => {}
-                WriterEnd::Lost(error) => device.live_output.give_up(strip.output_id, &format!(
-                    "Stopped, because the strip could not be reached, so your earlier lights are not back: {error}"
-                )).await,
+                WriterEnd::Lost(error) => {
+                    let message = match kind {
+                        OutputKind::Music => format!(
+                            "Stopped, because the strip could not be reached, so your earlier lights are not back: {error}"
+                        ),
+                        OutputKind::Scene => format!("Stopped, because the strip could not be reached: {error}"),
+                    };
+                    device.live_output.give_up(strip.output_id, &message).await;
+                }
             }
         }
         emit_status(app, ip).await;
@@ -122,4 +134,23 @@ pub async fn stop_all_live_sessions(app: &AppHandle) {
         }
     };
     tokio::time::timeout(Duration::from_secs(5), stop_all).await.ok();
+}
+
+/// For closing the window: live and evolving scenes need it, while music goes on in the background.
+/// Nothing is sent, as the strip keeps the last frame.
+pub async fn stop_app_scenes(app: &AppHandle) {
+    let devices = app.state::<DeviceManager>().inner().clone();
+    let ips: Vec<String> = devices.read().await.keys().cloned().collect();
+    for ip in ips {
+        let was_scene = match devices.read().await.get(&ip) {
+            Some(device) if device.live_output.status().scene.is_some() => {
+                device.live_output.stop_scene().await;
+                true
+            }
+            _ => false,
+        };
+        if was_scene {
+            emit_status(app, &ip).await;
+        }
+    }
 }

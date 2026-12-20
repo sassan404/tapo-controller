@@ -5,13 +5,15 @@ use chrono::Local;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::live_scenes::live_scene_list::LiveScene;
 use crate::saved_files::{valid_name, write_safely};
-use crate::scene_designs::{Layout, SceneDesign};
+use crate::scene_settings::SceneSettings;
 use crate::segments::Look;
 
 /// Starts the key of a saved scene, which the interface uses like the key of any other scene.
 pub const SAVED_SCENE_KEY_PREFIX: &str = "saved:";
-const FILE_VERSION: u32 = 1;
+/// Version 1 kept only what the strip showed. Version 2 keeps scenes of every kind.
+const FILE_VERSION: u32 = 2;
 const LONGEST_NAME: usize = 40;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -20,8 +22,7 @@ pub struct SavedScene {
     pub id: String,
     pub name: String,
     pub saved_at: String,
-    #[serde(flatten)]
-    pub look: Look,
+    pub settings: SceneSettings,
 }
 
 impl SavedScene {
@@ -33,25 +34,55 @@ impl SavedScene {
     pub fn strip_id(&self) -> String {
         format!("TapoController_{}", self.id)
     }
-
-    /// Spreads the saved colors over a strip with any number of segments.
-    pub fn design(&self) -> SceneDesign {
-        SceneDesign {
-            // Checked here, as the file could have been changed by hand
-            colors: self.look.colors.iter()
-                .map(|&[hue, saturation, brightness, _]| [hue.min(360), saturation.min(100), brightness.min(100), 0])
-                .collect(),
-            layout: Layout::Blocks,
-            motion: self.look.motion.clone(),
-            speed: self.look.speed,
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize)]
 struct SceneFile {
     version: u32,
     scenes: Vec<SavedScene>,
+}
+
+/// How version 1 kept a scene: one color per segment, a motion and a speed.
+#[derive(Deserialize)]
+struct SavedSceneVersion1 {
+    id: String,
+    name: String,
+    saved_at: String,
+    #[serde(flatten)]
+    look: Look,
+}
+
+#[derive(Deserialize)]
+struct SceneFileVersion1 {
+    scenes: Vec<SavedSceneVersion1>,
+}
+
+#[derive(Deserialize)]
+struct FileVersion {
+    version: u32,
+}
+
+/// Reads either version of the file.
+fn read_scene_file(content: &[u8]) -> Result<Vec<SavedScene>, String> {
+    let unreadable = |error: serde_json::Error| format!("The saved scenes cannot be read, so the file is left as it is: {error}");
+    match serde_json::from_slice::<FileVersion>(content).map_err(unreadable)?.version {
+        1 => Ok(serde_json::from_slice::<SceneFileVersion1>(content).map_err(unreadable)?.scenes.into_iter()
+            .map(|scene| SavedScene { id: scene.id, name: scene.name, saved_at: scene.saved_at, settings: SceneSettings::Look(scene.look) })
+            .collect()),
+        FILE_VERSION => Ok(serde_json::from_slice::<SceneFile>(content).map_err(unreadable)?.scenes),
+        _ => Err("The saved scenes come from a newer version of the app, so the file is left as it is".to_string()),
+    }
+}
+
+/// Rejects settings that cannot start.
+fn check_settings(settings: &SceneSettings) -> Result<(), String> {
+    if let SceneSettings::Live { scene, .. } = settings {
+        LiveScene::from_key(scene).ok_or_else(|| format!("Unknown live scene: {scene}"))?;
+    }
+    if settings.main_colors().is_empty() {
+        return Err("The scene has no colors".to_string());
+    }
+    Ok(())
 }
 
 /// The scenes that the user saved, in one file of the app's own.
@@ -83,12 +114,7 @@ impl SceneLibrary {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(format!("The saved scenes cannot be read: {error}")),
         };
-        let file: SceneFile = serde_json::from_slice(&content)
-            .map_err(|error| format!("The saved scenes cannot be read, so the file is left as it is: {error}"))?;
-        if file.version > FILE_VERSION {
-            return Err("The saved scenes come from a newer version of the app, so the file is left as it is".to_string());
-        }
-        Ok(file.scenes)
+        read_scene_file(&content)
     }
 
     /// Reads, changes and writes the scenes, but only if they could be read.
@@ -105,10 +131,8 @@ impl SceneLibrary {
         self.list()?.into_iter().find(|scene| scene.id == id).ok_or_else(|| "The scene was not found".to_string())
     }
 
-    pub fn save(&self, name: &str, look: Look) -> Result<SavedScene, String> {
-        if look.colors.is_empty() {
-            return Err("The scene has no colors".to_string());
-        }
+    pub fn save(&self, name: &str, settings: SceneSettings) -> Result<SavedScene, String> {
+        check_settings(&settings)?;
         self.change(|scenes| {
             let name = unique_name(scenes, name, None)?;
             let id = loop {
@@ -118,7 +142,7 @@ impl SceneLibrary {
                     break id;
                 }
             };
-            let saved = SavedScene { id, name, saved_at: Local::now().to_rfc3339(), look };
+            let saved = SavedScene { id, name, saved_at: Local::now().to_rfc3339(), settings };
             scenes.push(saved.clone());
             Ok(saved)
         })
@@ -172,6 +196,10 @@ pub mod tests {
         Look { colors: vec![[hue, 100, 100, 0]; 50], motion: SegmentEffectType::Breathe, speed: 4 }
     }
 
+    pub fn saved_look(hue: u16) -> SceneSettings {
+        SceneSettings::Look(look(hue))
+    }
+
     fn names(library: &SceneLibrary) -> Vec<String> {
         library.list().unwrap().into_iter().map(|scene| scene.name).collect()
     }
@@ -182,17 +210,17 @@ pub mod tests {
         let library = folder.library();
         assert_eq!(library.list().unwrap(), Vec::new());
 
-        let first = library.save("  Evening  ", look(0)).unwrap();
-        let second = library.save("Morning", look(120)).unwrap();
+        let first = library.save("  Evening  ", saved_look(0)).unwrap();
+        let second = library.save("Morning", saved_look(120)).unwrap();
         assert_eq!(names(&library), ["Evening", "Morning"]);
         assert_ne!(first.id, second.id);
         assert_eq!(library.load(&first.id).unwrap(), first);
-        assert_eq!(first.look, look(0));
+        assert_eq!(first.settings, saved_look(0));
         assert_eq!(first.key(), format!("saved:{}", first.id));
         assert!(first.strip_id().starts_with("TapoController_"));
 
         library.rename(&second.id, "Dawn").unwrap();
-        assert_eq!(library.load(&second.id).unwrap().look, look(120));
+        assert_eq!(library.load(&second.id).unwrap().settings, saved_look(120));
         library.delete(&first.id).unwrap();
         assert_eq!(names(&library), ["Dawn"]);
         assert!(library.delete(&first.id).is_err());
@@ -206,19 +234,19 @@ pub mod tests {
     fn names_are_checked() {
         let folder = TestFolder::new();
         let library = folder.library();
-        let evening = library.save("Evening", look(0)).unwrap();
+        let evening = library.save("Evening", saved_look(0)).unwrap();
         for invalid in ["", "   ", "Evening", " evening "] {
-            assert!(library.save(invalid, look(0)).is_err(), "{invalid:?}");
+            assert!(library.save(invalid, saved_look(0)).is_err(), "{invalid:?}");
         }
         // Cut to 40 characters, which would end in a space here
-        let long = library.save(&format!("{} end", "a".repeat(39)), look(0)).unwrap();
+        let long = library.save(&format!("{} end", "a".repeat(39)), saved_look(0)).unwrap();
         assert_eq!(long.name, "a".repeat(39));
         assert!(library.rename(&long.id, "EVENING").is_err());
         assert!(library.rename(&long.id, "  ").is_err());
         // Its own name, in other letters, is fine
         library.rename(&evening.id, "EVENING").unwrap();
         assert_eq!(names(&library), ["EVENING".to_string(), "a".repeat(39)]);
-        assert!(library.save("Empty", Look { colors: Vec::new(), ..look(0) }).is_err());
+        assert!(library.save("Empty", SceneSettings::Look(Look { colors: Vec::new(), ..look(0) })).is_err());
     }
 
     #[test]
@@ -228,7 +256,7 @@ pub mod tests {
         for damaged in [&b"{ not json"[..], br#"{ "version": 99, "scenes": [] }"#] {
             fs::write(&library.path, damaged).unwrap();
             assert!(library.list().is_err());
-            assert!(library.save("Scene", look(0)).is_err());
+            assert!(library.save("Scene", saved_look(0)).is_err());
             assert!(library.rename("any", "Name").is_err());
             assert!(library.delete("any").is_err());
             assert_eq!(fs::read(&library.path).unwrap(), damaged);
@@ -237,10 +265,57 @@ pub mod tests {
 
     #[test]
     fn colors_changed_by_hand_are_limited() {
-        let scene = SavedScene {
-            id: "id".to_string(), name: "Name".to_string(), saved_at: String::new(),
-            look: Look { colors: vec![[400, 200, 300, 9]], motion: SegmentEffectType::None, speed: 0 },
-        };
-        assert_eq!(scene.design().colors, [[360, 100, 100, 0]]);
+        let look = SceneSettings::Look(Look { colors: vec![[400, 200, 300, 9]], motion: SegmentEffectType::None, speed: 0 });
+        assert_eq!(look.strip_design().unwrap().colors, [[360, 100, 100, 0]]);
+    }
+
+    #[test]
+    fn scenes_saved_in_version_1_still_load_and_are_written_as_version_2() {
+        let folder = TestFolder::new();
+        let library = folder.library();
+        let version_1 = br#"{"version":1,"scenes":[{"id":"0123456789abcdef","name":"Evening","saved_at":"2026-12-01T20:00:00+01:00","colors":[[0,100,100,0],[240,100,60,0]],"motion":"chasing","speed":7}]}"#;
+        fs::write(&library.path, version_1).unwrap();
+        let scenes = library.list().unwrap();
+        assert_eq!(scenes, [SavedScene {
+            id: "0123456789abcdef".to_string(), name: "Evening".to_string(), saved_at: "2026-12-01T20:00:00+01:00".to_string(),
+            settings: SceneSettings::Look(Look { colors: vec![[0, 100, 100, 0], [240, 100, 60, 0]], motion: SegmentEffectType::Chasing, speed: 7 }),
+        }]);
+        // Renaming writes the file again, as version 2, and keeps the scene
+        library.rename("0123456789abcdef", "Night").unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&fs::read(&library.path).unwrap()).unwrap();
+        assert_eq!(written["version"], 2);
+        assert_eq!(written["scenes"][0]["settings"]["kind"], "look");
+        assert_eq!(library.load("0123456789abcdef").unwrap().settings, scenes[0].settings);
+    }
+
+    #[test]
+    fn every_kind_of_scene_is_saved_and_loaded() {
+        use crate::evolving_scenes::evolution::EvolvingSettings;
+        use crate::scene_designs::{ColorChoice, Layout, SceneDesign};
+        let folder = TestFolder::new();
+        let library = folder.library();
+        let kinds = [
+            saved_look(0),
+            SceneSettings::Design(SceneDesign {
+                colors: vec![[10, 80, 90, 0], [35, 70, 100, 0], [60, 90, 70, 0]], layout: Layout::Gradient,
+                motion: SegmentEffectType::Circulating, speed: 3, color_choice: Some(ColorChoice::NeighboringHues),
+            }),
+            SceneSettings::Live { scene: "live:candle".to_string(), colors: vec![[18, 100, 100, 0], [30, 100, 100, 0]] },
+            SceneSettings::Evolving(EvolvingSettings::Sunset { minutes: 30, turn_off_at_end: true }),
+            SceneSettings::Evolving(EvolvingSettings::Drift {
+                palettes: vec![vec![[0, 100, 100, 0]], vec![[30, 100, 100, 0]]], layout: Layout::Gradient,
+                motion: SegmentEffectType::Breathe, speed: 1, seconds_per_step: 120,
+            }),
+        ];
+        let saved: Vec<SavedScene> = kinds.iter().enumerate()
+            .map(|(number, settings)| library.save(&format!("Scene {number}"), settings.clone()).unwrap())
+            .collect();
+        // Read again from the file, as after restarting the app
+        assert_eq!(folder.library().list().unwrap(), saved);
+        for (scene, settings) in saved.iter().zip(&kinds) {
+            assert_eq!(&scene.settings, settings);
+        }
+        assert!(library.save("Unknown", SceneSettings::Live { scene: "live:unknown".to_string(), colors: vec![[0, 100, 100, 0]] }).is_err());
+        assert!(library.save("Colorless", SceneSettings::Live { scene: "live:rain".to_string(), colors: vec![] }).is_err());
     }
 }

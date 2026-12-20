@@ -2,15 +2,25 @@ use serde::Serialize;
 use tapo::requests::{LightingEffect, LightingEffectPreset, SegmentEffect, SegmentEffectPreset};
 
 use crate::device::RawSegmentData;
+use crate::evolving_scenes::evolving_scene_list::EvolvingScene;
+use crate::live_scenes::live_scene_list::LiveScene;
 use crate::saved_scenes::SavedScene;
-use crate::scene_designs::{design_effect, extra_scenes, surprise, ExtraScene, SceneDesign, SURPRISE_ID, SURPRISE_NAME};
-use crate::segments::{build_segment_view, SegmentColor, SegmentState};
+use crate::scene_descriptions::{
+    colors_of, describe_built_in, describe_design, describe_live, describe_settings, named_colors, LiveColorOption, SceneDescription,
+};
+use crate::scene_designs::{design_effect, extra_scenes, ExtraScene, SceneDesign};
+use crate::scene_settings::{SceneOptions, SceneSettings};
+use crate::segments::{build_segment_view, SegmentColor};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SceneGroup {
     /// Saved by the user.
     Mine,
+    /// Drawn by the app several times a second.
+    Live,
+    /// Changed by the app every few seconds or minutes.
+    Evolving,
     /// Built by the app as designs.
     Extra,
     /// Newer scenes with several colors.
@@ -46,6 +56,13 @@ pub struct Scene {
     pub name: String,
     pub group: SceneGroup,
     pub colors: Vec<SegmentColor>,
+    pub description: SceneDescription,
+    /// Only for a live scene. The first is the default.
+    pub color_options: Vec<LiveColorOption>,
+    /// Only for Sunrise and Sunset: the lengths to choose from.
+    pub minute_choices: Vec<u32>,
+    /// Only for Sunset.
+    pub can_turn_off_at_end: bool,
     #[serde(skip)]
     recipe: SceneRecipe,
 }
@@ -56,6 +73,8 @@ enum SceneRecipe {
     Effect(SceneEffect),
     /// Built for the strip's number of segments when it starts.
     Design(SceneDesign),
+    /// Drawn by the app, which `start_scene_settings` starts.
+    Drawn,
 }
 
 impl Scene {
@@ -64,6 +83,7 @@ impl Scene {
         match &self.recipe {
             SceneRecipe::Effect(effect) => Ok(effect.clone().with_brightness(build_segment_view(raw).brightness)),
             SceneRecipe::Design(design) => design_effect(raw, design, &self.id, &self.name).map(SceneEffect::Segment),
+            SceneRecipe::Drawn => Err(format!("{} is drawn by the app", self.name)),
         }
     }
 }
@@ -71,20 +91,15 @@ impl Scene {
 /// The key of the scene that the app invents each time it starts.
 pub const SURPRISE_KEY: &str = "surprise";
 
-/// A scene to start, as the interface chose it.
+/// A scene that the strip runs, as the interface chose it.
 pub enum SceneChoice {
     /// One of `scenes`, by its key.
     Listed(String),
-    /// A new surprise from these random bytes.
-    Surprise([u8; 16]),
-    Saved(SavedScene),
+    /// Such as a surprise or a saved scene, with the id and name that the strip reports.
+    Design { design: SceneDesign, id: String, name: String },
 }
 
-fn colors_of(states: &[SegmentState]) -> Vec<SegmentColor> {
-    states.iter().map(|&[hue, saturation, brightness, _]| SegmentColor::Color { hue, saturation, brightness }).collect()
-}
-
-pub fn scenes() -> Vec<Scene> {
+fn strip_scenes() -> Vec<Scene> {
     use LightingEffectPreset::*;
     use SegmentEffectPreset::*;
 
@@ -105,6 +120,61 @@ pub fn scenes() -> Vec<Scene> {
         .collect()
 }
 
+/// The scenes that the strip runs, then the live scenes, which use their colors, and the evolving ones.
+pub fn scenes() -> Vec<Scene> {
+    let strip_scenes = strip_scenes();
+    let live = LiveScene::ALL.into_iter().map(|scene| live_scene(scene, &strip_scenes)).collect::<Vec<_>>();
+    let evolving = EvolvingScene::ALL.into_iter().map(evolving_scene);
+    strip_scenes.into_iter().chain(live).chain(evolving).collect()
+}
+
+fn evolving_scene(scene: EvolvingScene) -> Scene {
+    let settings = SceneSettings::Evolving(scene.settings(&SceneOptions::default()));
+    Scene {
+        key: scene.key(),
+        id: scene.strip_id(),
+        name: scene.name().to_string(),
+        group: SceneGroup::Evolving,
+        colors: colors_of(&settings.main_colors()),
+        description: describe_settings(&settings),
+        color_options: Vec::new(),
+        minute_choices: scene.minute_choices().to_vec(),
+        can_turn_off_at_end: scene.can_turn_off_at_end(),
+        recipe: SceneRecipe::Drawn,
+    }
+}
+
+/// The colors of the scene with this key, for a live scene. Empty for an unknown key.
+pub fn live_scene_colors(scene_key: &str) -> Vec<SegmentColor> {
+    strip_scenes().into_iter().find(|scene| scene.key == scene_key).map(|scene| scene.colors).unwrap_or_default()
+}
+
+fn live_scene(scene: LiveScene, strip_scenes: &[Scene]) -> Scene {
+    let color_options: Vec<LiveColorOption> = scene.color_scene_keys().iter()
+        .filter_map(|&key| strip_scenes.iter().find(|strip_scene| strip_scene.key == key))
+        .map(|strip_scene| LiveColorOption {
+            key: strip_scene.key.clone(),
+            name: strip_scene.name.clone(),
+            colors: named_colors(&strip_scene.colors).0,
+        })
+        .collect();
+    let colors = strip_scenes.iter().find(|strip_scene| strip_scene.key == scene.color_scene_keys()[0])
+        .map(|strip_scene| strip_scene.colors.clone())
+        .unwrap_or_default();
+    Scene {
+        key: scene.key(),
+        id: scene.strip_id(),
+        name: scene.name().to_string(),
+        group: SceneGroup::Live,
+        description: describe_live(scene, &colors),
+        colors,
+        color_options,
+        minute_choices: Vec::new(),
+        can_turn_off_at_end: false,
+        recipe: SceneRecipe::Drawn,
+    }
+}
+
 fn extra_scene(ExtraScene { name, design }: ExtraScene) -> Scene {
     Scene {
         key: scene_key(name),
@@ -112,46 +182,64 @@ fn extra_scene(ExtraScene { name, design }: ExtraScene) -> Scene {
         name: name.to_string(),
         group: SceneGroup::Extra,
         colors: colors_of(&design.colors),
+        description: describe_design(&design),
+        color_options: Vec::new(),
+        minute_choices: Vec::new(),
+        can_turn_off_at_end: false,
         recipe: SceneRecipe::Design(design),
     }
 }
 
-/// Shows a saved scene like the others.
+/// Shows a saved scene of any kind like the others.
 pub fn saved_scene(saved: &SavedScene) -> Scene {
     Scene {
         key: saved.key(),
         id: saved.strip_id(),
         name: saved.name.clone(),
         group: SceneGroup::Mine,
-        colors: colors_of(&saved.look.colors),
-        recipe: SceneRecipe::Design(saved.design()),
+        colors: colors_of(&saved.settings.main_colors()),
+        description: describe_settings(&saved.settings),
+        color_options: Vec::new(),
+        minute_choices: Vec::new(),
+        can_turn_off_at_end: false,
+        recipe: saved.settings.strip_design().map_or(SceneRecipe::Drawn, SceneRecipe::Design),
     }
 }
 
 fn newer_scene(preset: SegmentEffectPreset) -> Scene {
     let effect = SegmentEffect::from(preset);
+    let colors: Vec<SegmentColor> = effect.display_colors.iter()
+        .map(|&[hue, saturation, brightness, _]| SegmentColor::Color { hue, saturation, brightness })
+        .collect();
     Scene {
         key: scene_key(&effect.name),
         id: effect.id.clone(),
         name: readable_name(&effect.name),
         group: if effect.display_colors.len() == 1 { SceneGroup::SingleColor } else { SceneGroup::Animated },
-        colors: effect.display_colors.iter()
-            .map(|&[hue, saturation, brightness, _]| SegmentColor::Color { hue, saturation, brightness })
-            .collect(),
+        description: describe_built_in(&colors),
+        colors,
+        color_options: Vec::new(),
+        minute_choices: Vec::new(),
+        can_turn_off_at_end: false,
         recipe: SceneRecipe::Effect(SceneEffect::Segment(effect)),
     }
 }
 
 fn classic_scene(preset: LightingEffectPreset) -> Scene {
     let effect = LightingEffect::from(preset);
+    let colors: Vec<SegmentColor> = effect.display_colors.iter()
+        .map(|&[hue, saturation, brightness]| SegmentColor::Color { hue, saturation, brightness })
+        .collect();
     Scene {
         key: scene_key(&effect.name),
         id: effect.id.clone(),
         name: readable_name(&effect.name),
         group: SceneGroup::Classic,
-        colors: effect.display_colors.iter()
-            .map(|&[hue, saturation, brightness]| SegmentColor::Color { hue, saturation, brightness })
-            .collect(),
+        description: describe_built_in(&colors),
+        colors,
+        color_options: Vec::new(),
+        minute_choices: Vec::new(),
+        can_turn_off_at_end: false,
         recipe: SceneRecipe::Effect(SceneEffect::Lighting(effect)),
     }
 }
@@ -181,7 +269,7 @@ pub fn scene_name(id: &str) -> Option<String> {
 pub fn scene_effect(id: &str, brightness: u8) -> Option<SceneEffect> {
     scenes().into_iter().find(|scene| scene.id == id).and_then(|scene| match scene.recipe {
         SceneRecipe::Effect(effect) => Some(effect.with_brightness(brightness)),
-        SceneRecipe::Design(_) => None,
+        SceneRecipe::Design(_) | SceneRecipe::Drawn => None,
     })
 }
 
@@ -195,19 +283,23 @@ pub fn start_scene(raw: &RawSegmentData, key: &str) -> Result<SceneEffect, Strin
     scene.start(raw)
 }
 
-/// Like `start_scene`, also for a surprise or a saved scene.
+/// Like `start_scene`, also for a design such as a surprise or a saved scene.
 pub fn start_chosen_scene(raw: &RawSegmentData, choice: &SceneChoice) -> Result<SceneEffect, String> {
     match choice {
         SceneChoice::Listed(key) => start_scene(raw, key),
-        SceneChoice::Surprise(random_bytes) =>
-            design_effect(raw, &surprise(random_bytes), SURPRISE_ID, SURPRISE_NAME).map(SceneEffect::Segment),
-        SceneChoice::Saved(saved) => saved_scene(saved).start(raw),
+        SceneChoice::Design { design, id, name } => {
+            if raw.segment_count.unwrap_or(0) == 0 {
+                return Err("This strip has no segment support".to_string());
+            }
+            design_effect(raw, design, id, name).map(SceneEffect::Segment)
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene_designs::{SURPRISE_ID, SURPRISE_NAME};
     use serde_json::{json, Value};
     use std::collections::HashSet;
     use tapo::requests::SegmentEffectType;
@@ -303,12 +395,13 @@ mod tests {
         let all_scenes = scenes();
         let extra: Vec<&Scene> = all_scenes.iter().filter(|scene| scene.group == SceneGroup::Extra).collect();
         assert_eq!(extra.len(), 20);
-        assert_eq!(all_scenes.len(), 92);
+        assert_eq!(all_scenes.len(), 101);
         assert!(extra.iter().all(|scene| scene.id.starts_with("TapoController_") && matches!(scene.recipe, SceneRecipe::Design(_))));
         let count_different = |property: fn(&Scene) -> String| all_scenes.iter().map(property).collect::<HashSet<_>>().len();
-        assert_eq!(count_different(|scene| scene.key.clone()), 92);
-        assert_eq!(count_different(|scene| scene.name.to_lowercase()), 92);
-        assert_eq!(count_different(|scene| scene.id.clone()), 92);
+        assert_eq!(count_different(|scene| scene.key.clone()), 101);
+        assert_eq!(count_different(|scene| scene.id.clone()), 101);
+        // The live Aurora, Sunrise and Sunset share their names with classic scenes, but have other keys and ids
+        assert_eq!(count_different(|scene| scene.name.to_lowercase()), 98);
         assert!(!all_scenes.iter().any(|scene| scene.key == SURPRISE_KEY || scene.id == SURPRISE_ID));
         assert_eq!(scene_name("TapoController_GoldenHour").as_deref(), Some("Golden Hour"));
         assert!(scene_effect("TapoController_GoldenHour", 50).is_none());
@@ -348,8 +441,64 @@ mod tests {
     }
 
     #[test]
+    fn every_scene_describes_its_colors_and_motion() {
+        use crate::scene_descriptions::BUILT_IN_MOTION;
+        for scene in scenes() {
+            let description = &scene.description;
+            assert!(!description.colors.is_empty() && description.colors.iter().all(|color| !color.name.is_empty()), "{}", scene.name);
+            match scene.recipe {
+                SceneRecipe::Effect(_) => {
+                    assert_eq!(description.motion, BUILT_IN_MOTION, "{}", scene.name);
+                    assert_eq!((&description.layout, &description.speed), (&None, &None), "{}", scene.name);
+                }
+                SceneRecipe::Design(ref design) => {
+                    assert!(description.layout.is_some(), "{}", scene.name);
+                    assert_eq!(description.speed.is_some(), design.motion != SegmentEffectType::None, "{}", scene.name);
+                }
+                SceneRecipe::Drawn if scene.group == SceneGroup::Live => {
+                    assert_eq!(description.kind, crate::scene_descriptions::SceneKind::Live);
+                    assert_eq!(description.speed.as_deref(), Some("Calm, 4 changes per second"));
+                }
+                SceneRecipe::Drawn => {
+                    assert_eq!(description.kind, crate::scene_descriptions::SceneKind::Evolving);
+                    assert!(description.timing.is_some(), "{}", scene.name);
+                }
+            }
+        }
+        let northern_lights = scenes().into_iter().find(|scene| scene.key == "northern_lights").unwrap().description;
+        assert_eq!(northern_lights.layout.as_deref(), Some("Gradient that loops back to the start"));
+        assert_eq!(northern_lights.speed.as_deref(), Some("Slow (3)"));
+    }
+
+    #[test]
+    fn six_live_scenes_offer_colors_of_other_scenes() {
+        let live: Vec<Scene> = scenes().into_iter().filter(|scene| scene.group == SceneGroup::Live).collect();
+        let names: Vec<&str> = live.iter().map(|scene| scene.name.as_str()).collect();
+        assert_eq!(names, ["Waves", "Twinkle", "Candle", "Lava Lamp", "Aurora", "Rain"]);
+        for scene in &live {
+            let live_scene = LiveScene::from_key(&scene.key).unwrap();
+            let option_keys: Vec<&str> = scene.color_options.iter().map(|option| option.key.as_str()).collect();
+            assert_eq!(option_keys, live_scene.color_scene_keys(), "{}", scene.name);
+            for key in option_keys {
+                assert!(live_scene_colors(key).len() > 1 || key == "ember", "{}: {key}", scene.name);
+            }
+            assert_eq!(scene.id, live_scene.strip_id());
+            assert!(start_scene(&strip(true, Value::Null), &scene.key).is_err(), "a live scene is not sent as one effect");
+            assert!(scene_effect(&scene.id, 50).is_none());
+        }
+        assert_eq!(scene_name("TapoController_LiveLavaLamp").as_deref(), Some("Lava Lamp"));
+        assert!(live_scene_colors("unknown").is_empty());
+        assert!(scenes().iter().filter(|scene| scene.group != SceneGroup::Live).all(|scene| scene.color_options.is_empty()));
+    }
+
+    #[test]
     fn a_surprise_runs_as_surprise() {
-        let surprise = started_design(&strip(true, Value::Null), &SceneChoice::Surprise([7; 16]));
+        let choice = SceneChoice::Design {
+            design: crate::surprise_generator::surprise(&[7; 16]),
+            id: SURPRISE_ID.to_string(),
+            name: SURPRISE_NAME.to_string(),
+        };
+        let surprise = started_design(&strip(true, Value::Null), &choice);
         assert_eq!((surprise.id.as_str(), surprise.name.as_str(), surprise.brightness), (SURPRISE_ID, "Surprise", 30));
         let view = build_segment_view(&strip(true, serde_json::to_value(&surprise).unwrap()));
         assert_eq!(view.effect_name.as_deref(), Some("Surprise"));
@@ -361,12 +510,13 @@ mod tests {
         let colors = [vec![[0, 100, 100, 0]; 25], vec![[240, 100, 60, 0]; 25]].concat();
         let saved = SavedScene {
             id: "0123456789abcdef".to_string(), name: "Mine".to_string(), saved_at: String::new(),
-            look: crate::segments::Look { colors, motion: SegmentEffectType::Chasing, speed: 7 },
+            settings: SceneSettings::Look(crate::segments::Look { colors, motion: SegmentEffectType::Chasing, speed: 7 }),
         };
         let mut raw = strip(true, Value::Null);
         for (segment_count, band_ends) in [(50, vec![24, 49]), (30, vec![14, 29]), (80, vec![39, 79])] {
             raw.segment_count = Some(segment_count);
-            let started = started_design(&raw, &SceneChoice::Saved(saved.clone()));
+            let choice = SceneChoice::Design { design: saved.settings.strip_design().unwrap(), id: saved.strip_id(), name: saved.name.clone() };
+            let started = started_design(&raw, &choice);
             assert_eq!(started.segments, Some(band_ends));
             assert_eq!(started.states, Some(vec![[0, 100, 100, 0], [240, 100, 60, 0]]));
             assert_eq!((started.id.as_str(), started.name.as_str()), ("TapoController_0123456789abcdef", "Mine"));
@@ -374,5 +524,31 @@ mod tests {
         }
         let shown = saved_scene(&saved);
         assert_eq!((shown.key.as_str(), shown.group, shown.colors.len()), ("saved:0123456789abcdef", SceneGroup::Mine, 50));
+    }
+
+    #[test]
+    fn three_evolving_scenes_with_their_choices() {
+        let evolving: Vec<Scene> = scenes().into_iter().filter(|scene| scene.group == SceneGroup::Evolving).collect();
+        let names: Vec<&str> = evolving.iter().map(|scene| scene.name.as_str()).collect();
+        assert_eq!(names, ["Sunrise", "Sunset", "Drift"]);
+        let choices: Vec<(&[u32], bool)> = evolving.iter().map(|scene| (scene.minute_choices.as_slice(), scene.can_turn_off_at_end)).collect();
+        assert_eq!(choices, [(&[10, 20, 30][..], false), (&[10, 20, 30][..], true), (&[][..], false)]);
+        for scene in &evolving {
+            assert!(start_scene(&strip(true, Value::Null), &scene.key).is_err(), "the app sends its steps");
+            assert!(scene.id.starts_with("TapoController_Evolving"));
+        }
+    }
+
+    #[test]
+    fn saved_live_and_evolving_scenes_are_shown_with_their_kind_and_main_colors() {
+        use crate::evolving_scenes::evolution::EvolvingSettings;
+        use crate::scene_descriptions::SceneKind;
+        let saved = |settings| SavedScene { id: "id".to_string(), name: "Mine".to_string(), saved_at: String::new(), settings };
+        let candle = saved_scene(&saved(SceneSettings::Live { scene: "live:candle".to_string(), colors: vec![[18, 100, 100, 0], [30, 100, 90, 0]] }));
+        assert_eq!((candle.description.kind, candle.colors.len()), (SceneKind::Live, 2));
+        assert!(start_scene(&strip(true, Value::Null), "saved:id").is_err());
+        let sunset = saved_scene(&saved(SceneSettings::Evolving(EvolvingSettings::Sunset { minutes: 10, turn_off_at_end: true })));
+        assert_eq!(sunset.description.kind, SceneKind::Evolving);
+        assert!(sunset.description.timing.unwrap().ends_with("then the strip turns off"));
     }
 }

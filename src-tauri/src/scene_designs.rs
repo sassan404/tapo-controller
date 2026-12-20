@@ -1,4 +1,5 @@
 //! Scenes that the app builds as designs: the extra scenes, surprises and saved scenes.
+use serde::{Deserialize, Serialize};
 use tapo::requests::{SegmentEffect, SegmentEffectType};
 
 use crate::device::RawSegmentData;
@@ -7,15 +8,28 @@ use crate::segments::{build_design, build_segment_view, spread_evenly, SegmentSt
 pub const SURPRISE_ID: &str = "TapoController_Surprise";
 pub const SURPRISE_NAME: &str = "Surprise";
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Layout {
     /// Blends each color into the next, and for `circulating` the last one back into the first.
     Gradient,
     /// Equal bands of plain color.
     Blocks,
+    /// One color per segment as it was saved, spread like `Blocks` over another number of segments.
+    Painted,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// How a surprise chose its colors.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorChoice {
+    NeighboringHues,
+    OppositeHues,
+    EvenlySpacedHues,
+    ShadesOfOneHue,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneDesign {
     /// Unscaled, and spread over the strip by the layout.
     pub colors: Vec<SegmentState>,
@@ -23,20 +37,23 @@ pub struct SceneDesign {
     pub motion: SegmentEffectType,
     /// 1 to 10, and ignored without a motion.
     pub speed: u8,
+    /// Only for a surprise.
+    #[serde(default)]
+    pub color_choice: Option<ColorChoice>,
 }
 
 impl SceneDesign {
     /// One color for each segment.
     pub fn segment_colors(&self, segment_count: usize) -> Vec<SegmentState> {
         match self.layout {
-            Layout::Blocks => spread_evenly(&self.colors, segment_count),
+            Layout::Blocks | Layout::Painted => spread_evenly(&self.colors, segment_count),
             Layout::Gradient => gradient(&self.colors, segment_count, self.motion == SegmentEffectType::Circulating),
         }
     }
 }
 
 /// Mixes two colors, taking the shorter way around the color wheel.
-fn blend(from: SegmentState, to: SegmentState, share: f32) -> SegmentState {
+pub fn blend(from: SegmentState, to: SegmentState, share: f32) -> SegmentState {
     let hue_step = (f32::from(to[0]) - f32::from(from[0]) + 540.0).rem_euclid(360.0) - 180.0;
     let hue = (f32::from(from[0]) + hue_step * share).rem_euclid(360.0).round() as u16 % 360;
     let mix = |part: usize| (f32::from(from[part]) + (f32::from(to[part]) - f32::from(from[part])) * share).round() as u16;
@@ -94,6 +111,7 @@ pub fn extra_scenes() -> Vec<ExtraScene> {
             layout,
             motion,
             speed,
+            color_choice: Option::None,
         },
     };
     vec![
@@ -120,46 +138,10 @@ pub fn extra_scenes() -> Vec<ExtraScene> {
     ]
 }
 
-/// Invents a scene from 16 random bytes: one hue, and 3 or 4 colors that suit it.
-/// Bytes 6 and 8 are not used, as a version 4 UUID fixes some of their bits.
-pub fn surprise(random_bytes: &[u8; 16]) -> SceneDesign {
-    use SegmentEffectType::*;
-    let base_hue = u16::from_le_bytes([random_bytes[0], random_bytes[1]]) % 360;
-    let color_count = 3 + usize::from(random_bytes[3] % 2);
-    // Neighboring hues, opposite hues, three evenly spaced hues, or shades of one hue
-    let hue_offsets: [u16; 4] = match random_bytes[2] % 4 {
-        0 => [0, 25, 50, 335],
-        1 => [0, 180, 20, 200],
-        2 => [0, 120, 240, 20],
-        _ => [0, 8, 352, 4],
-    };
-    let is_shades = random_bytes[2] % 4 == 3;
-    let saturation_bytes = [random_bytes[4], random_bytes[5], random_bytes[7], random_bytes[9]];
-    let brightness_bytes = [random_bytes[10], random_bytes[11], random_bytes[12], random_bytes[13]];
-    let colors = (0..color_count)
-        .map(|index| {
-            // Shades differ mostly in brightness, so that they stay apart
-            let brightness = if is_shades { [100, 65, 85, 60][index] } else { 60 + u16::from(brightness_bytes[index]) % 41 };
-            [(base_hue + hue_offsets[index]) % 360, 60 + u16::from(saturation_bytes[index]) % 41, brightness, 0]
-        })
-        .collect();
-    // Mostly calm motions or none, and sometimes a livelier one. Never flicker.
-    let motion = match random_bytes[14] % 12 {
-        0..=2 => Breathe,
-        3..=5 => Circulating,
-        6..=8 => None,
-        9 => Bloom,
-        10 => Chasing,
-        _ => Stacking,
-    };
-    SceneDesign { colors, layout: Layout::Gradient, motion, speed: 1 + random_bytes[15] % 5 }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{json, Value};
-    use std::collections::HashSet;
 
     fn hue_distance(first: u16, second: u16) -> u16 {
         let difference = first.abs_diff(second) % 360;
@@ -167,7 +149,7 @@ mod tests {
     }
 
     fn design(colors: &[SegmentState], layout: Layout, motion: SegmentEffectType) -> SceneDesign {
-        SceneDesign { colors: colors.to_vec(), layout, motion, speed: 3 }
+        SceneDesign { colors: colors.to_vec(), layout, motion, speed: 3, color_choice: None }
     }
 
     #[test]
@@ -224,46 +206,6 @@ mod tests {
         }
         let gradients = scenes.iter().filter(|scene| scene.design.layout == Layout::Gradient).count();
         assert_eq!(gradients, 18);
-    }
-
-    fn many_random_bytes() -> impl Iterator<Item = [u8; 16]> {
-        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
-        (0..5000).map(move |_| {
-            let mut bytes = [0; 16];
-            for byte in &mut bytes {
-                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-                *byte = (seed >> 56) as u8;
-            }
-            bytes
-        })
-    }
-
-    #[test]
-    fn surprises_are_always_valid_and_never_flicker() {
-        let mut motions = HashSet::new();
-        let mut hues = HashSet::new();
-        for bytes in many_random_bytes().chain([[0; 16], [255; 16]]) {
-            let scene = surprise(&bytes);
-            assert!((3..=4).contains(&scene.colors.len()), "{scene:?}");
-            assert!(scene.colors.iter().all(|&[hue, saturation, brightness, _]|
-                hue < 360 && (60..=100).contains(&saturation) && (60..=100).contains(&brightness)), "{scene:?}");
-            assert_ne!(scene.motion, SegmentEffectType::Flicker);
-            assert!((1..=5).contains(&scene.speed), "{scene:?}");
-            assert_eq!(scene, surprise(&bytes));
-            motions.insert(format!("{:?}", scene.motion));
-            hues.insert(scene.colors[0][0]);
-        }
-        assert_eq!(motions.len(), 6, "{motions:?}");
-        assert!(hues.len() > 300);
-    }
-
-    #[test]
-    fn calm_motions_come_most_often() {
-        let calm = many_random_bytes()
-            .filter(|bytes| matches!(surprise(bytes).motion,
-                SegmentEffectType::Breathe | SegmentEffectType::Circulating | SegmentEffectType::None))
-            .count();
-        assert!(calm > 3000, "{calm}");
     }
 
     fn strip(brightness: u8, segment_count: Value) -> RawSegmentData {

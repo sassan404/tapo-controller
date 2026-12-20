@@ -34,8 +34,11 @@
 - **Undo** - Take back up to 50 strokes with a button or Ctrl+Z
 - **Scenes** - Start the 72 built-in scenes of the Tapo app with one click, at the current brightness (L920/L930)
 - **Extra Scenes** - 20 more scenes from the app, such as Lava, Northern Lights and Confetti, built as smooth gradients or blocks of color (L920/L930)
-- **Surprise Me** - Let the app invent a scene of colors that suit each other, with a gentle motion most of the time (L920/L930)
-- **My Scenes** - Save what the strip shows under a name, then start, rename or delete it; saved scenes fit strips with any number of segments (L920/L930)
+- **Surprise Me** - Let the app invent a strip, evolving or live scene of colors that suit each other, with a gentle motion most of the time; advanced options choose the kind, how the colors are chosen or a color to build on, the motion, a speed range and calm or vivid colors (L920/L930)
+- **Live Scenes** - Waves, Twinkle, Candle, Lava Lamp, Aurora and Rain, which the app draws a few times per second in the colors of another scene, gently and within the flash limit, and which stop with Stop or when the window closes, leaving their last frame on the strip (L920/L930)
+- **Evolving Scenes** - Sunrise and Sunset over 10, 20 or 30 minutes, Sunset optionally turning the strip off at the end, and Drift, which moves to a neighboring palette every 2 minutes with a slow breathe (L920/L930)
+- **Scene Explanations** - A card above the scenes says what runs now or what you just picked: its colors by name, how they are spread over the strip, its motion and speed, and for a surprise how its colors were chosen (L920/L930)
+- **My Scenes** - Save what the strip shows, a surprise, or a live or evolving scene with its settings under a name, then start, rename or delete it; saved scenes fit strips with any number of segments and also give colors to the music (L920/L930)
 - **Scenes to Designs** - Turn a running scene into a still design to paint on, or a color cycle into one that keeps its motion (L920/L930)
 - **Motions** - Make the painted design flicker, breathe, circulate, chase, bloom or stack at 10 speeds (L920/L930)
 - **Music** - Lights that follow what this computer plays or a microphone hears, in four styles and the colors of a scene, your design or one of your saved scenes, with a calibrated light delay (L920/L930)
@@ -133,6 +136,16 @@ The app listens only between Start and Stop, shows *Listening* or *Microphone on
 
 While the music plays, the app sends only the newest frame, never more than one at a time, and limits large brightness changes on a quarter of the strip or more to 3 flashes per second. Stop, quitting from the tray and signing out bring back what the strip showed before. Painting, a color, a scene, the power, the tray or a schedule stops the music instead, and the brightness slider dims it. If the strip cannot be reached for 30 seconds, the music stops and says so.
 
+### Live and Evolving Scenes
+
+The **Live** group of the Scenes tab has scenes that the app works out itself, 4 times per second: **Waves**, **Twinkle**, **Candle**, **Lava Lamp**, **Aurora** and **Rain**. The card above the scenes lets you pick their colors from a few other scenes, and remembers your choice. The L930 jumps from one frame to the next instead of fading, so the scenes move slowly and change each segment only a little per frame, and they keep within the same flash limit as the music.
+
+The **Evolving** group has scenes that the app changes every few seconds or minutes, while the strip runs each step's own motion in between. **Sunrise** goes from dim deep red to bright warm white, and **Sunset** the other way, over 10, 20 or 30 minutes in steps of 10 seconds that are too small to notice, and then stay. Sunset can turn the strip off at the end. **Drift** moves to a neighboring palette every 2 minutes, with a slow breathe, and goes around again.
+
+Only one thing plays on a strip at a time: a live or evolving scene replaces music, a show or another live scene, and the other way round. Painting, a color, a scene, the power, the tray or a schedule stops it, and the brightness slider dims it while it runs. **Stop**, closing the window to the tray and quitting stop it too, and the strip keeps the last frame as a still design that you can paint. Minimizing the window keeps it running.
+
+**Save this look** keeps a running live or evolving scene with its settings, and a surprise as it was made, also while it runs, so that it starts the same way again. Otherwise it keeps what the strip shows. Saved scenes are kept in `data/scenes.json` in the app data folder. Since this version the file also has the kind of each scene; a file from an earlier version is read as it is and written in the new form at the next change.
+
 ### Light Shows
 
 The **Show** tab plays a song with lights timed to it.
@@ -206,6 +219,8 @@ tapo-controller/
 │   │   ├── session.rs     # Renews expired sessions, stops after a refused login
 │   │   ├── scenes.rs      # Lists and starts the built-in scenes
 │   │   ├── segments.rs    # Converts segment data, paints and moves segments
+│   │   ├── live_scenes/   # Live scenes drawn by the app, through the frame output of music/
+│   │   ├── evolving_scenes/ # Evolving scenes: steps, timing and sending them
 │   │   ├── music/         # Sound input and analysis, beats, styles, fast frame output, flash limit, restoring the lights
 │   │   ├── show/          # Light shows, Beat Saber maps, automatic shows, saved shows, MIDI notes and playing
 │   │   ├── storage.rs     # JSON persistence (devices, presets, schedules)

@@ -4,12 +4,10 @@ use tauri::async_runtime::spawn_blocking;
 use serde::{Deserialize, Serialize};
 use tapo::requests::SegmentEffectType;
 use log::error;
-use uuid::Uuid;
 
 use crate::device::{connect_device, connect_saved_strips, ConnectReason, DeviceManager, TapoDevice, DeviceInfo};
-use crate::saved_scenes::{SceneLibrary, SAVED_SCENE_KEY_PREFIX};
-use crate::scenes::{saved_scene, scenes, Scene, SceneChoice, SURPRISE_KEY};
-use crate::segments::read_look;
+use crate::saved_scenes::SceneLibrary;
+use crate::scenes::{saved_scene, scenes, Scene};
 use crate::segments::{build_segment_view, PaintedSegment, SegmentView};
 use crate::session::{StripStates, StripStatus};
 use crate::storage::{Storage, Preset, Schedule, SavedDevice};
@@ -72,19 +70,6 @@ pub struct MotionRequest {
 
 #[derive(Deserialize)]
 pub struct StartPaintingRequest {
-    ip: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct StartSceneRequest {
-    /// The key of a listed or saved scene, or `surprise`.
-    key: String,
-    ip: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct SaveSceneRequest {
-    name: String,
     ip: Option<String>,
 }
 
@@ -489,56 +474,8 @@ pub fn list_scenes() -> Vec<Scene> {
 }
 
 #[tauri::command]
-pub async fn start_scene(
-    req: StartSceneRequest,
-    devices: State<'_, DeviceManager>,
-    library: State<'_, SceneLibraryState>,
-) -> Result<SuccessResponse, String> {
-    let choice = if req.key == SURPRISE_KEY {
-        SceneChoice::Surprise(*Uuid::new_v4().as_bytes())
-    } else if let Some(id) = req.key.strip_prefix(SAVED_SCENE_KEY_PREFIX) {
-        SceneChoice::Saved(library.0.load(id)?)
-    } else {
-        SceneChoice::Listed(req.key)
-    };
-    let connected_devices = devices.read().await;
-    let device = if let Some(ref ip) = req.ip {
-        connected_devices.get(ip)
-    } else {
-        connected_devices.values().next()
-    };
-
-    match device {
-        Some(device) => {
-            device.start_scene(&choice).await?;
-            Ok(SuccessResponse { success: true })
-        }
-        None => Err("Not connected to device".to_string()),
-    }
-}
-
-#[tauri::command]
 pub fn list_saved_scenes(library: State<'_, SceneLibraryState>) -> Result<Vec<Scene>, String> {
     Ok(library.0.list()?.iter().map(saved_scene).collect())
-}
-
-/// Reads the strip and saves what it shows under this name.
-#[tauri::command]
-pub async fn save_scene(
-    req: SaveSceneRequest,
-    devices: State<'_, DeviceManager>,
-    library: State<'_, SceneLibraryState>,
-) -> Result<Scene, String> {
-    let connected_devices = devices.read().await;
-    let device = match req.ip {
-        Some(ref ip) => connected_devices.get(ip),
-        None => connected_devices.values().next(),
-    }.ok_or("Not connected to device")?;
-    if device.live_output.status().running {
-        return Err("Stop the music to save this look".to_string());
-    }
-    let look = read_look(&device.get_raw_segment_data().await?)?;
-    Ok(saved_scene(&library.0.save(&req.name, look)?))
 }
 
 #[tauri::command]

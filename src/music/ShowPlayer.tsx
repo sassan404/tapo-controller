@@ -237,7 +237,7 @@ export function ShowPlayer({ ip }: { ip: string }) {
                   <Play size={14} /> Play
                 </button>
               )}
-              <button type="button" onClick={() => run('stop_show', { req: { ip } })} disabled={!live.running && position === null}
+              <button type="button" onClick={() => run('stop_show', { req: { ip } })} disabled={!live.musicRunning && position === null}
                 className={`${buttonClassName} bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700`}>
                 <Square size={14} /> Stop
               </button>
@@ -257,7 +257,7 @@ export function ShowPlayer({ ip }: { ip: string }) {
         )}
 
         {error && <p role="alert" className="text-xs text-red-400 break-words">{error}</p>}
-        {!live.running && live.message && <p role="status" className="text-xs text-amber-400">{live.message}</p>}
+        {!live.running && live.musicMessage && <p role="status" className="text-xs text-amber-400">{live.musicMessage}</p>}
       </section>
       {show && (
         <ShowEditor version={version} isPlaying={isPlaying} heardSeconds={heardSeconds} onSeek={seekTo}

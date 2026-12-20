@@ -3,9 +3,65 @@ use serde::Serialize;
 use tokio::sync::{Mutex, MutexGuard};
 
 use super::earlier_lights::{lit_view, restore_lights, StripAccess, StripWrite};
-use super::frame::Frame;
+use super::frame::{Frame, LIVE_DESIGN_ID, LIVE_DESIGN_NAME};
 use crate::device::RawSegmentData;
+use crate::scene_settings::{SceneOptions, SceneSettings};
 use crate::scenes::SceneEffect;
+use crate::segments::SegmentView;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputKind {
+    /// Music, a light show or the light delay click. Stopping brings the earlier lights back.
+    Music,
+    /// A live or evolving scene. Stopping keeps the last frame.
+    Scene,
+}
+
+/// Which scene of the app runs, by the key the interface knows it by, and what was chosen for it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RunningScene {
+    pub key: String,
+    pub options: SceneOptions,
+}
+
+/// What an output shows, as the strip and the interface name it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputLabel {
+    pub kind: OutputKind,
+    /// The strip reports this id while the output runs, and after a scene stops.
+    pub id: String,
+    pub name: String,
+    pub scene: Option<RunningScene>,
+    /// What saving the running scene keeps.
+    pub settings: Option<SceneSettings>,
+    /// Whether the strip turns off when the scene ends by itself.
+    pub turns_off_at_end: bool,
+}
+
+impl OutputLabel {
+    pub fn music() -> Self {
+        Self {
+            kind: OutputKind::Music,
+            id: LIVE_DESIGN_ID.to_string(),
+            name: LIVE_DESIGN_NAME.to_string(),
+            scene: None,
+            settings: None,
+            turns_off_at_end: false,
+        }
+    }
+
+    /// Names the view of a frame after this output.
+    pub fn label_view(&self, mut view: SegmentView) -> SegmentView {
+        view.effect_id = Some(self.id.clone());
+        view.effect_name = Some(self.name.clone());
+        view.save_problem = Some(match self.kind {
+            OutputKind::Music => "Music is playing".to_string(),
+            OutputKind::Scene => "A scene of the app is running".to_string(),
+        });
+        view
+    }
+}
 
 #[derive(Clone)]
 struct RunningOutput {
@@ -14,6 +70,7 @@ struct RunningOutput {
     earlier_lights: RawSegmentData,
     overall_brightness: u8,
     needs_turning_on: bool,
+    label: OutputLabel,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -21,6 +78,10 @@ pub struct LiveOutputStatus {
     pub running: bool,
     /// Why the last output stopped, if the user should know.
     pub message: String,
+    /// Of the running output, or else of the last one.
+    pub kind: Option<OutputKind>,
+    /// Only while a scene of the app runs.
+    pub scene: Option<RunningScene>,
 }
 
 #[derive(Default)]
@@ -28,6 +89,7 @@ struct State {
     running: Option<RunningOutput>,
     last_id: u64,
     message: String,
+    last_kind: Option<OutputKind>,
 }
 
 pub struct StartedOutput {
@@ -56,12 +118,12 @@ impl LiveOutput {
         change_guard
     }
 
-    /// Like `begin_change`, but brings the earlier lights back first, as switching the strip off
-    /// and on again would otherwise show the last frame of the music.
+    /// Like `begin_change`, but brings the earlier lights of the music back first, as switching the
+    /// strip off and on again would otherwise show its last frame. A live scene keeps it.
     pub async fn begin_power_change(&self, strip: &impl StripAccess) -> MutexGuard<'_, ()> {
         let change_guard = self.change_lock.lock().await;
         if self.status().running {
-            self.restore(strip, "Stopped, because the power was switched.").await;
+            self.end(strip, "Stopped, because the power was switched.").await;
         }
         change_guard
     }
@@ -79,19 +141,21 @@ impl LiveOutput {
         }
     }
 
-    /// Remembers the lights, or keeps the remembered ones when another output is running.
-    pub async fn start(&self, strip: &impl StripAccess) -> Result<StartedOutput, String> {
+    /// Remembers the lights, or keeps the remembered ones when music is running. After a live
+    /// scene, its last frame counts as the earlier lights.
+    pub async fn start(&self, strip: &impl StripAccess, label: OutputLabel) -> Result<StartedOutput, String> {
         let _change_guard = self.change_lock.lock().await;
         let running = self.state.lock().unwrap().running.clone();
         let running = match running {
-            Some(running) => running,
-            None => {
+            Some(running) if running.label.kind == OutputKind::Music => RunningOutput { label, ..running },
+            _ => {
                 let earlier_lights = strip.read().await?;
                 RunningOutput {
                     id: 0,
                     overall_brightness: lit_view(&earlier_lights).brightness.clamp(1, 100),
                     needs_turning_on: !earlier_lights.device.device_on,
                     earlier_lights,
+                    label,
                 }
             }
         };
@@ -103,6 +167,7 @@ impl LiveOutput {
         let mut state = self.state.lock().unwrap();
         state.last_id += 1;
         state.message.clear();
+        state.last_kind = Some(running.label.kind);
         let id = state.last_id;
         state.running = Some(RunningOutput { id, ..running.clone() });
         Ok(StartedOutput { id, segment_count, earlier_lights: running.earlier_lights.clone() })
@@ -125,7 +190,12 @@ impl LiveOutput {
         let Some(overall_brightness) = self.overall_brightness(id) else {
             return Ok(None);
         };
-        strip.write(StripWrite::Effect(SceneEffect::Segment(frame.design(overall_brightness)?))).await?;
+        let label = self.state.lock().unwrap().running.as_ref().map(|running| running.label.clone());
+        let design = match label {
+            Some(label) => frame.design(overall_brightness)?.with_id(&label.id).with_name(&label.name),
+            None => return Ok(None),
+        };
+        strip.write(StripWrite::Effect(SceneEffect::Segment(design))).await?;
 
         let needs_turning_on = self.state.lock().unwrap().running.as_ref().is_some_and(|running| running.needs_turning_on);
         if needs_turning_on {
@@ -137,10 +207,53 @@ impl LiveOutput {
         Ok(Some(overall_brightness))
     }
 
-    /// Stops the music and gives the lights back.
+    /// Stops the music and gives the lights back, or stops a scene and keeps its last frame.
     pub async fn stop(&self, strip: &impl StripAccess) {
         let _change_guard = self.change_lock.lock().await;
-        self.restore(strip, "").await;
+        self.end(strip, "").await;
+    }
+
+    /// Stops a scene of the app and keeps its last frame, but leaves music playing.
+    pub async fn stop_scene(&self) {
+        let _change_guard = self.change_lock.lock().await;
+        if self.running_kind() == Some(OutputKind::Scene) {
+            self.finish("");
+        }
+    }
+
+    /// For a source that has ended: music gives the lights back, and a scene keeps its last frame or
+    /// turns the strip off.
+    pub async fn finish_source(&self, strip: &impl StripAccess, id: u64) {
+        let _change_guard = self.change_lock.lock().await;
+        if self.overall_brightness(id).is_none() {
+            return;
+        }
+        let turns_off = self.state.lock().unwrap().running.as_ref().is_some_and(|running| running.label.turns_off_at_end);
+        if !turns_off {
+            let message = if self.running_kind() == Some(OutputKind::Scene) { "Finished." } else { "" };
+            return self.end(strip, message).await;
+        }
+        match strip.write(StripWrite::Off).await {
+            Ok(()) => self.finish("Finished, and the strip was turned off."),
+            Err(error) => self.finish(&format!("The strip could not be turned off at the end: {error}")),
+        }
+    }
+
+    /// What saving the running scene keeps, or `None` for music.
+    pub fn running_settings(&self) -> Option<SceneSettings> {
+        self.state.lock().unwrap().running.as_ref().and_then(|running| running.label.settings.clone())
+    }
+
+    fn running_kind(&self) -> Option<OutputKind> {
+        self.state.lock().unwrap().running.as_ref().map(|running| running.label.kind)
+    }
+
+    /// Needs the change lock.
+    async fn end(&self, strip: &impl StripAccess, message: &str) {
+        match self.running_kind() {
+            Some(OutputKind::Scene) => self.finish(message),
+            _ => self.restore(strip, message).await,
+        }
     }
 
     /// Stops this output without touching the strip.
@@ -153,7 +266,12 @@ impl LiveOutput {
 
     pub fn status(&self) -> LiveOutputStatus {
         let state = self.state.lock().unwrap();
-        LiveOutputStatus { running: state.running.is_some(), message: state.message.clone() }
+        LiveOutputStatus {
+            running: state.running.is_some(),
+            message: state.message.clone(),
+            kind: state.running.as_ref().map(|running| running.label.kind).or(state.last_kind),
+            scene: state.running.as_ref().and_then(|running| running.label.scene.clone()),
+        }
     }
 
     /// Needs the change lock. The output counts as running until the lights are back.
@@ -195,7 +313,7 @@ mod tests {
         let earlier = strip_data(device_on, 2700, Value::Null, Value::Null);
         let strip = FakeStrip::new(earlier.clone());
         let output = LiveOutput::default();
-        let started = output.start(&strip).await.unwrap();
+        let started = output.start(&strip, OutputLabel::music()).await.unwrap();
         assert_eq!(started.segment_count, 50);
         assert_eq!(output.write_frame(&strip, started.id, &red_frame()).await, Ok(Some(60)));
         assert!(output.status().running);
@@ -207,7 +325,7 @@ mod tests {
         let (strip, output, id, earlier) = playing(true).await;
         output.stop(&strip).await;
         assert_eq!(build_segment_view(&strip.raw()), build_segment_view(&earlier));
-        assert_eq!(output.status(), LiveOutputStatus { running: false, message: String::new() });
+        assert_eq!(output.status(), LiveOutputStatus { running: false, message: String::new(), kind: Some(OutputKind::Music), scene: None });
         assert_eq!(output.write_frame(&strip, id, &red_frame()).await, Ok(None));
     }
 
@@ -255,7 +373,7 @@ mod tests {
     #[tokio::test]
     async fn a_new_output_keeps_the_first_earlier_lights() {
         let (strip, output, first_id, earlier) = playing(true).await;
-        let second = output.start(&strip).await.unwrap();
+        let second = output.start(&strip, OutputLabel::music()).await.unwrap();
         assert_eq!(output.write_frame(&strip, first_id, &red_frame()).await, Ok(None));
         assert_eq!(output.write_frame(&strip, second.id, &red_frame()).await, Ok(Some(60)));
         output.stop(&strip).await;
@@ -268,7 +386,7 @@ mod tests {
         let earlier = strip_data(false, 0, serde_json::to_value(design).unwrap(), Value::Null);
         let strip = FakeStrip::new(earlier.clone());
         let output = LiveOutput::default();
-        let started = output.start(&strip).await.unwrap();
+        let started = output.start(&strip, OutputLabel::music()).await.unwrap();
         assert_eq!(output.write_frame(&strip, started.id, &red_frame()).await, Ok(Some(40)));
         output.stop(&strip).await;
         assert_eq!(lit_view(&strip.raw()), lit_view(&earlier));
@@ -280,7 +398,150 @@ mod tests {
         let (strip, output, id, _) = playing(true).await;
         let write_count = strip.writes.lock().unwrap().len();
         output.give_up(id, "lost").await;
-        assert_eq!(output.status(), LiveOutputStatus { running: false, message: "lost".to_string() });
+        assert_eq!(output.status(), LiveOutputStatus { running: false, message: "lost".to_string(), kind: Some(OutputKind::Music), scene: None });
         assert_eq!(strip.writes.lock().unwrap().len(), write_count);
+    }
+
+    fn live_scene_label() -> OutputLabel {
+        OutputLabel {
+            kind: OutputKind::Scene,
+            id: "TapoController_LiveWaves".to_string(),
+            name: "Waves".to_string(),
+            scene: Some(RunningScene {
+                key: "live:waves".to_string(),
+                options: SceneOptions { colors: Some("deep_ocean".to_string()), ..SceneOptions::default() },
+            }),
+            settings: Some(SceneSettings::Live { scene: "live:waves".to_string(), colors: vec![[240, 100, 70, 0]] }),
+            turns_off_at_end: false,
+        }
+    }
+
+    fn blue_frame() -> Frame {
+        Frame::still(vec![[240, 100, 70, 0]; 50])
+    }
+
+    /// A white strip that shows one frame of a live scene.
+    async fn showing_a_live_scene() -> (FakeStrip, LiveOutput, u64) {
+        let strip = FakeStrip::new(strip_data(true, 2700, Value::Null, Value::Null));
+        let output = LiveOutput::default();
+        let started = output.start(&strip, live_scene_label()).await.unwrap();
+        assert_eq!(output.write_frame(&strip, started.id, &blue_frame()).await, Ok(Some(60)));
+        (strip, output, started.id)
+    }
+
+    /// The strip still shows the last frame, as a still design that can be painted.
+    fn assert_keeps_the_last_frame(strip: &FakeStrip, write_count: usize) {
+        assert_eq!(strip.writes.lock().unwrap().len(), write_count, "nothing more was sent");
+        let view = build_segment_view(&strip.raw());
+        assert_eq!((view.effect_id.as_deref(), view.effect_name.as_deref()), (Some("TapoController_LiveWaves"), Some("Waves")));
+        assert_eq!(view.design.unwrap()[0], crate::segments::SegmentColor::Color { hue: 240, saturation: 100, brightness: 70 });
+        assert!(!view.animated);
+    }
+
+    #[tokio::test]
+    async fn a_live_scene_is_named_and_reported_while_it_runs() {
+        let (strip, output, _) = showing_a_live_scene().await;
+        let status = output.status();
+        assert_eq!((status.running, status.kind), (true, Some(OutputKind::Scene)));
+        assert_eq!(status.scene.unwrap().options.colors.as_deref(), Some("deep_ocean"));
+        let view = live_scene_label().label_view(blue_frame().view(60));
+        assert_eq!(view.effect_name.as_deref(), Some("Waves"));
+        assert_eq!(view.save_problem.as_deref(), Some("A scene of the app is running"));
+        assert_keeps_the_last_frame(&strip, 1);
+    }
+
+    #[tokio::test]
+    async fn every_way_of_stopping_a_live_scene_keeps_its_last_frame() {
+        type Stop = for<'test> fn(&'test FakeStrip, &'test LiveOutput) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'test>>;
+        let stops: [(&str, Stop); 4] = [
+            ("stop", |strip, output| Box::pin(output.stop(strip))),
+            ("stop only a scene", |_, output| Box::pin(output.stop_scene())),
+            ("power", |strip, output| Box::pin(async move { drop(output.begin_power_change(strip).await) })),
+            ("other change", |_, output| Box::pin(async move { drop(output.begin_change().await) })),
+        ];
+        for (name, stop) in stops {
+            let (strip, output, id) = showing_a_live_scene().await;
+            stop(&strip, &output).await;
+            assert!(!output.status().running, "{name}");
+            assert_eq!(output.status().kind, Some(OutputKind::Scene), "{name}");
+            assert_keeps_the_last_frame(&strip, 1);
+            assert_eq!(output.write_frame(&strip, id, &red_frame()).await, Ok(None), "{name}");
+        }
+        let (strip, output, id) = showing_a_live_scene().await;
+        output.give_up(id, "lost").await;
+        assert_keeps_the_last_frame(&strip, 1);
+    }
+
+    #[tokio::test]
+    async fn stopping_live_scenes_leaves_music_playing() {
+        let (strip, output, id, _) = playing(true).await;
+        output.stop_scene().await;
+        assert!(output.status().running);
+        assert_eq!(output.write_frame(&strip, id, &red_frame()).await, Ok(Some(60)));
+    }
+
+    #[tokio::test]
+    async fn one_output_per_strip_and_music_after_a_live_scene_gives_back_its_last_frame() {
+        // Music, then a live scene: the music's frames are refused
+        let (strip, output, music_id, _) = playing(true).await;
+        let live = output.start(&strip, live_scene_label()).await.unwrap();
+        assert_eq!(output.write_frame(&strip, music_id, &red_frame()).await, Ok(None));
+        assert_eq!(output.write_frame(&strip, live.id, &blue_frame()).await, Ok(Some(60)));
+        assert_eq!(output.status().kind, Some(OutputKind::Scene));
+
+        // Then music again: stopping it brings back the live scene's last frame, not the white
+        let music = output.start(&strip, OutputLabel::music()).await.unwrap();
+        assert_eq!(output.write_frame(&strip, live.id, &blue_frame()).await, Ok(None));
+        assert_eq!(output.write_frame(&strip, music.id, &red_frame()).await, Ok(Some(60)));
+        let write_count = strip.writes.lock().unwrap().len();
+        output.stop(&strip).await;
+        let view = build_segment_view(&strip.raw());
+        assert_eq!(view.effect_name.as_deref(), Some("Waves"));
+        assert!(strip.writes.lock().unwrap().len() > write_count);
+
+        // A live scene that replaces another one
+        let first = output.start(&strip, live_scene_label()).await.unwrap();
+        let second = output.start(&strip, live_scene_label()).await.unwrap();
+        assert_eq!(output.write_frame(&strip, first.id, &blue_frame()).await, Ok(None));
+        assert_eq!(output.write_frame(&strip, second.id, &blue_frame()).await, Ok(Some(60)));
+    }
+
+    #[tokio::test]
+    async fn a_scene_that_ends_keeps_its_last_frame_or_turns_the_strip_off() {
+        let (strip, output, id) = showing_a_live_scene().await;
+        output.finish_source(&strip, id).await;
+        assert_eq!((output.status().running, output.status().message.as_str()), (false, "Finished."));
+        assert_keeps_the_last_frame(&strip, 1);
+
+        let strip = FakeStrip::new(strip_data(true, 2700, Value::Null, Value::Null));
+        let output = LiveOutput::default();
+        let started = output.start(&strip, OutputLabel { turns_off_at_end: true, ..live_scene_label() }).await.unwrap();
+        output.write_frame(&strip, started.id, &blue_frame()).await.unwrap();
+        output.finish_source(&strip, started.id).await;
+        assert!(!output.status().running);
+        assert!(matches!(strip.writes.lock().unwrap()[..], [StripWrite::Effect(_), StripWrite::Off]));
+        assert!(!strip.raw().device.device_on);
+        // Switched on again, the strip shows the last step
+        assert_eq!(lit_view(&strip.raw()).effect_name.as_deref(), Some("Waves"));
+
+        // An ended source of an output that was replaced meanwhile changes nothing
+        output.finish_source(&strip, started.id).await;
+        assert_eq!(strip.writes.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_running_scene_can_be_saved_but_music_cannot() {
+        let (_, output, _) = showing_a_live_scene().await;
+        assert!(matches!(output.running_settings(), Some(SceneSettings::Live { .. })));
+        let (_, output, _, _) = playing(true).await;
+        assert_eq!(output.running_settings(), None);
+    }
+
+    #[tokio::test]
+    async fn the_brightness_slider_dims_a_live_scene_that_keeps_running() {
+        let (strip, output, id) = showing_a_live_scene().await;
+        assert!(output.begin_dimming(30).await.is_none());
+        assert!(output.status().running);
+        assert_eq!(output.write_frame(&strip, id, &blue_frame()).await, Ok(Some(30)));
     }
 }

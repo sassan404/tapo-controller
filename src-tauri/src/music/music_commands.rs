@@ -10,7 +10,7 @@ use super::click_player::ClickPlayer;
 use super::color_sets::{color_sets, palette, ColorSet};
 use super::light_delay::{ClickFlashes, LightDelays, MAXIMUM_LIGHT_DELAY_MILLISECONDS};
 use super::live_music::{MusicChoices, MusicSettings, MusicSource};
-use super::live_output::LiveOutputStatus;
+use super::live_output::{LiveOutputStatus, OutputLabel};
 use super::live_session::{live_output_status, start_live_session, stop_live_session};
 use super::sound_analysis::SoundLevels;
 use super::sound_devices::{list_microphones, Microphone};
@@ -115,7 +115,7 @@ pub async fn start_music(req: StartMusicRequest, app: AppHandle) -> Result<(), S
     }
 
     let (source_app, ip) = (app.clone(), req.ip.clone());
-    start_live_session(&app, &ip, move |started| {
+    start_live_session(&app, &ip, OutputLabel::music(), move |started| {
         let saved_scenes = source_app.state::<SceneLibraryState>().0.list().unwrap_or_default();
         let palette = palette(&req.settings.colors, started.segment_count, &started.earlier_lights, &saved_scenes)?;
         let choices = Arc::new(Mutex::new(MusicChoices {
@@ -163,7 +163,7 @@ pub async fn start_calibration(req: StripRequest, app: AppHandle) -> Result<(), 
     let click_player = spawn_blocking(move || ClickPlayer::start(move |heard_at| {
         *click_time.lock().unwrap() = Some(Instant::from_std(heard_at));
     })).await.map_err(|error| error.to_string())??;
-    start_live_session(&app, &req.ip, |started| Ok(ClickFlashes::new(last_click, Some(click_player), started.segment_count)), |_| {}).await
+    start_live_session(&app, &req.ip, OutputLabel::music(), |started| Ok(ClickFlashes::new(last_click, Some(click_player), started.segment_count)), |_| {}).await
 }
 
 #[tauri::command]
