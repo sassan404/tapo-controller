@@ -136,12 +136,19 @@ The panel shows what is on the strip, whatever tab is open: the live strip, its 
 
 - **What it describes:** scenes, surprises, painted designs, plain colors and whites, music with its style and what it listens to, a show with its song and position, the light delay test, and the step and time left of Sunrise, Sunset and Drift. An effect that the app does not know has the strip's name for it and *Started outside this app*. A built-in scene looks the same whether this app or the phone app started it, so the panel only shows its name.
 - **Off, unreachable or login refused:** the panel says so and shows the last known look dimmed. It recovers by itself when the strip answers again.
-- **Power** and **Brightness** are only here. **Stop** shows while the app runs something. **Save** keeps the look as a scene, or says why it cannot. **Adjust** opens the colors, the length and the turning off of the running scene, or the tab of the music or show.
+- **Power** and **Brightness** are only here. **Stop** shows while the app runs something. **Save** keeps the look as a scene, or says why it cannot. **Adjust** opens the colors, the length and the turning off of the running scene, or the settings of the music or show in the Studio.
 - **Layout:** the panel stays on top while the tab scrolls, and moves to the left from 1100 pixels of width. In a window below 640 pixels of width or 650 of height it is one line, which opens when you click it and stays as you leave it.
+
+### Gallery and Studio
+
+An open strip has two tabs under the panel:
+
+- **Gallery** has everything that is ready to start: **Surprise me**, your scenes, your saved shows and all other scenes. **Play** starts a saved show, and **Edit** opens a copy of it in the Studio.
+- **Studio** has the tools to make or tune a look: **Color** for one color or white, **Paint** for the segments and their motion, **Music**, and **Show** for light shows and their editor. It opens with the tool that you used last.
 
 ### Music
 
-Open a strip and choose the **Music** tab. Everything is preselected, so **Start** works at once:
+Open a strip and choose **Music** in the **Studio**. Everything is preselected, so **Start** works at once:
 
 - **Listen to** *This computer* hears what the default output plays, and follows it when you switch outputs. *Room* uses a microphone, which you can choose under **More**.
 - **Style** *Pulse* brightens the colors on the beat and fades them until the next. *Level* fills the strip from the center as the music gets louder. *Flow* lets the colors drift, faster with livelier music. *Spectrum* shows the bass at one end and high sounds at the other.
@@ -158,7 +165,7 @@ While the music plays, the app sends only the newest frame, never more than one 
 
 ### Ever-changing Scenes and Scenes Over Time
 
-The **Ever-changing** group of the Scenes tab has scenes that the app works out itself, 4 times per second: **Waves**, **Twinkle**, **Candle**, **Lava Lamp**, **Aurora** and **Rain**. **Adjust** in the panel lets you pick their colors from a few other scenes, and the app remembers your choice. The L930 jumps from one frame to the next instead of fading, so the scenes move slowly and change each segment only a little per frame, and they keep within the same flash limit as the music.
+The **Ever-changing** group of the Gallery has scenes that the app works out itself, 4 times per second: **Waves**, **Twinkle**, **Candle**, **Lava Lamp**, **Aurora** and **Rain**. **Adjust** in the panel lets you pick their colors from a few other scenes, and the app remembers your choice. The L930 jumps from one frame to the next instead of fading, so the scenes move slowly and change each segment only a little per frame, and they keep within the same flash limit as the music.
 
 The **Over time** group has scenes that the app changes every few seconds or minutes, while the strip runs each step's own motion in between. **Sunrise** goes from dim deep red to bright warm white, and **Sunset** the other way, over 10, 20 or 30 minutes in steps of 10 seconds that are too small to notice, and then stay. Sunset can turn the strip off at the end. **Drift** moves to a neighboring palette every 2 minutes, with a slow breathe, and goes around again.
 
@@ -168,7 +175,7 @@ Only one thing plays on a strip at a time: an ever-changing or over-time scene r
 
 ### Light Shows
 
-The **Show** tab plays a song with lights timed to it.
+**Show** in the **Studio** plays a song with lights timed to it.
 
 **Open a song** takes an MP3, OGG, FLAC or WAV file and designs a show for it. The app first studies the whole song in the background, with its progress and a **Cancel** button: the beats and tempo, the strong moments such as a drop, and the quieter and louder sections. The show changes its colors and character between sections, lights similar sections in a similar way, and builds up before strong moments with faster, brighter flashes that end in a white flash. The same song always gets the same show. **Variation** designs another one, which takes over at once, also while the song plays.
 
@@ -191,7 +198,7 @@ Below the player, the **editor** shows the song's waveform, its beats and every 
 - **Tap along**: while the song plays, press T for the whole strip or 1 to 5 for a fifth of it. Each press adds a moment on the nearest beat.
 - **Add notes from a MIDI file**: choose which track lights which part of the strip, with higher notes further along it, and shift the notes in time until they match the recording.
 
-**Saved shows** keeps your shows under a name in `data/shows.json` in the app data folder. It stores where the song is, not a copy of it, and asks for the song if it has moved. Shows can be opened, renamed and deleted. Saving writes a new file next to the old one and then replaces it, so a crash cannot damage the saved shows, and a file that cannot be read is never overwritten.
+**Save as a new show** keeps the open show under a name, and **Saved shows** in the Gallery lists them. They are in `data/shows.json` in the app data folder. It stores where the song is, not a copy of it, and asks for the song if it has moved. Shows can be opened, renamed and deleted. Saving writes a new file next to the old one and then replaces it, so a crash cannot damage the saved shows, and a file that cannot be read is never overwritten.
 
 ### Quick Tips
 
@@ -229,8 +236,8 @@ tapo-controller/
 │   ├── segmentAnimation.ts # Estimated motion of custom effects
 │   ├── stripChanges.ts    # Sends changes to a strip one at a time
 │   ├── stripReading.ts    # The one reader of what is on a strip
-│   ├── music/             # Music and Show tabs, show editor, saved shows, sound meter, light delay and live output
-│   ├── components/        # UI components (DeviceView, NowPanel, EditTab, PaintStrip, Scenes)
+│   ├── music/             # Music and Show tools, show editor, saved shows, sound meter, light delay and live output
+│   ├── components/        # UI components (DeviceView, NowPanel, Gallery, Studio)
 │   └── styles/            # Tailwind CSS styles
 ├── src-tauri/             # Tauri + Rust backend
 │   ├── src/

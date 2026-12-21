@@ -1,17 +1,16 @@
-import { ReactNode, useEffect, useRef } from 'react';
+import { ReactNode, useEffect, useLayoutEffect, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import { ChevronLeft } from 'lucide-react';
-import { MusicTab } from '../music/MusicTab';
-import { ShowPlayer } from '../music/ShowPlayer';
 import { useStripReading } from '../stripReading';
-import type { EditChoices } from '../useEditChoices';
+import type { ColorChoices } from '../useColorChoices';
 import { usePanelLayout } from '../usePanelLayout';
 import { useSceneLibrary } from '../useSceneLibrary';
-import { EditTab } from './EditTab';
+import { Gallery } from './Gallery';
 import { NowPanel } from './NowPanel';
-import { Scenes } from './Scenes';
+import { Studio, StudioTool } from './Studio';
 import { TitleBar } from './TitleBar';
 
-const TABS = ['edit', 'scenes', 'music', 'show'] as const;
+const TABS = ['gallery', 'studio'] as const;
 export type DeviceTab = typeof TABS[number];
 
 /**
@@ -19,17 +18,21 @@ export type DeviceTab = typeof TABS[number];
  * layout and only their classes change, so that resizing the window restarts nothing.
  * Render it with the strip's ip as key.
  */
-export function DeviceView({ ip, nickname, isOn, initialBrightness, tab, editChoices, connectionProblem, reconnectButton,
-  onOpenTab, onShowDevices, onPower, onPowerRead, onLoginRefused }: {
+export function DeviceView({ ip, nickname, isOn, initialBrightness, tab, studioTool, colorChoices, connectionProblem, reconnectButton,
+  onOpenTab, onOpenTool, onShowDevices, onPower, onPowerRead, onLoginRefused }: {
   ip: string;
   nickname: string;
   isOn: boolean;
   initialBrightness: number;
   tab: DeviceTab;
-  editChoices: EditChoices;
+  /** The open tool of the Studio, also while the Gallery is shown. */
+  studioTool: StudioTool;
+  colorChoices: ColorChoices;
   connectionProblem: ReactNode;
   reconnectButton: ReactNode;
   onOpenTab: (tab: DeviceTab) => void;
+  /** Opens the Studio with this tool. */
+  onOpenTool: (tool: StudioTool) => void;
   onShowDevices: () => void;
   onPower: () => void;
   onPowerRead: (isOn: boolean) => void;
@@ -38,19 +41,23 @@ export function DeviceView({ ip, nickname, isOn, initialBrightness, tab, editCho
   const reading = useStripReading(ip, { initialBrightness, onPowerRead, onLoginRefused });
   const library = useSceneLibrary(ip);
   const layout = usePanelLayout();
-  const tabButtons = useRef<Partial<Record<DeviceTab, HTMLButtonElement | null>>>({});
+  const openToolButton = useRef<HTMLButtonElement>(null);
+  const scrolledPage = useRef<HTMLDivElement>(null);
   const isSide = layout === 'side';
   const isLost = reading.condition !== null && reading.condition.kind !== 'off';
 
   const { own_color: ownColor } = reading;
   useEffect(() => {
-    if (ownColor) editChoices.startFromStrip(ownColor[0], ownColor[1]);
+    if (ownColor) colorChoices.startFromStrip(ownColor[0], ownColor[1]);
   }, [ownColor === null]);
 
-  /** From the panel. The focus shows which tab it opened. */
-  const openTabWithFocus = (opened: DeviceTab) => {
-    onOpenTab(opened);
-    tabButtons.current[opened]?.focus();
+  // The Gallery is long, and the next page must not open in its middle
+  useLayoutEffect(() => { scrolledPage.current?.scrollTo(0, 0); }, [tab, studioTool]);
+
+  /** From a button that the new page replaces. The focus shows which tool it opened. */
+  const openToolWithFocus = (tool: StudioTool) => {
+    flushSync(() => onOpenTool(tool));
+    openToolButton.current?.focus();
   };
 
   return (
@@ -69,26 +76,29 @@ export function DeviceView({ ip, nickname, isOn, initialBrightness, tab, editCho
             </div>
             {connectionProblem}
             <NowPanel ip={ip} reading={reading} library={library} layout={layout} isOn={isOn}
-              onPower={onPower} onOpenTab={openTabWithFocus} />
+              onPower={onPower} onOpenTool={openToolWithFocus} />
           </div>
         </div>
 
         <div className={`flex-1 min-w-0 min-h-0 flex flex-col px-4 md:px-6 ${isSide ? 'pt-4' : 'pt-3'}`}>
           <nav aria-label="Tabs" className="w-full max-w-3xl mx-auto shrink-0 flex gap-6 overflow-x-auto border-b border-zinc-800">
             {TABS.map(listed => (
-              <button key={listed} ref={button => { tabButtons.current[listed] = button; }} type="button"
+              <button key={listed} type="button"
                 aria-current={tab === listed ? 'page' : undefined} onClick={() => onOpenTab(listed)}
                 className={`pb-2 border-b-2 text-sm font-medium capitalize transition-colors ${tab === listed ? 'border-violet-500 text-white' : 'border-transparent text-zinc-400 hover:text-zinc-200'}`}>
                 {listed}
               </button>
             ))}
           </nav>
-          <div className="flex-1 min-h-0 overflow-y-auto -mx-4 px-4 md:-mx-6 md:px-6">
+          <div ref={scrolledPage} className="flex-1 min-h-0 overflow-y-auto -mx-4 px-4 md:-mx-6 md:px-6">
             <div className="max-w-3xl mx-auto py-4 space-y-4">
-              {tab === 'edit' && <EditTab reading={reading} choices={editChoices} />}
-              {tab === 'scenes' && <Scenes reading={reading} library={library} />}
-              {tab === 'music' && <MusicTab ip={ip} savedScenes={library.savedScenes} />}
-              {tab === 'show' && <ShowPlayer ip={ip} />}
+              {tab === 'gallery' && (
+                <Gallery ip={ip} reading={reading} library={library} onEditShow={() => openToolWithFocus('show')} />
+              )}
+              {tab === 'studio' && (
+                <Studio ip={ip} reading={reading} library={library} tool={studioTool} openToolButton={openToolButton}
+                  colorChoices={colorChoices} onOpenTool={onOpenTool} />
+              )}
             </div>
           </div>
         </div>

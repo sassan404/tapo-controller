@@ -1,10 +1,11 @@
 import { useEffect, useState, useRef } from 'react';
 import { DeviceTab, DeviceView } from './components/DeviceView';
+import type { StudioTool } from './components/Studio';
 import { TitleBar } from './components/TitleBar';
 import { LogsScreen } from './components/LogsScreen';
 import { ViewLogsLink } from './components/ViewLogsLink';
 import { getStripChanges } from './stripChanges';
-import { useEditChoices } from './useEditChoices';
+import { useColorChoices } from './useColorChoices';
 import { Wifi, Lock, Mail, Loader2, LogOut, Sparkles, Search, Plus, Trash2, RefreshCw, ChevronLeft, Settings } from 'lucide-react';
 import { invoke } from './invoke';
 import { listen } from '@tauri-apps/api/event';
@@ -45,7 +46,8 @@ export default function App() {
   const [hasUnreadErrors, setHasUnreadErrors] = useState(false);
   const [autoStart, setAutoStart] = useState(false);
 
-  const editChoices = useEditChoices(selectedDevice);
+  const [studioTool, setStudioTool] = useState<StudioTool>('color');
+  const colorChoices = useColorChoices(selectedDevice, studioTool === 'paint');
   const latestLoad = useRef(0);
 
   /** The last Reconnect of each strip by IP address. */
@@ -481,7 +483,7 @@ export default function App() {
             <div className="space-y-3">
               {devices.map(device => (
                 <div key={device.ip}
-                  onClick={() => { if (device.connected) { setSelectedDevice(device.ip); setView('scenes'); } }}
+                  onClick={() => { if (device.connected) { setSelectedDevice(device.ip); setView('gallery'); } }}
                   className={`p-4 rounded-xl border transition-all cursor-pointer ${
                     device.connected
                       ? 'bg-zinc-900/50 border-zinc-800 hover:border-violet-500'
@@ -533,9 +535,10 @@ export default function App() {
 
   return (
     <DeviceView key={openDevice.ip} ip={openDevice.ip} nickname={openDevice.nickname} isOn={openDevice.device_on ?? false}
-      initialBrightness={openDevice.brightness ?? 100} tab={view} editChoices={editChoices}
+      initialBrightness={openDevice.brightness ?? 100} tab={view} studioTool={studioTool} colorChoices={colorChoices}
       connectionProblem={connectionProblem(openDevice)} reconnectButton={openDevice.login_refused && reconnectButton(openDevice)}
-      onOpenTab={setView} onShowDevices={showDevices} onPower={togglePower}
+      onOpenTab={setView} onOpenTool={tool => { setStudioTool(tool); setView('studio'); }}
+      onShowDevices={showDevices} onPower={togglePower}
       onPowerRead={isOn => handlePowerRead(openDevice.ip, isOn)} onLoginRefused={() => handleLoginRefused(openDevice.ip)} />
   );
 }

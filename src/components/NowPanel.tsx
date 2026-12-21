@@ -39,14 +39,14 @@ function useStopMessage({ live, changesState: { busy } }: StripReading) {
 }
 
 /** Shows what is on the strip, whatever tab is open, and holds the controls that act on it. */
-export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTab }: {
+export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTool }: {
   ip: string;
   reading: StripReading;
   library: SceneLibrary;
   layout: PanelLayout;
   isOn: boolean;
   onPower: () => void;
-  onOpenTab: (tab: 'music' | 'show') => void;
+  onOpenTool: (tool: 'music' | 'show') => void;
 }) {
   const { live, look, condition, changesState } = reading;
   const [isKeptOpen, setKeptOpen] = useState(() => localStorage.getItem(OPEN_KEY) === 'true');
@@ -69,7 +69,7 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTa
 
   const runningScene = live.running ? live.scene : null;
   const adjustedScene = library.scenes.find(scene => scene.key === runningScene?.key && hasChoices(scene)) ?? null;
-  const settingsTab = live.activity === 'show' ? 'show' : live.activity === 'music' || live.activity === 'light_delay_test' ? 'music' : null;
+  const settingsTool = live.activity === 'show' ? 'show' : live.activity === 'music' || live.activity === 'light_delay_test' ? 'music' : null;
   const limitation = saveLimitation(reading, library.savedLoadError);
   const isAdjusting = openSection === 'adjust' && adjustedScene !== null;
   const isSaving = openSection === 'save';
@@ -101,7 +101,7 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTa
   const dimmedClassName = condition ? 'opacity-30' : '';
   const error = changesState.changeError || actionError;
   const isStarting = changesState.busy && changesState.unconfirmedScene !== null;
-  const news = stopMessage || (savedName && `Saved as "${savedName}" in My scenes.`);
+  const news = stopMessage || (savedName && `Saved as "${savedName}" in the Gallery.`);
   const hint = isStarting ? 'Starting the scene…' : limitation;
 
   // In place of the strip, as another row would move the segments that are being painted
@@ -109,9 +109,9 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTa
   const errorText = error && <p role="alert" className="text-red-400 break-words">{error} <ViewLogsLink /></p>;
   const adjustAndSave = (
     <>
-      {(adjustedScene || settingsTab) && (
+      {(adjustedScene || settingsTool) && (
         <button type="button" aria-expanded={adjustedScene ? isAdjusting : undefined} className={plainButtonClassName}
-          onClick={() => (settingsTab ? onOpenTab(settingsTab) : setOpenSection(isAdjusting ? null : 'adjust'))}>
+          onClick={() => (settingsTool ? onOpenTool(settingsTool) : setOpenSection(isAdjusting ? null : 'adjust'))}>
           <SlidersHorizontal size={14} /> Adjust
         </button>
       )}

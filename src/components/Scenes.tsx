@@ -39,24 +39,43 @@ function SceneButton({ scene, isMarked, onStart }: { scene: Scene; isMarked: boo
   );
 }
 
-export function Scenes({ reading, library }: { reading: StripReading; library: SceneLibrary }) {
+/** Tells whether the scene with this key and strip id is on the strip or starting. */
+function sceneMarker({ live, changesState: { unconfirmedScene, runningEffectId } }: StripReading) {
+  // A running live or evolving scene stops the reads, so it is known from the live output instead
+  const shownKey = unconfirmedScene ?? (live.running ? live.scene?.key : null) ?? null;
+  return (key: string, id: string) => (shownKey ? key === shownKey : !live.running && id === runningEffectId);
+}
+
+export function Surprise({ reading }: { reading: StripReading }) {
+  const [surpriseOptions, setSurpriseOptions] = useState(loadSurpriseOptions);
+  const isSurprise = sceneMarker(reading)(SURPRISE_KEY, SURPRISE_ID);
+  const startSurprise = () => reading.changes.startScene(SURPRISE_KEY, { surprise: surpriseOptions });
+  return (
+    <section aria-label="Surprise" className="space-y-2">
+      <div className="flex gap-2">
+        <button type="button" aria-pressed={isSurprise} onClick={startSurprise}
+          className={`${buttonClassName} flex-1 ${isSurprise ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'}`}>
+          <Sparkles size={14} /> Surprise me
+        </button>
+        {isSurprise && (
+          <button type="button" onClick={startSurprise} className={`${plainButtonClassName} flex-1`}>
+            <RefreshCw size={14} /> Another
+          </button>
+        )}
+      </div>
+      <SurpriseOptionsPanel options={surpriseOptions} onChange={setSurpriseOptions} />
+    </section>
+  );
+}
+
+/** The saved scenes, to start, rename and delete. */
+export function MyScenes({ reading, library }: { reading: StripReading; library: SceneLibrary }) {
   const [libraryError, setLibraryError] = useState('');
   const [renamingKey, setRenamingKey] = useState<string | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
-  const [surpriseOptions, setSurpriseOptions] = useState(loadSurpriseOptions);
-  const { live, changes, changesState: { unconfirmedScene, runningEffectId, hasSegments } } = reading;
-  const { scenes, loadError, savedLoadError, busy: libraryBusy, startScene } = library;
+  const { savedLoadError, busy: libraryBusy, startScene } = library;
   const savedScenes = library.savedScenes ?? [];
-
-  if (hasSegments === false) {
-    return <p className="text-sm text-zinc-400">This strip has no segment support, so it cannot show scenes.</p>;
-  }
-
-  // A running live or evolving scene stops the reads, so it is known from the live output instead
-  const shownKey = unconfirmedScene ?? (live.running ? live.scene?.key : null) ?? null;
-  const isMarked = (key: string, id: string) => (shownKey ? key === shownKey : !live.running && id === runningEffectId);
-  const isSurprise = isMarked(SURPRISE_KEY, SURPRISE_ID);
-  const startSurprise = () => changes.startScene(SURPRISE_KEY, { surprise: surpriseOptions });
+  const isMarked = sceneMarker(reading);
 
   const changeSaved = async (change: () => Promise<unknown>) => {
     setLibraryError('');
@@ -74,72 +93,62 @@ export function Scenes({ reading, library }: { reading: StripReading; library: S
   };
 
   return (
+    <section aria-label="My scenes">
+      <h2 className="mb-2 text-sm text-zinc-400">My scenes</h2>
+      {libraryError && <p role="alert" className="mb-2 text-xs text-red-400 break-words">{libraryError} <ViewLogsLink /></p>}
+      {savedLoadError ? (
+        <p role="alert" className="text-xs text-red-400 break-words">{savedLoadError} <ViewLogsLink /></p>
+      ) : savedScenes.length === 0 ? (
+        <p className="text-xs text-zinc-500">Nothing saved yet. Set up the lights, then press Save in the panel.</p>
+      ) : (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+          {savedScenes.map(scene => (
+            <div key={scene.key} className="flex flex-col gap-1">
+              {renamingKey === scene.key ? (
+                <NameForm label={`New name for ${scene.name}`} initialName={scene.name} savedScenes={savedScenes}
+                  renamedKey={scene.key} busy={libraryBusy} onSave={name => rename(scene.key, name)} onCancel={() => setRenamingKey(null)} />
+              ) : deletingKey === scene.key ? (
+                <div className="p-3 space-y-2 rounded-lg bg-zinc-900/50" onKeyDown={event => { if (event.key === 'Escape') setDeletingKey(null); }}>
+                  <p className="text-sm text-zinc-300 break-words">Delete "{scene.name}"? The lights stay as they are.</p>
+                  <div className="flex gap-2">
+                    <button type="button" disabled={libraryBusy} onClick={() => remove(scene.key)}
+                      className={`${buttonClassName} flex-1 bg-red-600 text-white enabled:hover:bg-red-500`}>
+                      Delete
+                    </button>
+                    <button type="button" autoFocus onClick={() => setDeletingKey(null)} className={`${plainButtonClassName} flex-1`}>Cancel</button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <SceneButton scene={scene} isMarked={isMarked(scene.key, scene.id)} onStart={() => startScene(scene)} />
+                  <div className="flex gap-1">
+                    <button type="button" aria-label={`Rename ${scene.name}`} title="Rename"
+                      onClick={() => { setLibraryError(''); setDeletingKey(null); setRenamingKey(scene.key); }}
+                      className={`${plainButtonClassName} flex-1 py-1`}>
+                      <Pencil size={14} />
+                    </button>
+                    <button type="button" aria-label={`Delete ${scene.name}`} title="Delete"
+                      onClick={() => { setLibraryError(''); setRenamingKey(null); setDeletingKey(scene.key); }}
+                      className={`${plainButtonClassName} flex-1 py-1`}>
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** The scenes of the strip and of the app, in their groups. */
+export function BuiltInScenes({ reading, library: { scenes, loadError, startScene } }: { reading: StripReading; library: SceneLibrary }) {
+  const isMarked = sceneMarker(reading);
+  return (
     <>
       {loadError && <p role="alert" className="text-xs text-red-400 break-words">Loading the scenes failed: {loadError} <ViewLogsLink /></p>}
-
-      <section aria-label="Surprise" className="space-y-2">
-        <div className="flex gap-2">
-          <button type="button" aria-pressed={isSurprise} onClick={startSurprise}
-            className={`${buttonClassName} flex-1 ${isSurprise ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'}`}>
-            <Sparkles size={14} /> Surprise me
-          </button>
-          {isSurprise && (
-            <button type="button" onClick={startSurprise} className={`${plainButtonClassName} flex-1`}>
-              <RefreshCw size={14} /> Another
-            </button>
-          )}
-        </div>
-        <SurpriseOptionsPanel options={surpriseOptions} onChange={setSurpriseOptions} />
-      </section>
-
-      <section aria-label="My scenes">
-        <h2 className="mb-2 text-sm text-zinc-400">My scenes</h2>
-        {libraryError && <p role="alert" className="mb-2 text-xs text-red-400 break-words">{libraryError} <ViewLogsLink /></p>}
-        {savedLoadError ? (
-          <p role="alert" className="text-xs text-red-400 break-words">{savedLoadError} <ViewLogsLink /></p>
-        ) : savedScenes.length === 0 ? (
-          <p className="text-xs text-zinc-500">Nothing saved yet. Set up the lights, then press Save in the panel.</p>
-        ) : (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-            {savedScenes.map(scene => (
-              <div key={scene.key} className="flex flex-col gap-1">
-                {renamingKey === scene.key ? (
-                  <NameForm label={`New name for ${scene.name}`} initialName={scene.name} savedScenes={savedScenes}
-                    renamedKey={scene.key} busy={libraryBusy} onSave={name => rename(scene.key, name)} onCancel={() => setRenamingKey(null)} />
-                ) : deletingKey === scene.key ? (
-                  <div className="p-3 space-y-2 rounded-lg bg-zinc-900/50" onKeyDown={event => { if (event.key === 'Escape') setDeletingKey(null); }}>
-                    <p className="text-sm text-zinc-300 break-words">Delete "{scene.name}"? The lights stay as they are.</p>
-                    <div className="flex gap-2">
-                      <button type="button" disabled={libraryBusy} onClick={() => remove(scene.key)}
-                        className={`${buttonClassName} flex-1 bg-red-600 text-white enabled:hover:bg-red-500`}>
-                        Delete
-                      </button>
-                      <button type="button" autoFocus onClick={() => setDeletingKey(null)} className={`${plainButtonClassName} flex-1`}>Cancel</button>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    <SceneButton scene={scene} isMarked={isMarked(scene.key, scene.id)} onStart={() => startScene(scene)} />
-                    <div className="flex gap-1">
-                      <button type="button" aria-label={`Rename ${scene.name}`} title="Rename"
-                        onClick={() => { setLibraryError(''); setDeletingKey(null); setRenamingKey(scene.key); }}
-                        className={`${plainButtonClassName} flex-1 py-1`}>
-                        <Pencil size={14} />
-                      </button>
-                      <button type="button" aria-label={`Delete ${scene.name}`} title="Delete"
-                        onClick={() => { setLibraryError(''); setRenamingKey(null); setDeletingKey(scene.key); }}
-                        className={`${plainButtonClassName} flex-1 py-1`}>
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
       {Object.entries(GROUP_LABELS).map(([group, label]) => (
         <section key={group} aria-label={label}>
           <h2 className="mb-2 text-sm text-zinc-400">{label}</h2>

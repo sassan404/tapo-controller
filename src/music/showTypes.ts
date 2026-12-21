@@ -79,3 +79,15 @@ export function neighborBeat(beats: number[], seconds: number, direction: 1 | -1
   const neighbor = direction > 0 ? beats.find(beat => beat > seconds + 0.001) : [...beats].reverse().find(beat => beat < seconds - 0.001);
   return neighbor ?? seconds + direction * 0.05;
 }
+
+export interface ShowSummary {
+  title: string;
+  file_name: string;
+  /** Where the lights come from, such as a map's difficulty. */
+  origin: string;
+  length_seconds: number;
+  moment_count: number;
+  colors: { hue: number; saturation: number; brightness: number }[];
+  /** Set for an automatic show. */
+  variation: number | null;
+}

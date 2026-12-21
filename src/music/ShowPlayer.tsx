@@ -6,7 +6,9 @@ import { FolderOpen, Music, Pause, Play, Shuffle, Square, Volume2 } from 'lucide
 import { segmentStyle } from '../segmentStyle';
 import { useLiveOutput } from './liveOutput';
 import { ShowEditor } from './ShowEditor';
-import { ShowLibrary, ShowSummary } from './ShowLibrary';
+import { SaveShowForm } from './SaveShowForm';
+import { ShowSummary } from './showTypes';
+import { rememberedVolume, rememberVolume, sendVolume } from './showVolume';
 
 type OpenedFile = { kind: 'show'; summary: ShowSummary } | { kind: 'no_lights'; title: string };
 
@@ -17,8 +19,6 @@ interface ShowPosition {
   length_seconds: number;
   paused: boolean;
 }
-
-const VOLUME_KEY = 'show-volume';
 
 function clock(seconds: number) {
   const whole = Math.max(0, Math.floor(seconds));
@@ -34,7 +34,7 @@ export function ShowPlayer({ ip }: { ip: string }) {
   const [position, setPosition] = useState<ShowPosition | null>(null);
   /** The position while the slider is held. */
   const [draggedSeconds, setDraggedSeconds] = useState<number | null>(null);
-  const [volume, setVolume] = useState(() => Number(localStorage.getItem(VOLUME_KEY) ?? 100));
+  const [volume, setVolume] = useState(rememberedVolume);
   const [opening, setOpening] = useState(false);
   /** From 0 to 1 while a song is studied. */
   const [analysisProgress, setAnalysisProgress] = useState<number | null>(null);
@@ -68,7 +68,7 @@ export function ShowPlayer({ ip }: { ip: string }) {
 
   useEffect(() => {
     invoke<ShowSummary | null>('open_show').then(setShow).catch(() => {});
-    invoke('set_show_volume', { volume: volume / 100 }).catch(() => {});
+    sendVolume(volume);
     const positionListening = listen<ShowPosition>('show-position', event => {
       lastPosition.current = { ...event.payload, receivedAt: performance.now() };
       setPosition(event.payload);
@@ -148,8 +148,8 @@ export function ShowPlayer({ ip }: { ip: string }) {
 
   const changeVolume = (value: number) => {
     setVolume(value);
-    localStorage.setItem(VOLUME_KEY, String(value));
-    invoke('set_show_volume', { volume: value / 100 }).catch(() => {});
+    rememberVolume(value);
+    sendVolume(value);
   };
 
   const isPlaying = position !== null && !position.paused;
@@ -176,7 +176,7 @@ export function ShowPlayer({ ip }: { ip: string }) {
         {!show && analysisProgress === null && (
           <p className="text-xs text-zinc-500">
             Open a song (MP3, OGG, FLAC or WAV) to get a show designed for it, or a Beat Saber map as a .zip file that you
-            downloaded from BeatSaver to play its own lights.
+            downloaded from BeatSaver to play its own lights. Your saved shows are in the Gallery.
           </p>
         )}
 
@@ -264,7 +264,7 @@ export function ShowPlayer({ ip }: { ip: string }) {
         <ShowEditor version={version} isPlaying={isPlaying} heardSeconds={heardSeconds} onSeek={seekTo}
           onSummary={summary => setShow(current => (current ? { ...current, moment_count: summary.moment_count } : current))} />
       )}
-      <ShowLibrary openShow={show} onOpened={showOpened} />
+      {show && <SaveShowForm title={show.title} />}
     </>
   );
 }

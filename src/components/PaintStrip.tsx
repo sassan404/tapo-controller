@@ -140,7 +140,7 @@ function SegmentCells({ segments, disabled, brush, overallBrightness, activeStro
   );
 }
 
-/** The large strip of the Edit tab, whose segments can be painted. The reading is shared with the panel. */
+/** The large strip of the Paint tab, whose segments can be painted. The reading is shared with the panel. */
 export function PaintStrip({ reading, brush }: { reading: StripReading; brush: Brush }) {
   const { view, look, condition, segments, animation, brightness, changes, changesState, hasUnconfirmed } = reading;
   const { busy, readNeeded, canUndo } = changesState;

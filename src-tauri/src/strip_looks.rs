@@ -295,7 +295,7 @@ pub fn describe_output(label: &OutputLabel, activity: &LiveActivity) -> StripLoo
         }
         LiveActivity::LightDelayTest => {
             let warm_white = [SegmentColor::Color { hue: 35, saturation: 40, brightness: 100 }];
-            let detail = "Move the light delay in the Music tab until both come together".to_string();
+            let detail = "Move the light delay under Music in the Studio until both come together".to_string();
             ("Light delay test".to_string(), drawn(&warm_white, "A gentle flash with a click every 2 seconds"), Some(detail), NEEDS_THE_APP)
         }
     };

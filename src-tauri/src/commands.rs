@@ -411,7 +411,7 @@ pub async fn now_on_strip(
     let status = device.live_output.status();
     let known = KnownEffects {
         last_surprise: last_surprises.get(&ip),
-        // The Scenes tab says when they cannot be read
+        // The Gallery says when they cannot be read
         saved_scenes: library.0.list().unwrap_or_default(),
         stop_message: if status.kind == Some(OutputKind::Scene) { &status.message } else { "" },
     };

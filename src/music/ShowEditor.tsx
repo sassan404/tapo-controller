@@ -3,10 +3,9 @@ import { invoke } from '../invoke';
 import { ViewLogsLink } from '../components/ViewLogsLink';
 import { Hand, Minus, Plus, Redo2, Trash2, Undo2 } from 'lucide-react';
 import { MidiImport } from './MidiImport';
-import { ShowSummary } from './ShowLibrary';
 import {
   ACTION_LABELS, clock, colorStyle, Moment, nearestBeat, neighborBeat, PART_PRESETS, partLabel, Show, ShowAction,
-  ShowColor, WHITE,
+  ShowColor, ShowSummary, WHITE,
 } from './showTypes';
 
 const ZOOM_LEVELS = [10, 20, 40, 80, 160, 320, 640];
