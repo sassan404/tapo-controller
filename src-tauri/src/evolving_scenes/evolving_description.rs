@@ -49,7 +49,7 @@ pub fn describe_evolving(settings: &EvolvingSettings) -> SceneDescription {
             }
         }
     };
-    SceneDescription { kind: SceneKind::Evolving, ..description }
+    SceneDescription { kind: SceneKind::Evolving, moves: true, ..description }
 }
 
 #[cfg(test)]

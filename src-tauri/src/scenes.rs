@@ -216,7 +216,7 @@ fn newer_scene(preset: SegmentEffectPreset) -> Scene {
         id: effect.id.clone(),
         name: readable_name(&effect.name),
         group: if effect.display_colors.len() == 1 { SceneGroup::SingleColor } else { SceneGroup::Animated },
-        description: describe_built_in(&colors),
+        description: describe_built_in(&colors, effect.display_colors.len() > 1),
         colors,
         color_options: Vec::new(),
         minute_choices: Vec::new(),
@@ -235,7 +235,7 @@ fn classic_scene(preset: LightingEffectPreset) -> Scene {
         id: effect.id.clone(),
         name: readable_name(&effect.name),
         group: SceneGroup::Classic,
-        description: describe_built_in(&colors),
+        description: describe_built_in(&colors, true),
         colors,
         color_options: Vec::new(),
         minute_choices: Vec::new(),
@@ -448,7 +448,8 @@ mod tests {
             assert!(!description.colors.is_empty() && description.colors.iter().all(|color| !color.name.is_empty()), "{}", scene.name);
             match scene.recipe {
                 SceneRecipe::Effect(_) => {
-                    assert_eq!(description.motion, BUILT_IN_MOTION, "{}", scene.name);
+                    let is_still = scene.group == SceneGroup::SingleColor;
+                    assert_eq!((description.motion == BUILT_IN_MOTION, description.moves), (!is_still, !is_still), "{}", scene.name);
                     assert_eq!((&description.layout, &description.speed), (&None, &None), "{}", scene.name);
                 }
                 SceneRecipe::Design(ref design) => {

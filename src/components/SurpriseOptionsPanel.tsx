@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { EVOLVING_WORD, LIVE_WORD } from '../sceneDescriptions';
 
 /** As surprise_generator.rs reads them. */
 export interface SurpriseOptions {
@@ -20,7 +21,7 @@ const OPTIONS_KEY = 'surprise-options';
 export const DEFAULT_SURPRISE_OPTIONS: SurpriseOptions = {
   kind: 'any', colors: { choice: 'any' }, motion: null, slowest: 1, fastest: 5, mood: 'any',
 };
-const KIND_LABELS = { any: 'Any', strip: 'Strip', evolving: 'Evolving', live: 'Live' };
+const KIND_LABELS = { any: 'Any', strip: 'Still or moving', evolving: EVOLVING_WORD, live: LIVE_WORD };
 const MOOD_LABELS = { any: 'Any', calm: 'Calm', vivid: 'Vivid' };
 const COLOR_LABELS: Record<Scheme | 'any' | 'base_color', string> = {
   any: 'Any way',
@@ -132,7 +133,7 @@ export function SurpriseOptionsPanel({ options, onChange }: { options: SurpriseO
           </select>
         </div>
         {options.motion && options.kind === 'any' && (
-          <p className="text-xs text-zinc-500">A live scene has no motion of the strip, so a chosen motion leaves live scenes out.</p>
+          <p className="text-xs text-zinc-500">An ever-changing scene has no motion of the strip, so a chosen motion leaves those scenes out.</p>
         )}
 
         <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -152,7 +153,7 @@ export function SurpriseOptionsPanel({ options, onChange }: { options: SurpriseO
             </label>
           ))}
         </fieldset>
-        <p className="text-xs text-zinc-500">The speed is for motions the strip runs. Live scenes are always calm.</p>
+        <p className="text-xs text-zinc-500">The speed is for motions the strip runs. Ever-changing scenes are always calm.</p>
 
         <button type="button" disabled={isDefault} onClick={() => change(DEFAULT_SURPRISE_OPTIONS)}
           className="px-3 py-1.5 text-xs rounded-lg bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700 disabled:opacity-50">

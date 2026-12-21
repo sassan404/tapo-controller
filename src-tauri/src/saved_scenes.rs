@@ -77,7 +77,7 @@ fn read_scene_file(content: &[u8]) -> Result<Vec<SavedScene>, String> {
 /// Rejects settings that cannot start.
 fn check_settings(settings: &SceneSettings) -> Result<(), String> {
     if let SceneSettings::Live { scene, .. } = settings {
-        LiveScene::from_key(scene).ok_or_else(|| format!("Unknown live scene: {scene}"))?;
+        LiveScene::from_key(scene).ok_or_else(|| format!("Unknown ever-changing scene: {scene}"))?;
     }
     if settings.main_colors().is_empty() {
         return Err("The scene has no colors".to_string());

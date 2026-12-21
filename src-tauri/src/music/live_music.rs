@@ -6,6 +6,7 @@ use tokio::time::Instant;
 use super::beat_clock::BeatClock;
 use super::frame::{keep_short_flashes, Frame};
 use super::frame_writer::FrameSource;
+use super::live_activity::{ActivityReader, LiveActivity, LiveSource};
 use super::music_styles::{render, MusicStyle, StyleMoment};
 use super::sound_input::{LiveSound, SoundInput};
 use crate::segments::SegmentState;
@@ -107,6 +108,18 @@ impl FrameSource for MusicSource {
     }
 }
 
+impl LiveSource for MusicSource {
+    /// Holds the choices weakly, as they keep the sound input open.
+    fn activity_reader(&self) -> ActivityReader {
+        let choices = Arc::downgrade(&self.choices);
+        Arc::new(move || {
+            let choices = choices.upgrade()?;
+            let choices = choices.lock().unwrap();
+            Some(LiveActivity::Music { style: choices.settings.style, colors: choices.palette.clone(), source: choices.input.source.clone() })
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +197,18 @@ mod tests {
         }
         let silence = frames(MusicStyle::Pulse, |_, _| LiveSound { silent: true, ..Default::default() });
         assert!(silence.last().unwrap().segments.iter().all(|segment| segment[2] == 15));
+    }
+
+    #[test]
+    fn the_activity_follows_the_choices_and_does_not_keep_the_sound_open() {
+        let source = MusicSource::new_for_test();
+        let read_activity = source.activity_reader();
+        source.choices.lock().unwrap().settings.style = MusicStyle::Flow;
+        let expected = LiveActivity::Music { style: MusicStyle::Flow, colors: palette(), source: crate::music::sound_input::SoundSource::ThisComputer };
+        assert_eq!(read_activity(), Some(expected));
+        assert_eq!(Arc::strong_count(&source.choices), 1);
+        drop(source);
+        assert_eq!(read_activity(), None);
     }
 
     #[test]

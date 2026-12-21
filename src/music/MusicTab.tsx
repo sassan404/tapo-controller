@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { invoke } from '../invoke';
 import { ViewLogsLink } from '../components/ViewLogsLink';
-import { segmentStyle } from '../components/SegmentStrip';
+import { segmentStyle } from '../segmentStyle';
+import type { Scene } from '../useSceneLibrary';
 import { SegmentColor } from '../segmentAnimation';
 import { LightDelayCalibration } from './LightDelayCalibration';
 import { stopMusic, useLiveOutput } from './liveOutput';
@@ -76,20 +77,22 @@ function Slider({ label, value, onChange }: { label: string; value: number; onCh
 }
 
 /** Lights the strip with the music. Everything is preselected, so that Start works at once. */
-export function MusicTab({ ip }: { ip: string }) {
+export function MusicTab({ ip, savedScenes }: {
+  ip: string;
+  /** Null until they have been listed. Their colors can be chosen as well. */
+  savedScenes: Scene[] | null;
+}) {
   const live = useLiveOutput(ip);
   const [choices, setChoices] = useState(loadChoices);
-  const [colorSets, setColorSets] = useState<ColorSet[]>([]);
+  const [builtInSets, setBuiltInSets] = useState<ColorSet[] | null>(null);
+  const colorSets = useMemo<ColorSet[]>(
+    () => (builtInSets && savedScenes ? [...builtInSets, STRIP_COLORS, ...savedScenes] : []), [builtInSets, savedScenes]);
   const [microphones, setMicrophones] = useState<Microphone[]>([]);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    // Saved scenes change only in the Scenes tab, so this list is current while it is shown
-    const savedScenes = invoke<ColorSet[]>('list_saved_scenes').catch(() => []);
-    Promise.all([invoke<ColorSet[]>('music_color_sets'), savedScenes])
-      .then(([sets, saved]) => setColorSets([...sets, STRIP_COLORS, ...saved]))
-      .catch(listError => setError(String(listError)));
+    invoke<ColorSet[]>('music_color_sets').then(setBuiltInSets).catch(listError => setError(String(listError)));
     invoke<Microphone[]>('microphones').then(setMicrophones).catch(() => {});
   }, []);
 

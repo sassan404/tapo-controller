@@ -39,8 +39,8 @@ export function ListeningIndicator() {
   );
 }
 
-/** Shows what the app hears, and clearly says while it listens. */
-export function SoundMeter() {
+/** What the app hears now, or null before it listens, and whether a beat was just heard. */
+function useSound() {
   const [sound, setSound] = useState<SoundEvent | null>(null);
   const [beatLit, setBeatLit] = useState(false);
   const lastBeatCount = useRef(0);
@@ -64,6 +64,39 @@ export function SoundMeter() {
     };
   }, []);
 
+  return { sound, beatLit };
+}
+
+/** One line of what the app hears, which says first whether the microphone is on. */
+export function CompactSoundMeter() {
+  const { sound, beatLit } = useSound();
+  if (!sound) return <span className="text-zinc-500">Starting to listen...</span>;
+
+  const usesMicrophone = sound.source.kind === 'room';
+  const volume = Math.round(sound.levels.volume * 100);
+  return (
+    <div className="flex items-center gap-2">
+      <span className={`flex shrink-0 items-center gap-1.5 font-medium ${usesMicrophone ? 'text-red-400' : 'text-emerald-400'}`}>
+        {usesMicrophone ? <Mic size={14} /> : <MonitorSpeaker size={14} />}
+        {usesMicrophone ? 'Microphone on' : 'Listening to this computer'}
+      </span>
+      {sound.problem ? <span title={sound.problem} className="truncate text-amber-400">{sound.problem}</span> : (
+        <>
+          <span aria-hidden="true" className={`w-3 h-3 shrink-0 rounded-full transition-colors duration-75 ${beatLit ? 'bg-amber-300' : 'bg-zinc-800'}`} />
+          <div role="meter" aria-label="Volume" aria-valuemin={0} aria-valuemax={100} aria-valuenow={volume}
+            className="flex-1 min-w-0 h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+            <div className="h-full bg-violet-500" style={{ width: `${volume}%` }} />
+          </div>
+          <span className="w-14 shrink-0 text-right text-zinc-400">{sound.tempo ? `${Math.round(sound.tempo.beats_per_minute)} BPM` : ''}</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Shows what the app hears, and clearly says while it listens. */
+export function SoundMeter() {
+  const { sound, beatLit } = useSound();
   if (!sound) return <p className="text-xs text-zinc-500">Starting to listen...</p>;
 
   const usesMicrophone = sound.source.kind === 'room';

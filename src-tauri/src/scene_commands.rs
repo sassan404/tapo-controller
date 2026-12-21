@@ -1,7 +1,7 @@
 //! Starting and saving scenes of every kind.
 use std::collections::HashMap;
 use std::sync::Mutex;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tauri::State;
 use uuid::Uuid;
 
@@ -12,7 +12,6 @@ use crate::evolving_scenes::evolving_scene_list::{EvolvingScene, EVOLVING_SCENE_
 use crate::live_scenes::live_scene_list::{LiveScene, LIVE_SCENE_KEY_PREFIX};
 use crate::music::color_sets::color_state;
 use crate::saved_scenes::SAVED_SCENE_KEY_PREFIX;
-use crate::scene_descriptions::{describe_settings, SceneDescription};
 use crate::scene_designs::{SURPRISE_ID, SURPRISE_NAME};
 use crate::scene_settings::{SceneOptions, SceneSettings};
 use crate::scene_start::{start_scene_settings, SceneStart};
@@ -23,6 +22,12 @@ use crate::surprise_generator::{surprise_scene, SurpriseOptions};
 /// The last surprise of each strip, by its IP, so that saving keeps how it was made.
 #[derive(Default)]
 pub struct LastSurprises(Mutex<HashMap<String, SceneSettings>>);
+
+impl LastSurprises {
+    pub fn get(&self, ip: &str) -> Option<SceneSettings> {
+        self.0.lock().unwrap().get(ip).cloned()
+    }
+}
 
 #[derive(Deserialize)]
 pub struct StartSceneRequest {
@@ -40,12 +45,6 @@ pub struct StartSceneRequest {
 pub struct SaveSceneRequest {
     name: String,
     ip: Option<String>,
-}
-
-/// `description` tells what a surprise looks like, as it is new each time.
-#[derive(Serialize)]
-pub struct StartedScene {
-    description: Option<SceneDescription>,
 }
 
 async fn requested_ip(devices: &DeviceManager, ip: Option<String>) -> Result<String, String> {
@@ -87,12 +86,10 @@ pub async fn start_scene(
     devices: State<'_, DeviceManager>,
     library: State<'_, SceneLibraryState>,
     last_surprises: State<'_, LastSurprises>,
-) -> Result<StartedScene, String> {
+) -> Result<(), String> {
     let ip = requested_ip(&devices, req.ip).await?;
-    let mut description = None;
     let start = if req.key == SURPRISE_KEY {
         let settings = surprise_scene(Uuid::new_v4().as_bytes(), &req.surprise);
-        description = Some(describe_settings(&settings));
         last_surprises.0.lock().unwrap().insert(ip.clone(), settings.clone());
         SceneStart { key: req.key, id: SURPRISE_ID.to_string(), name: SURPRISE_NAME.to_string(), options: SceneOptions::default(), settings }
     } else if let Some(id) = req.key.strip_prefix(SAVED_SCENE_KEY_PREFIX) {
@@ -107,11 +104,9 @@ pub async fn start_scene(
     } else {
         let connected_devices = devices.read().await;
         let device = connected_devices.get(&ip).ok_or("Not connected to device")?;
-        device.start_scene(&SceneChoice::Listed(req.key)).await?;
-        return Ok(StartedScene { description: None });
+        return device.start_scene(&SceneChoice::Listed(req.key)).await;
     };
-    start_scene_settings(&app, &ip, start).await?;
-    Ok(StartedScene { description })
+    start_scene_settings(&app, &ip, start).await
 }
 
 /// Saves the scene of the app that runs, or the surprise that the strip still shows as it was
@@ -131,9 +126,8 @@ pub async fn save_scene(
     } else {
         let raw = device.get_raw_segment_data().await?;
         let shows_surprise = running_segment_effect_rule(&raw).is_some_and(|rule| rule.id == SURPRISE_ID);
-        let surprise = last_surprises.0.lock().unwrap().get(&ip)
-            .filter(|settings| shows_surprise && matches!(settings, SceneSettings::Design(_)))
-            .cloned();
+        let surprise = last_surprises.get(&ip)
+            .filter(|settings| shows_surprise && matches!(settings, SceneSettings::Design(_)));
         match surprise {
             Some(surprise) => surprise,
             None => SceneSettings::Look(read_look(&raw)?),

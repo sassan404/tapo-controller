@@ -1,4 +1,5 @@
 //! Feeds a live scene to the frame writer, at most at the scene's frame rate.
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -6,6 +7,7 @@ use super::live_scene_frames::live_frame;
 use super::live_scene_list::LiveScene;
 use crate::music::frame::Frame;
 use crate::music::frame_writer::FrameSource;
+use crate::music::live_activity::{ActivityReader, LiveActivity, LiveSource};
 use crate::segments::SegmentState;
 
 pub struct LiveSceneSource {
@@ -47,6 +49,12 @@ impl FrameSource for LiveSceneSource {
         let frame = Frame::still(live_frame(self.scene, &self.colors, self.seed, seconds, self.segment_count));
         self.last_frame = Some((number, frame.clone()));
         Some(frame)
+    }
+}
+
+impl LiveSource for LiveSceneSource {
+    fn activity_reader(&self) -> ActivityReader {
+        Arc::new(|| Some(LiveActivity::Scene { progress: None }))
     }
 }
 

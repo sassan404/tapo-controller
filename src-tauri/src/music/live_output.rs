@@ -4,10 +4,12 @@ use tokio::sync::{Mutex, MutexGuard};
 
 use super::earlier_lights::{lit_view, restore_lights, StripAccess, StripWrite};
 use super::frame::{Frame, LIVE_DESIGN_ID, LIVE_DESIGN_NAME};
+use super::live_activity::{ActivityKind, ActivityReader, LiveActivity};
 use crate::device::RawSegmentData;
 use crate::scene_settings::{SceneOptions, SceneSettings};
 use crate::scenes::SceneEffect;
 use crate::segments::SegmentView;
+use crate::strip_looks::{describe_output, ConditionKind, StripCondition, StripLook};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -71,6 +73,11 @@ struct RunningOutput {
     overall_brightness: u8,
     needs_turning_on: bool,
     label: OutputLabel,
+    /// Set once the source of the frames exists.
+    read_activity: Option<ActivityReader>,
+    last_frame: Option<Frame>,
+    /// Whether the strip did not take the last frame.
+    is_failing: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -82,6 +89,20 @@ pub struct LiveOutputStatus {
     pub kind: Option<OutputKind>,
     /// Only while a scene of the app runs.
     pub scene: Option<RunningScene>,
+}
+
+/// What the interface is told: the status, and what the strip shows with it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct LiveOutputReport {
+    #[serde(flatten)]
+    pub status: LiveOutputStatus,
+    /// What runs, as music, a show and the click are all of the kind music.
+    pub activity: Option<ActivityKind>,
+    pub uses_microphone: bool,
+    /// Only while something runs.
+    pub look: Option<StripLook>,
+    /// Set while the strip does not take the frames.
+    pub condition: Option<StripCondition>,
 }
 
 #[derive(Default)]
@@ -147,7 +168,7 @@ impl LiveOutput {
         let _change_guard = self.change_lock.lock().await;
         let running = self.state.lock().unwrap().running.clone();
         let running = match running {
-            Some(running) if running.label.kind == OutputKind::Music => RunningOutput { label, ..running },
+            Some(running) if running.label.kind == OutputKind::Music => RunningOutput { label, read_activity: None, ..running },
             _ => {
                 let earlier_lights = strip.read().await?;
                 RunningOutput {
@@ -156,6 +177,9 @@ impl LiveOutput {
                     needs_turning_on: !earlier_lights.device.device_on,
                     earlier_lights,
                     label,
+                    read_activity: None,
+                    last_frame: None,
+                    is_failing: false,
                 }
             }
         };
@@ -171,6 +195,38 @@ impl LiveOutput {
         let id = state.last_id;
         state.running = Some(RunningOutput { id, ..running.clone() });
         Ok(StartedOutput { id, segment_count, earlier_lights: running.earlier_lights.clone() })
+    }
+
+    /// Lets the output with this id say what it does.
+    pub fn set_activity(&self, id: u64, read_activity: ActivityReader) {
+        if let Some(running) = self.state.lock().unwrap().running.as_mut().filter(|running| running.id == id) {
+            running.read_activity = Some(read_activity);
+        }
+    }
+
+    /// Describes what runs at this moment.
+    pub fn report(&self) -> LiveOutputReport {
+        let status = self.status();
+        let running = self.state.lock().unwrap().running.clone();
+        // Reading locks the source's settings, so it must not happen under the lock of the state
+        let activity = running.as_ref().and_then(|running| running.read_activity.as_ref()?());
+        let look = running.as_ref().zip(activity.as_ref()).map(|(running, activity)| describe_output(&running.label, activity));
+        let is_failing = running.is_some_and(|running| running.is_failing);
+        LiveOutputReport {
+            status,
+            uses_microphone: activity.as_ref().is_some_and(LiveActivity::uses_microphone),
+            activity: activity.map(|activity| activity.kind()),
+            look,
+            condition: is_failing.then(|| StripCondition::new(ConditionKind::Unreachable)),
+        }
+    }
+
+    /// What the strip shows of the running output, without asking the strip. The outer `None` means
+    /// that nothing runs, and the inner one that no frame has been sent yet.
+    pub fn shown_view(&self) -> Option<Option<SegmentView>> {
+        let state = self.state.lock().unwrap();
+        let running = state.running.as_ref()?;
+        Some(running.last_frame.as_ref().map(|frame| running.label.label_view(frame.view(running.overall_brightness))))
     }
 
     /// Returns the overall brightness of the running output.
@@ -195,7 +251,14 @@ impl LiveOutput {
             Some(label) => frame.design(overall_brightness)?.with_id(&label.id).with_name(&label.name),
             None => return Ok(None),
         };
-        strip.write(StripWrite::Effect(SceneEffect::Segment(design))).await?;
+        let written = strip.write(StripWrite::Effect(SceneEffect::Segment(design))).await;
+        if let Some(running) = &mut self.state.lock().unwrap().running {
+            running.is_failing = written.is_err();
+            if written.is_ok() {
+                running.last_frame = Some(frame.clone());
+            }
+        }
+        written?;
 
         let needs_turning_on = self.state.lock().unwrap().running.as_ref().is_some_and(|running| running.needs_turning_on);
         if needs_turning_on {
@@ -448,6 +511,59 @@ mod tests {
         assert_eq!(view.effect_name.as_deref(), Some("Waves"));
         assert_eq!(view.save_problem.as_deref(), Some("A scene of the app is running"));
         assert_keeps_the_last_frame(&strip, 1);
+    }
+
+    #[tokio::test]
+    async fn the_report_says_what_runs_and_the_last_frame_is_known_without_asking_the_strip() {
+        use crate::music::music_styles::MusicStyle;
+        use crate::music::sound_input::SoundSource;
+        let (strip, output, first_id, _) = playing(true).await;
+        assert_eq!(output.report().activity, None, "the source has not said what it does yet");
+        let music = LiveActivity::Music { style: MusicStyle::Level, colors: vec![[0, 100, 100, 0]], source: SoundSource::ThisComputer };
+        output.set_activity(first_id, std::sync::Arc::new(move || Some(music.clone())));
+        let report = output.report();
+        assert_eq!((report.activity, report.look.unwrap().name.as_str()), (Some(ActivityKind::Music), "Music: Level"));
+        assert!(!report.uses_microphone);
+        let room = LiveActivity::Music { style: MusicStyle::Level, colors: vec![[0, 100, 100, 0]], source: SoundSource::Room { microphone_id: None } };
+        output.set_activity(first_id, std::sync::Arc::new(move || Some(room.clone())));
+        assert!(output.report().uses_microphone);
+        assert_eq!(output.shown_view().unwrap().unwrap().segments[0], build_segment_view(&strip.raw()).segments[0]);
+        output.begin_dimming(25).await;
+        assert_eq!(output.shown_view().unwrap().unwrap().brightness, 25, "the slider must not jump back");
+
+        // An output that was replaced can no longer say what runs
+        let second = output.start(&strip, OutputLabel::music()).await.unwrap();
+        assert_eq!(output.report().look, None);
+        output.set_activity(first_id, std::sync::Arc::new(|| Some(LiveActivity::LightDelayTest)));
+        assert_eq!(output.report().activity, None);
+        output.set_activity(second.id, std::sync::Arc::new(|| Some(LiveActivity::LightDelayTest)));
+        assert_eq!(output.report().activity, Some(ActivityKind::LightDelayTest));
+
+        output.stop(&strip).await;
+        assert_eq!((output.report().look, output.shown_view()), (None, None));
+    }
+
+    /// A strip that has been unplugged.
+    struct LostStrip;
+
+    impl StripAccess for LostStrip {
+        async fn read(&self) -> Result<RawSegmentData, String> {
+            Err("unreachable".to_string())
+        }
+
+        async fn write(&self, _write: StripWrite) -> Result<(), String> {
+            Err("unreachable".to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_strip_that_takes_no_frames_is_reported_until_it_takes_one_again() {
+        let (strip, output, id, _) = playing(true).await;
+        assert_eq!(output.report().condition, None);
+        assert!(output.write_frame(&LostStrip, id, &blue_frame()).await.is_err());
+        assert_eq!(output.report().condition.unwrap().kind, ConditionKind::Unreachable);
+        output.write_frame(&strip, id, &red_frame()).await.unwrap();
+        assert_eq!(output.report().condition, None);
     }
 
     #[tokio::test]

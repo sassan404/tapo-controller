@@ -53,7 +53,34 @@ pub enum StepAt {
     Ended,
 }
 
+/// Where an evolution is at a moment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvolutionProgress {
+    /// Counting from 1.
+    pub step: usize,
+    pub step_count: usize,
+    /// Until the end, or until the next step when it repeats.
+    pub seconds_left: f64,
+    pub repeats: bool,
+    pub turns_off_at_end: bool,
+}
+
 impl Evolution {
+    /// Returns `None` after the end.
+    pub fn progress_at(&self, seconds: f64) -> Option<EvolutionProgress> {
+        let StepAt::Step(index) = self.step_at(seconds) else { return None };
+        let seconds_through = |step_count: usize| f64::from(self.steps[..step_count].iter().map(|step| step.seconds.max(1)).sum::<u32>());
+        let total = seconds_through(self.steps.len());
+        let seconds_left = if self.repeats { seconds_through(index + 1) - seconds.rem_euclid(total) } else { total - seconds };
+        Some(EvolutionProgress {
+            step: index + 1,
+            step_count: self.steps.len(),
+            seconds_left,
+            repeats: self.repeats,
+            turns_off_at_end: self.turns_off_at_end,
+        })
+    }
+
     /// Which step is due this many seconds after the start.
     pub fn step_at(&self, seconds: f64) -> StepAt {
         let total = f64::from(self.steps.iter().map(|step| step.seconds.max(1)).sum::<u32>());

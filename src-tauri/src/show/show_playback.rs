@@ -9,6 +9,7 @@ use tokio::time::Instant;
 use super::light_show::{Show, ShowRenderer};
 use crate::music::frame::{keep_short_flashes, Frame};
 use crate::music::frame_writer::FrameSource;
+use crate::music::live_activity::{ActivityReader, LiveActivity, LiveSource};
 use crate::music::sound_devices::sound_host;
 
 /// A small output buffer, as everything in it is heard later than the player reports.
@@ -153,6 +154,25 @@ impl FrameSource for ShowSource {
         }
         let taken_at = Instant::now();
         Some(Frame::still(keep_short_flashes(from, until, |moment| self.renderer.render(snapshot.seconds_at(taken_at, moment)))))
+    }
+}
+
+impl LiveSource for ShowSource {
+    /// Holds the playback weakly, as it plays the song while it exists.
+    fn activity_reader(&self) -> ActivityReader {
+        let (playback, shown) = (Arc::downgrade(&self.playback), self.shown.clone());
+        Arc::new(move || {
+            let playback = playback.upgrade()?;
+            let snapshot = playback.snapshot();
+            let show = shown.lock().unwrap().clone();
+            Some(LiveActivity::Show {
+                title: show.title.clone(),
+                colors: show.colors.clone(),
+                seconds: snapshot.heard_seconds,
+                length_seconds: playback.length_seconds,
+                paused: snapshot.paused,
+            })
+        })
     }
 }
 

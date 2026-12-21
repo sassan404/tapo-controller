@@ -78,7 +78,7 @@ pub struct PaintedSegment {
 }
 
 // The same id every time, as a new one makes the strip blink
-const PAINTED_DESIGN_ID: &str = "TapoController_PaintedSegments";
+pub const PAINTED_DESIGN_ID: &str = "TapoController_PaintedSegments";
 const PAINTED_DESIGN_NAME: &str = "Painted segments";
 /// The strip rejects more.
 const MAXIMUM_DISPLAY_COLORS: usize = 4;
@@ -122,6 +122,19 @@ pub fn change_motion(raw: &RawSegmentData, motion: SegmentEffectType, speed: u8)
     Ok(build_design(segment_states, overall_brightness, motion)?.with_speed(speed).with_carousel(false))
 }
 
+/// The same lights at full brightness, where the view shows the unscaled colors.
+pub fn at_full_brightness(raw: &RawSegmentData) -> RawSegmentData {
+    let mut full_brightness = raw.clone();
+    full_brightness.device.brightness = 100;
+    if let Some(rule) = &mut full_brightness.segment_effect_rule {
+        rule.brightness = Some(100);
+    }
+    if let Some(effect) = &mut full_brightness.lighting_effect {
+        effect.brightness = Some(100);
+    }
+    full_brightness
+}
+
 /// Builds the design that replaces whatever is running, so that the strip can be painted.
 /// Keeps the overall brightness and the colors that `build_segment_view` shows, but unscaled.
 /// Also keeps a known motion with its speed, which built-in scenes do not report.
@@ -131,16 +144,7 @@ pub fn start_painting(raw: &RawSegmentData) -> Result<SegmentEffect, String> {
         .or_else(|| running_lighting_effect(raw).and_then(|effect| effect.brightness))
         .unwrap_or(raw.device.brightness);
 
-    // At full brightness the view shows the unscaled colors
-    let mut full_brightness = raw.clone();
-    full_brightness.device.brightness = 100;
-    if let Some(rule) = &mut full_brightness.segment_effect_rule {
-        rule.brightness = Some(100);
-    }
-    if let Some(effect) = &mut full_brightness.lighting_effect {
-        effect.brightness = Some(100);
-    }
-    let segment_states = build_segment_view(&full_brightness).segments.into_iter()
+    let segment_states = build_segment_view(&at_full_brightness(raw)).segments.into_iter()
         .map(|color| match color {
             SegmentColor::Color { hue, saturation, brightness } => [hue, saturation, brightness, 0],
             SegmentColor::White { color_temp, brightness } => {
@@ -260,7 +264,7 @@ fn known_motion(rule: &SegmentEffectRuleResult) -> Option<SegmentEffectType> {
 }
 
 /// Returns the running motion, if it is known, and its speed from 1 to 10.
-fn running_motion(raw: &RawSegmentData) -> Option<(SegmentEffectType, u8)> {
+pub fn running_motion(raw: &RawSegmentData) -> Option<(SegmentEffectType, u8)> {
     let rule = running_segment_effect_rule(raw)?;
     Some((known_motion(rule)?, rule.speed.unwrap_or(DEFAULT_SPEED).clamp(1, 10)))
 }

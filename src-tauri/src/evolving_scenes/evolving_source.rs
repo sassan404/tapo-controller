@@ -1,13 +1,15 @@
 //! Feeds the steps of an evolving scene to the frame writer, each one when it is due.
+use std::sync::Arc;
 use tapo::requests::SegmentEffectType;
 use tokio::time::Instant;
 
 use super::evolution::{Evolution, StepAt};
 use crate::music::frame::Frame;
 use crate::music::frame_writer::FrameSource;
+use crate::music::live_activity::{ActivityReader, LiveActivity, LiveSource};
 
 pub struct EvolvingSource {
-    evolution: Evolution,
+    evolution: Arc<Evolution>,
     segment_count: usize,
     started_at: Instant,
     /// The writer asks again while a step lasts, so its frame is kept.
@@ -16,7 +18,7 @@ pub struct EvolvingSource {
 
 impl EvolvingSource {
     pub fn new(evolution: Evolution, segment_count: usize) -> Self {
-        Self { evolution, segment_count, started_at: Instant::now(), last_frame: None }
+        Self { evolution: Arc::new(evolution), segment_count, started_at: Instant::now(), last_frame: None }
     }
 }
 
@@ -38,6 +40,13 @@ impl FrameSource for EvolvingSource {
         }
         self.last_frame = Some((index, frame.clone()));
         Some(frame)
+    }
+}
+
+impl LiveSource for EvolvingSource {
+    fn activity_reader(&self) -> ActivityReader {
+        let (evolution, started_at) = (self.evolution.clone(), self.started_at);
+        Arc::new(move || Some(LiveActivity::Scene { progress: evolution.progress_at(started_at.elapsed().as_secs_f64()) }))
     }
 }
 

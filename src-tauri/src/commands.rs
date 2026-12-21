@@ -3,16 +3,19 @@ use tauri::State;
 use tauri::async_runtime::spawn_blocking;
 use serde::{Deserialize, Serialize};
 use tapo::requests::SegmentEffectType;
-use log::error;
+use log::{error, warn};
 
 use crate::device::{connect_device, connect_saved_strips, ConnectReason, DeviceManager, TapoDevice, DeviceInfo};
 use crate::saved_scenes::SceneLibrary;
 use crate::scenes::{saved_scene, scenes, Scene};
-use crate::segments::{build_segment_view, PaintedSegment, SegmentView};
+use crate::scene_commands::LastSurprises;
+use crate::segments::{build_segment_view, PaintedSegment};
 use crate::session::{StripStates, StripStatus};
+use crate::strip_looks::{KnownEffects, NowOnStrip};
 use crate::storage::{Storage, Preset, Schedule, SavedDevice};
 use crate::scheduler::SchedulerManager;
 use crate::discovery;
+use crate::music::live_output::OutputKind;
 use crate::music::live_session::{stop_all_live_sessions, stop_live_session};
 use crate::credentials::{
     Login, LoginState, SavedCredentials, load_saved_credentials, store_saved_credentials, restore_login,
@@ -353,12 +356,6 @@ pub async fn reconnect_device(
     Ok(serde_json::json!({ "success": true, "device": info }))
 }
 
-/// Does not contact the strip.
-#[tauri::command]
-pub async fn login_refused(ip: String, strip_states: State<'_, StripStates>) -> Result<bool, String> {
-    Ok(strip_states.get(&ip).login_refused())
-}
-
 // ============ Device Discovery ============
 
 #[tauri::command]
@@ -387,22 +384,38 @@ pub async fn device_info(
     }
 }
 
+/// Reads and describes what the strip shows. While the app draws on the strip, it is not asked, as
+/// that would delay the frames.
 #[tauri::command]
-pub async fn device_segments(
-    ip: Option<String>,
+pub async fn now_on_strip(
+    ip: String,
     devices: State<'_, DeviceManager>,
-) -> Result<SegmentView, String> {
+    strip_states: State<'_, StripStates>,
+    library: State<'_, SceneLibraryState>,
+    last_surprises: State<'_, LastSurprises>,
+) -> Result<NowOnStrip, String> {
     let connected_devices = devices.read().await;
-    let device = if let Some(ref ip) = ip {
-        connected_devices.get(ip)
-    } else {
-        connected_devices.values().next()
+    let Some(device) = connected_devices.get(&ip) else {
+        return Ok(NowOnStrip::without_answer(strip_states.get(&ip).login_refused()));
     };
-
-    match device {
-        Some(device) => Ok(build_segment_view(&device.get_raw_segment_data().await?)),
-        None => Err("Not connected to device".to_string()),
+    if let Some(view) = device.live_output.shown_view() {
+        return Ok(NowOnStrip::from_output(view));
     }
+    let raw = match device.get_raw_segment_data().await {
+        Ok(raw) => raw,
+        Err(error) => {
+            warn!("Reading {ip} failed: {error}");
+            return Ok(NowOnStrip::without_answer(strip_states.get(&ip).login_refused()));
+        }
+    };
+    let status = device.live_output.status();
+    let known = KnownEffects {
+        last_surprise: last_surprises.get(&ip),
+        // The Scenes tab says when they cannot be read
+        saved_scenes: library.0.list().unwrap_or_default(),
+        stop_message: if status.kind == Some(OutputKind::Scene) { &status.message } else { "" },
+    };
+    Ok(NowOnStrip::from_strip(&raw, &known))
 }
 
 #[tauri::command]

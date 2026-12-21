@@ -20,6 +20,7 @@ mod segments;
 mod session;
 mod music;
 mod show;
+mod strip_looks;
 mod logging;
 mod log_commands;
 
@@ -239,10 +240,9 @@ pub fn run() {
             commands::delete_device,
             commands::add_device,
             commands::reconnect_device,
-            commands::login_refused,
             commands::discover_devices_cmd,
             commands::device_info,
-            commands::device_segments,
+            commands::now_on_strip,
             commands::paint_segments,
             commands::set_motion,
             commands::start_painting,

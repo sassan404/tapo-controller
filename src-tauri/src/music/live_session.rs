@@ -4,11 +4,15 @@ use log::{info, warn};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::frame::Frame;
-use super::frame_writer::{write_frames, FrameSource, FrameTarget, WriteReport, WriterEnd};
+use super::frame_writer::{write_frames, FrameTarget, WriteReport, WriterEnd};
 use super::light_delay::LightDelays;
-use super::live_output::{LiveOutputStatus, OutputKind, OutputLabel, StartedOutput};
+use super::live_activity::LiveSource;
+use super::live_output::{LiveOutputReport, OutputKind, OutputLabel, StartedOutput};
 use crate::device::DeviceManager;
 use crate::segments::SegmentView;
+
+/// How often the interface is told about changes of what runs, such as another style or a pause.
+const REPORT_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Serialize)]
 struct LiveFrameEvent<'event> {
@@ -19,7 +23,7 @@ struct LiveFrameEvent<'event> {
 #[derive(Clone, Serialize)]
 struct LiveOutputEvent<'event> {
     ip: &'event str,
-    status: LiveOutputStatus,
+    status: LiveOutputReport,
 }
 
 /// Looks the strip up for every write, so that it can be removed or reconnected meanwhile.
@@ -46,10 +50,10 @@ impl FrameTarget for ConnectedStrip {
     }
 }
 
-pub async fn live_output_status(app: &AppHandle, ip: &str) -> LiveOutputStatus {
+pub async fn live_output_status(app: &AppHandle, ip: &str) -> LiveOutputReport {
     let devices = app.state::<DeviceManager>().inner().clone();
     let connected_devices = devices.read().await;
-    connected_devices.get(ip).map(|device| device.live_output.status()).unwrap_or_default()
+    connected_devices.get(ip).map(|device| device.live_output.report()).unwrap_or_default()
 }
 
 async fn emit_status(app: &AppHandle, ip: &str) {
@@ -57,9 +61,28 @@ async fn emit_status(app: &AppHandle, ip: &str) {
     app.emit("live-output-changed", LiveOutputEvent { ip, status }).ok();
 }
 
+/// Tells the interface whenever what runs changes, until the output ends or is replaced.
+fn report_changes(app: AppHandle, ip: String, output_id: u64) {
+    tauri::async_runtime::spawn(async move {
+        let devices = app.state::<DeviceManager>().inner().clone();
+        let mut last_report = None;
+        loop {
+            let report = match devices.read().await.get(&ip) {
+                Some(device) if device.live_output.overall_brightness(output_id).is_some() => device.live_output.report(),
+                _ => return,
+            };
+            if last_report.as_ref() != Some(&report) {
+                app.emit("live-output-changed", LiveOutputEvent { ip: &ip, status: report.clone() }).ok();
+                last_report = Some(report);
+            }
+            tokio::time::sleep(REPORT_INTERVAL).await;
+        }
+    });
+}
+
 /// Shows the frames of a source on the strip until the source ends or something stops it. Then
 /// music gives the lights back, and a live scene keeps its last frame.
-pub async fn start_live_session<Source: FrameSource + 'static>(
+pub async fn start_live_session<Source: LiveSource + 'static>(
     app: &AppHandle,
     ip: &str,
     label: OutputLabel,
@@ -80,7 +103,11 @@ pub async fn start_live_session<Source: FrameSource + 'static>(
             return Err(error);
         }
     };
+    if let Some(device) = devices.read().await.get(ip) {
+        device.live_output.set_activity(started.id, source.activity_reader());
+    }
     emit_status(app, ip).await;
+    report_changes(app.clone(), ip.to_string(), started.id);
     info!("Started {}", label.name);
 
     let strip = ConnectedStrip { app: app.clone(), ip: ip.to_string(), output_id: started.id };

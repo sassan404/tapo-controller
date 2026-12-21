@@ -10,7 +10,7 @@ use super::click_player::ClickPlayer;
 use super::color_sets::{color_sets, palette, ColorSet};
 use super::light_delay::{ClickFlashes, LightDelays, MAXIMUM_LIGHT_DELAY_MILLISECONDS};
 use super::live_music::{MusicChoices, MusicSettings, MusicSource};
-use super::live_output::{LiveOutputStatus, OutputLabel};
+use super::live_output::{LiveOutputReport, OutputLabel};
 use super::live_session::{live_output_status, start_live_session, stop_live_session};
 use super::sound_analysis::SoundLevels;
 use super::sound_devices::{list_microphones, Microphone};
@@ -173,7 +173,7 @@ pub async fn stop_music(req: StripRequest, app: AppHandle) -> Result<(), String>
 }
 
 #[tauri::command]
-pub async fn music_status(req: StripRequest, app: AppHandle) -> Result<LiveOutputStatus, String> {
+pub async fn music_status(req: StripRequest, app: AppHandle) -> Result<LiveOutputReport, String> {
     Ok(live_output_status(&app, &req.ip).await)
 }
 

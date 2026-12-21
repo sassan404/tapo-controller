@@ -3,7 +3,7 @@ import { invoke } from '../invoke';
 import { ViewLogsLink } from '../components/ViewLogsLink';
 import { listen } from '@tauri-apps/api/event';
 import { FolderOpen, Music, Pause, Play, Shuffle, Square, Volume2 } from 'lucide-react';
-import { segmentStyle } from '../components/SegmentStrip';
+import { segmentStyle } from '../segmentStyle';
 import { useLiveOutput } from './liveOutput';
 import { ShowEditor } from './ShowEditor';
 import { ShowLibrary, ShowSummary } from './ShowLibrary';

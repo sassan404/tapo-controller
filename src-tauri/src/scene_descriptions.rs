@@ -42,6 +42,8 @@ pub struct LiveColorOption {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SceneDescription {
     pub kind: SceneKind,
+    /// Whether the colors change by themselves. Always for a live or evolving scene.
+    pub moves: bool,
     /// The different colors in their order on the strip.
     pub colors: Vec<NamedColor>,
     /// How many more different colors there are than `colors` names.
@@ -113,10 +115,12 @@ pub fn named_colors(colors: &[SegmentColor]) -> (Vec<NamedColor>, usize) {
     (named, different.len())
 }
 
+/// A still scene that the strip runs, unless the caller changes that.
 pub fn description_of(colors: &[SegmentColor], layout: Option<String>, motion: String, speed: Option<String>, color_choice: Option<String>) -> SceneDescription {
     let (colors, different_count) = named_colors(colors);
     SceneDescription {
         kind: SceneKind::Strip,
+        moves: false,
         more_color_count: different_count - colors.len(),
         colors,
         layout,
@@ -138,7 +142,7 @@ pub fn describe_settings(settings: &SceneSettings) -> SceneDescription {
             describe_design(&settings.strip_design().expect("Looks and designs run on the strip")),
         SceneSettings::Live { scene, colors } => match LiveScene::from_key(scene) {
             Some(scene) => describe_live(scene, &colors_of(colors)),
-            None => description_of(&colors_of(colors), None, format!("An unknown live scene: {scene}"), None, None),
+            None => description_of(&colors_of(colors), None, format!("An unknown ever-changing scene: {scene}"), None, None),
         },
         SceneSettings::Evolving(evolving) => describe_evolving(evolving),
     }
@@ -151,18 +155,22 @@ pub fn describe_design(design: &SceneDesign) -> SceneDescription {
         .collect();
     let different_count = named_colors(&colors).1;
     let is_moving = design.motion != SegmentEffectType::None;
-    description_of(
-        &colors,
-        Some(layout_wording(design, different_count).to_string()),
-        motion_wording(&design.motion).to_string(),
-        is_moving.then(|| speed_wording(design.speed)),
-        design.color_choice.map(|choice| color_choice_wording(choice).to_string()),
-    )
+    SceneDescription {
+        moves: is_moving,
+        ..description_of(
+            &colors,
+            Some(layout_wording(design, different_count).to_string()),
+            motion_wording(&design.motion).to_string(),
+            is_moving.then(|| speed_wording(design.speed)),
+            design.color_choice.map(|choice| color_choice_wording(choice).to_string()),
+        )
+    }
 }
 
 /// For a scene from the phone app, which reports only its colors.
-pub fn describe_built_in(colors: &[SegmentColor]) -> SceneDescription {
-    description_of(colors, None, BUILT_IN_MOTION.to_string(), None, None)
+pub fn describe_built_in(colors: &[SegmentColor], moves: bool) -> SceneDescription {
+    let motion = if moves { BUILT_IN_MOTION } else { motion_wording(&SegmentEffectType::None) };
+    SceneDescription { moves, ..description_of(colors, None, motion.to_string(), None, None) }
 }
 
 /// For a live scene with the colors of its default choice.
@@ -170,6 +178,7 @@ pub fn describe_live(scene: LiveScene, colors: &[SegmentColor]) -> SceneDescript
     let frames_per_second = scene.frames_per_second();
     SceneDescription {
         kind: SceneKind::Live,
+        moves: true,
         ..description_of(colors, None, scene.motion().to_string(), Some(format!("Calm, {frames_per_second} changes per second")), None)
     }
 }
@@ -269,9 +278,12 @@ mod tests {
             SegmentColor::Color { hue: 0, saturation: 87, brightness: 100 },
             SegmentColor::Color { hue: 182, saturation: 94, brightness: 100 },
         ];
-        let description = describe_built_in(&colors);
+        let description = describe_built_in(&colors, true);
         assert_eq!(names(&description), ["red", "cyan"]);
         assert_eq!(description.motion, BUILT_IN_MOTION);
         assert_eq!((description.layout, description.speed, description.color_choice), (None, None, None));
+        assert!(description.moves);
+        let one_color = describe_built_in(&colors[..1], false);
+        assert_eq!((one_color.moves, one_color.motion.as_str()), (false, "Still: the colors stay where they are"));
     }
 }

@@ -6,6 +6,7 @@ use tokio::time::Instant;
 use super::click_player::{ClickPlayer, CLICK_INTERVAL};
 use super::frame::{keep_short_flashes, Frame};
 use super::frame_writer::FrameSource;
+use super::live_activity::{ActivityReader, LiveActivity, LiveSource};
 use crate::segments::SegmentState;
 
 /// Until the delay of a strip has been set.
@@ -65,6 +66,12 @@ impl FrameSource for ClickFlashes {
         Some(Frame::still(keep_short_flashes(from, until, |moment| {
             vec![flash_color(last_click, moment); self.segment_count]
         })))
+    }
+}
+
+impl LiveSource for ClickFlashes {
+    fn activity_reader(&self) -> ActivityReader {
+        Arc::new(|| Some(LiveActivity::LightDelayTest))
     }
 }
 

@@ -1,0 +1,47 @@
+import { CompactSoundMeter } from '../music/SoundMeter';
+import type { NamedColor } from '../sceneDescriptions';
+import { segmentStyle } from '../segmentStyle';
+import type { StripCondition, StripLook } from '../stripReading';
+
+function ColorChips({ colors, moreColorCount, className }: { colors: NamedColor[]; moreColorCount: number; className: string }) {
+  return (
+    <ul aria-label="Colors" className={`flex flex-wrap content-start gap-x-3 gap-y-1 text-xs leading-4 text-zinc-300 overflow-hidden ${className}`}>
+      {colors.map(({ color, name }, index) => (
+        <li key={index} className="flex items-center gap-1.5">
+          <span aria-hidden="true" className="w-3 h-3 rounded-full bg-zinc-800 border border-zinc-700" style={segmentStyle(color, 1)} />
+          {name}
+        </li>
+      ))}
+      {moreColorCount > 0 && <li className="text-zinc-500">and {moreColorCount} more</li>}
+    </ul>
+  );
+}
+
+/** The colors, the motion and what the look needs. Every row keeps its height, so that a new look moves nothing. */
+export function LookDetails({ look, condition, isWide, showsSound }: {
+  look: StripLook | null;
+  condition: StripCondition | null;
+  /** Whether each row fits on one line. */
+  isWide: boolean;
+  /** Replaces the detail with the sound meter, which also says what the app listens to. */
+  showsSound: boolean;
+}) {
+  const rowClassName = `text-xs leading-4 overflow-hidden ${isWide ? 'h-4 truncate' : 'h-8'}`;
+  const motion = look && [look.description.motion, look.description.speed].filter(Boolean).join('. Speed: ');
+  const lastLook = condition && look && `${condition.kind === 'off' ? 'Set to' : 'Last seen'}: ${look.name}`;
+  const detail = lastLook ?? look?.detail ?? '';
+  const appNeed = condition ? condition.explanation : look?.app_need ?? '';
+  return (
+    <div className="space-y-1.5">
+      <div className={`space-y-1.5 ${condition ? 'opacity-50' : ''}`}>
+        <ColorChips colors={look?.description.colors ?? []} moreColorCount={look?.description.more_color_count ?? 0}
+          className={isWide ? 'h-4' : 'h-14'} />
+        <p title={motion ?? undefined} className={`${rowClassName} text-zinc-300`}>{motion}</p>
+      </div>
+      {showsSound
+        ? <div className={rowClassName}><CompactSoundMeter /></div>
+        : <p title={detail} className={`${rowClassName} text-zinc-300`}>{detail}</p>}
+      <p title={appNeed} className={`${rowClassName} text-zinc-400`}>{appNeed}</p>
+    </div>
+  );
+}

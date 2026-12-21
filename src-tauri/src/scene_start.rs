@@ -46,7 +46,7 @@ pub async fn start_scene_settings(app: &AppHandle, ip: &str, start: SceneStart) 
             device.start_scene(&SceneChoice::Design { design, id: start.id, name: start.name }).await
         }
         SceneSettings::Live { scene, .. } => {
-            let live_scene = LiveScene::from_key(scene).ok_or_else(|| format!("Unknown live scene: {scene}"))?;
+            let live_scene = LiveScene::from_key(scene).ok_or_else(|| format!("Unknown ever-changing scene: {scene}"))?;
             let palette = start.settings.main_colors();
             if palette.is_empty() {
                 return Err("The scene has no colors".to_string());

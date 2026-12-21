@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '../invoke';
 import { listen } from '@tauri-apps/api/event';
+import type { StripCondition, StripLook } from '../stripReading';
 
 export interface LiveOutputStatus {
   running: boolean;
@@ -11,6 +12,13 @@ export interface LiveOutputStatus {
   kind: 'music' | 'scene' | null;
   /** Only while a live or evolving scene runs: its key and what was chosen for it. */
   scene: { key: string; options: SceneOptions } | null;
+  /** What runs exactly, or null when nothing does. */
+  activity: 'scene' | 'music' | 'show' | 'light_delay_test' | null;
+  uses_microphone: boolean;
+  /** What it looks like, or null when nothing runs. */
+  look: StripLook | null;
+  /** Set while the strip does not take the frames. */
+  condition: StripCondition | null;
 }
 
 /** What the user chose for a scene of the app, as scene_settings.rs reads it. */
@@ -22,18 +30,18 @@ export interface SceneOptions {
   turn_off_at_end?: boolean | null;
 }
 
-/** Whether the music, a show, a test or a live scene plays on this strip, and the last frame that it sent. */
-export function useLiveOutput<View>(ip: string) {
-  const [status, setStatus] = useState<LiveOutputStatus>({ running: false, message: '', kind: null, scene: null });
-  const [frame, setFrame] = useState<View | null>(null);
+const NOTHING_RUNS: LiveOutputStatus = {
+  running: false, message: '', kind: null, scene: null, activity: null, uses_microphone: false, look: null, condition: null,
+};
+
+/** Whether the music, a show, a test or a live scene plays on this strip. */
+export function useLiveOutput(ip: string) {
+  const [status, setStatus] = useState(NOTHING_RUNS);
 
   useEffect(() => {
     let stopped = false;
     const statusListening = listen<{ ip: string; status: LiveOutputStatus }>('live-output-changed', event => {
       if (event.payload.ip === ip) setStatus(event.payload.status);
-    });
-    const frameListening = listen<{ ip: string; view: View }>('live-frame', event => {
-      if (event.payload.ip === ip) setFrame(event.payload.view);
     });
     invoke<LiveOutputStatus>('music_status', { req: { ip } })
       .then(current => { if (!stopped) setStatus(current); })
@@ -41,18 +49,29 @@ export function useLiveOutput<View>(ip: string) {
     return () => {
       stopped = true;
       statusListening.then(stopListening => stopListening());
-      frameListening.then(stopListening => stopListening());
     };
   }, [ip]);
 
   return {
     ...status,
-    frame: status.running ? frame : null,
     /** Music, a show or the click, which a scene of the app does not count as. */
     musicRunning: status.running && status.kind === 'music',
     /** The last message of music, a show or the click. */
     musicMessage: status.kind === 'music' ? status.message : '',
   };
+}
+
+/** Calls back with every frame that the app sends to this strip. */
+export function useLiveFrames<View>(ip: string, onFrame: (view: View) => void) {
+  const newestOnFrame = useRef(onFrame);
+  newestOnFrame.current = onFrame;
+
+  useEffect(() => {
+    const frameListening = listen<{ ip: string; view: View }>('live-frame', event => {
+      if (event.payload.ip === ip) newestOnFrame.current(event.payload.view);
+    });
+    return () => { frameListening.then(stopListening => stopListening()); };
+  }, [ip]);
 }
 
 export function stopMusic(ip: string) {

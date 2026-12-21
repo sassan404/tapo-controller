@@ -1,14 +1,11 @@
 import { useEffect, useState, useRef } from 'react';
-import { HsvColor, HsvColorPicker } from 'react-colorful';
-import { Scenes } from './components/Scenes';
-import { MusicTab } from './music/MusicTab';
-import { ShowPlayer } from './music/ShowPlayer';
-import { ChangeError, SegmentStrip, segmentStyle } from './components/SegmentStrip';
+import { DeviceTab, DeviceView } from './components/DeviceView';
 import { TitleBar } from './components/TitleBar';
 import { LogsScreen } from './components/LogsScreen';
 import { ViewLogsLink } from './components/ViewLogsLink';
 import { getStripChanges } from './stripChanges';
-import { Power, Sun, Wifi, Lock, Mail, Loader2, LogOut, Thermometer, Sparkles, Search, Plus, Trash2, RefreshCw, ChevronLeft, Settings } from 'lucide-react';
+import { useEditChoices } from './useEditChoices';
+import { Wifi, Lock, Mail, Loader2, LogOut, Sparkles, Search, Plus, Trash2, RefreshCw, ChevronLeft, Settings } from 'lucide-react';
 import { invoke } from './invoke';
 import { listen } from '@tauri-apps/api/event';
 import { isEnabled, enable, disable } from '@tauri-apps/plugin-autostart';
@@ -22,8 +19,6 @@ interface DeviceInfo {
   login_refused: boolean;
   device_on: boolean | null;
   brightness: number | null;
-  hue?: number | null;
-  saturation?: number | null;
 }
 
 export default function App() {
@@ -43,29 +38,14 @@ export default function App() {
   // Multi-device state
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
-  const [view, setView] = useState<'devices' | 'display' | 'edit' | 'scenes' | 'music' | 'show'>('devices');
+  const [view, setView] = useState<'devices' | DeviceTab>('devices');
   const [showAddDevice, setShowAddDevice] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
   const [hasUnreadErrors, setHasUnreadErrors] = useState(false);
   const [autoStart, setAutoStart] = useState(false);
 
-  // Control state for selected device
-  const [color, setColor] = useState<HsvColor>({ h: 200, s: 100, v: 100 });
-  const [brightness, setBrightness] = useState(100);
-  const [colorTemp, setColorTemp] = useState(4000);
-  const [mode, setMode] = useState<'color' | 'white' | 'segments'>('color');
-  const [offBrushChosen, setOffBrushChosen] = useState(false);
-  const brush = {
-    hue: Math.round(color.h),
-    saturation: Math.round(color.s),
-    brightness: offBrushChosen ? 0 : Math.round(color.v),
-  };
-  const brushIsOff = brush.brightness === 0;
-
-  const latestMode = useRef(mode);
-  const colorTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const tempTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const editChoices = useEditChoices(selectedDevice);
   const latestLoad = useRef(0);
 
   /** The last Reconnect of each strip by IP address. */
@@ -134,23 +114,6 @@ export default function App() {
       window.removeEventListener('open-logs', onOpenLogs);
     };
   }, []);
-
-  // Load device info when selected device changes
-  useEffect(() => {
-    if (selectedDevice) {
-      const device = devices.find(d => d.ip === selectedDevice);
-      if (device && device.connected) {
-        invoke<{ hue: number | null; saturation: number | null }>('device_info', { ip: selectedDevice })
-          .then(info => {
-            // In Segments mode the picked color is the brush
-            if (info.hue !== null && latestMode.current !== 'segments') {
-              setColor(c => ({ ...c, h: info.hue!, s: info.saturation! }));
-            }
-          })
-          .catch(() => {});
-      }
-    }
-  }, [selectedDevice, devices]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -257,7 +220,7 @@ export default function App() {
 
   const currentDevice = devices.find(d => d.ip === selectedDevice);
   // Stays open while the strip is unreachable, as the view recovers by itself
-  const openDevice = view !== 'devices' && currentDevice ? currentDevice : null;
+  const openDevice = currentDevice ?? null;
 
   const showDevices = () => {
     setView('devices');
@@ -279,8 +242,7 @@ export default function App() {
       : current));
   };
 
-  const handleReadFailed = async (ip: string) => {
-    if (!await invoke<boolean>('login_refused', { ip })) return;
+  const handleLoginRefused = (ip: string) => {
     setDevices(current => (current.some(device => device.ip === ip && !device.login_refused)
       ? current.map(device => (device.ip === ip ? { ...device, login_refused: true } : device))
       : current));
@@ -310,59 +272,6 @@ export default function App() {
       )}
     </>
   );
-
-  const handleBrightness = (val: number) => {
-    setBrightness(val);
-    getStripChanges(selectedDevice).setBrightness(val);
-  };
-
-  const changeMode = (newMode: typeof mode) => {
-    // A delayed update would recolor the whole strip after the switch
-    clearTimeout(colorTimeout.current);
-    clearTimeout(tempTimeout.current);
-    latestMode.current = newMode;
-    setMode(newMode);
-  };
-
-  const handleColorChange = (newColor: HsvColor) => {
-    setColor(newColor);
-    setOffBrushChosen(false);
-    if (mode === 'segments') return;
-    const stripChanges = getStripChanges(selectedDevice);
-    stripChanges.dropWaitingChanges();
-    clearTimeout(colorTimeout.current);
-    colorTimeout.current = setTimeout(async () => {
-      await stripChanges.sendWholeStripChange('device_color', { hue: Math.round(newColor.h), saturation: Math.round(newColor.s) });
-    }, 100);
-  };
-
-  const handleColorTemp = (val: number) => {
-    setColorTemp(val);
-    const stripChanges = getStripChanges(selectedDevice);
-    stripChanges.dropWaitingChanges();
-    clearTimeout(tempTimeout.current);
-    tempTimeout.current = setTimeout(async () => {
-      await stripChanges.sendWholeStripChange('device_temperature', { kelvin: val });
-    }, 100);
-  };
-
-  const quickColors = [
-    { h: 0, s: 100, bg: '#ef4444' },
-    { h: 25, s: 100, bg: '#f97316' },
-    { h: 45, s: 100, bg: '#eab308' },
-    { h: 120, s: 80, bg: '#22c55e' },
-    { h: 180, s: 80, bg: '#06b6d4' },
-    { h: 220, s: 90, bg: '#3b82f6' },
-    { h: 270, s: 80, bg: '#a855f7' },
-    { h: 320, s: 80, bg: '#ec4899' },
-  ];
-
-  const applyQuickColor = async (h: number, s: number) => {
-    setColor({ h, s, v: mode === 'segments' ? 100 : color.v });
-    setOffBrushChosen(false);
-    if (mode === 'segments') return;
-    await getStripChanges(selectedDevice).sendWholeStripChange('device_color', { hue: h, saturation: s });
-  };
 
   if (loading) {
     return (
@@ -538,7 +447,7 @@ export default function App() {
   }
 
   // Device selection
-  if (!openDevice) {
+  if (view === 'devices' || !openDevice) {
     return (
       <div className="h-screen flex flex-col bg-[#0a0a12]">
         <TitleBar />
@@ -572,7 +481,7 @@ export default function App() {
             <div className="space-y-3">
               {devices.map(device => (
                 <div key={device.ip}
-                  onClick={() => { if (device.connected) { setSelectedDevice(device.ip); setView('display'); } }}
+                  onClick={() => { if (device.connected) { setSelectedDevice(device.ip); setView('scenes'); } }}
                   className={`p-4 rounded-xl border transition-all cursor-pointer ${
                     device.connected
                       ? 'bg-zinc-900/50 border-zinc-800 hover:border-violet-500'
@@ -622,158 +531,11 @@ export default function App() {
     );
   }
 
-  const brightnessCard = (
-    <div className="bg-zinc-900/50 rounded-xl p-4">
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2">
-          <Sun size={14} className="text-amber-400" />
-          <span className="text-sm text-zinc-400">Brightness</span>
-        </div>
-        <span className="text-base font-medium text-amber-400">{brightness}%</span>
-      </div>
-      <input type="range" min="1" max="100" value={brightness}
-        onChange={e => handleBrightness(Number(e.target.value))}
-        className="w-full brightness-slider" />
-    </div>
-  );
-
-  // Display, Edit and Scenes views of the open device
   return (
-    <div className="h-screen flex flex-col bg-[#0a0a12]">
-      <TitleBar />
-      <div className="flex-1 overflow-auto p-4 md:p-6">
-        <div className="max-w-3xl mx-auto space-y-4">
-          <button onClick={showDevices} className="flex items-center gap-1 text-zinc-400 hover:text-white">
-            <ChevronLeft size={16} /> Devices
-          </button>
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className={`w-2 h-2 rounded-full ${openDevice.device_on ? 'bg-emerald-400' : 'bg-zinc-600'}`} />
-              <span className="text-lg font-medium">{openDevice.nickname}</span>
-            </div>
-            <div className="flex items-center gap-1">
-              {openDevice.login_refused && reconnectButton(openDevice)}
-              <button onClick={togglePower}
-                className={`p-2.5 rounded-lg transition-colors ${openDevice.device_on ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700'}`}>
-                <Power size={16} />
-              </button>
-            </div>
-          </div>
-          {connectionProblem(openDevice)}
-
-          <div className="flex gap-6 overflow-x-auto border-b border-zinc-800">
-            {(['display', 'edit', 'scenes', 'music', 'show'] as const).map(tab => (
-              <button key={tab} onClick={() => setView(tab)}
-                className={`pb-2 -mb-px border-b-2 text-sm font-medium capitalize transition-colors ${view === tab ? 'border-violet-500 text-white' : 'border-transparent text-zinc-400 hover:text-zinc-200'}`}>
-                {tab}
-              </button>
-            ))}
-          </div>
-
-          {view === 'edit' && (
-            <>
-              {brightnessCard}
-
-              {/* Mode Tabs */}
-              <div className="flex gap-1 p-1 bg-zinc-900/50 rounded-lg">
-                <button onClick={() => changeMode('color')}
-                  className={`flex-1 py-2 rounded-md text-sm font-medium transition-colors ${mode === 'color' ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-zinc-200'}`}>
-                  Color
-                </button>
-                <button onClick={() => changeMode('white')}
-                  className={`flex-1 py-2 rounded-md text-sm font-medium transition-colors ${mode === 'white' ? 'bg-amber-500 text-white' : 'text-zinc-400 hover:text-zinc-200'}`}>
-                  White
-                </button>
-                <button onClick={() => changeMode('segments')}
-                  className={`flex-1 py-2 rounded-md text-sm font-medium transition-colors ${mode === 'segments' ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-zinc-200'}`}>
-                  Segments
-                </button>
-              </div>
-
-              {mode === 'segments' && (
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-lg bg-zinc-800 border border-zinc-700 overflow-hidden">
-                      <div className="h-full" style={segmentStyle(brush, 1)} />
-                    </div>
-                    <span className="text-sm text-zinc-400">Brush: {brushIsOff ? 'Off' : `${brush.brightness}%`}</span>
-                  </div>
-                  <button onClick={() => setOffBrushChosen(true)} aria-pressed={brushIsOff}
-                    className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${brushIsOff ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700'}`}>
-                    Off
-                  </button>
-                </div>
-              )}
-            </>
-          )}
-
-          {/* Stays mounted while editing, as it also keeps the brightness slider up to date */}
-          <div className={view !== 'edit' || mode === 'segments' ? '' : 'hidden'}>
-            <SegmentStrip key={openDevice.ip} ip={openDevice.ip} brightness={brightness} onBrightnessRead={setBrightness}
-              onPowerRead={isOn => handlePowerRead(openDevice.ip, isOn)} onReadFailed={() => handleReadFailed(openDevice.ip)}
-              brush={view === 'edit' && mode === 'segments' ? brush : undefined} />
-          </div>
-          <ChangeError ip={openDevice.ip} />
-
-          {view === 'scenes' && (
-            <>
-              {brightnessCard}
-              <Scenes key={openDevice.ip} ip={openDevice.ip} />
-            </>
-          )}
-
-          {view === 'music' && (
-            <>
-              {brightnessCard}
-              <MusicTab key={openDevice.ip} ip={openDevice.ip} />
-            </>
-          )}
-
-          {view === 'show' && (
-            <>
-              {brightnessCard}
-              <ShowPlayer key={openDevice.ip} ip={openDevice.ip} />
-            </>
-          )}
-
-          {view === 'edit' && (
-            <>
-              {mode !== 'white' ? (
-                <>
-                  <div className="bg-zinc-900/50 rounded-xl p-4">
-                    {/* Pressing the color that is already picked does not call onChange */}
-                    <HsvColorPicker color={color} onChange={handleColorChange} onPointerDown={() => setOffBrushChosen(false)} />
-                  </div>
-                  <div className="grid grid-cols-8 gap-2">
-                    {quickColors.map((c, i) => (
-                      <button key={i} onClick={() => applyQuickColor(c.h, c.s)}
-                        className="aspect-square md:aspect-auto md:h-10 rounded-lg hover:scale-105 transition-transform"
-                        style={{ backgroundColor: c.bg }} />
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <div className="bg-zinc-900/50 rounded-xl p-4">
-                  <div className="flex items-center justify-between mb-3">
-                    <div className="flex items-center gap-2">
-                      <Thermometer size={14} className="text-orange-400" />
-                      <span className="text-sm text-zinc-400">Temperature</span>
-                    </div>
-                    <span className="text-base font-medium text-orange-400">{colorTemp}K</span>
-                  </div>
-                  <input type="range" min="2500" max="6500" value={colorTemp}
-                    onChange={e => handleColorTemp(Number(e.target.value))}
-                    className="w-full temp-slider" />
-                  <div className="flex justify-between mt-2 text-xs text-zinc-600">
-                    <span>Warm</span>
-                    <span>Cool</span>
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      </div>
-    </div>
+    <DeviceView key={openDevice.ip} ip={openDevice.ip} nickname={openDevice.nickname} isOn={openDevice.device_on ?? false}
+      initialBrightness={openDevice.brightness ?? 100} tab={view} editChoices={editChoices}
+      connectionProblem={connectionProblem(openDevice)} reconnectButton={openDevice.login_refused && reconnectButton(openDevice)}
+      onOpenTab={setView} onShowDevices={showDevices} onPower={togglePower}
+      onPowerRead={isOn => handlePowerRead(openDevice.ip, isOn)} onLoginRefused={() => handleLoginRefused(openDevice.ip)} />
   );
 }
