@@ -1,6 +1,6 @@
 # Handoff
 
-Where the work stands, for whoever continues it. Updated on 2026-12-22 after music step 4 of 4.
+Where the work stands, for whoever continues it. Updated on 2026-12-22 after removing the unused commands.
 Rules for working in this repository are in [`AGENTS.md`](../AGENTS.md). What the app does, and where the code is, are in
 [`README.md`](../README.md). This file only has what those two don't.
 
@@ -19,7 +19,8 @@ Update or delete this file when it no longer matches the code. The code is right
    npm run build:frontend
    ```
 
-   All four checks pass. There are no frontend tests.
+   All four checks pass with no warnings, and there are 369 Rust tests. There are no frontend tests.
+   A lower test count only follows removed tests.
 
 ## State
 
@@ -39,6 +40,11 @@ Update or delete this file when it no longer matches the code. The code is right
   **My rules** and *Your own rules (N)*. The nine styles, beat detection, My line, hits, bands and
   the flash limiter behave as before.
 - Music step 4 was tried on the real strip and reported: **all fine**.
+- The 13 unused commands (`last_ip`, `device_info`, `device_effect`, `available_effects`,
+  `list_presets`, `create_preset`, `delete_preset_cmd`, `apply_preset`, `list_schedules`,
+  `create_schedule`, `update_schedule`, `delete_schedule_cmd` and `toggle_schedule`) were removed on
+  the user's decision, along with the scheduler, presets and schedules. Old files on disk, such as
+  `data/presets.json`, `data/schedules.json` and the settings file, are left alone.
 
 ## Next steps
 
@@ -46,15 +52,9 @@ In this order, unless the user says otherwise:
 
 1. **Review the Gallery changes:** `look_history.rs`, `surprise_generator.rs`, `music/color_sets.rs`,
    `GallerySurprise.tsx`, `LookCard.tsx` and `Gallery.tsx`.
-2. **Ask about schedules.** 13 commands have no caller in the interface: `last_ip`, `device_info`,
-   `device_effect`, `available_effects`, `list_presets`, `create_preset`, `delete_preset_cmd`,
-   `apply_preset`, `list_schedules`, `create_schedule`, `update_schedule`, `delete_schedule_cmd` and
-   `toggle_schedule`. The README still lists schedules and presets as features.
-   The proposal was to build a schedules screen that starts scenes, such as Sunrise at 7:00, and to
-   remove the old single-colour presets. The user hasn't decided.
-3. **A real build:** `npm run build` has not been tried recently, and there is no installed app yet.
+2. **A real build:** `npm run build` has not been tried recently, and there is no installed app yet.
    The AppImage step may need extra packages.
-4. **The screenshot** in `docs/` shows the old layout.
+3. **The screenshot** in `docs/` shows an old layout.
 
 Ideas for later, none agreed: moods as a Gallery filter, colour cycles, following a prepared song that
 plays elsewhere, several strips at once, finding a strip whose IP address changed, and offering the
@@ -72,6 +72,14 @@ These other behaviors are not confirmed:
 - [ ] The panel in all three layouts: side by side, on top, and one line
 - [ ] Detailed logging for some minutes: private values are always `[hidden]`
 - [ ] Leaving the app open overnight, then painting: the session is renewed
+
+After removing the unused commands:
+
+- [ ] The app starts, and saved strips connect by themselves
+- [ ] Add a strip by its IP address: it connects and is remembered after a restart
+- [ ] A colour, a white, a scene, painting, music and a show still work
+- [ ] The tray's power and brightness still work
+- [ ] The log shows no errors about schedules, presets or missing commands
 
 ## Working with the user
 

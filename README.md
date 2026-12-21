@@ -47,10 +47,8 @@
 - **Show Editor** - Save shows under a name, change them on a timeline with the song's waveform and beats, tap along, and add notes from a MIDI file
 - **White Temperature** - Warm to cool white (2500K-6500K)
 - **Quick Colors** - 8 preset colors for instant access
-- **Custom Presets** - Save and apply your favorite color/brightness combinations
 - **Multi-Device** - Manage multiple Tapo LED strips from one app
 - **Device Discovery** - Scan your local network to find Tapo devices
-- **Scheduling** - Automate your lights with time-based schedules
 - **Power Control** - Turn on/off with one click
 - **Auto-reconnect** - Remembers your devices, connects them on startup and after signing in, and recovers when a strip was off or unreachable
 - **Secure Credentials** - Your password is kept in memory, and in your OS keychain only if you tick "Remember me"
@@ -172,7 +170,7 @@ The app listens only between Start and Stop, shows *Listening* or *Microphone on
 
 **More** also has the **light delay**: it plays a click every 2 seconds and flashes the strip gently. Move the slider until both come together. The delay is kept for each strip.
 
-While the music plays, the app sends only the newest frame, never more than one at a time, and limits large brightness changes on a quarter of the strip or more to 3 flashes per second. The music status reports how many of the last 5 seconds of frames the limiter calmed; when it is more than 10%, **My rules** says under the rules: *The strip calms some flashes. Fewer or slower rules look smoother.* Stop, quitting from the tray and signing out bring back what the strip showed before. Painting, a color, a scene, the power, the tray or a schedule stops the music instead, and the brightness slider dims it. If the strip cannot be reached for 30 seconds, the music stops and says so.
+While the music plays, the app sends only the newest frame, never more than one at a time, and limits large brightness changes on a quarter of the strip or more to 3 flashes per second. The music status reports how many of the last 5 seconds of frames the limiter calmed; when it is more than 10%, **My rules** says under the rules: *The strip calms some flashes. Fewer or slower rules look smoother.* Stop, quitting from the tray and signing out bring back what the strip showed before. Painting, a color, a scene, the power or the tray stops the music instead, and the brightness slider dims it. If the strip cannot be reached for 30 seconds, the music stops and says so.
 
 ### Ever-changing Scenes and Scenes Over Time
 
@@ -180,7 +178,7 @@ The **Ever-changing** group of the Gallery has scenes that the app works out its
 
 The **Over time** group has scenes that the app changes every few seconds or minutes, while the strip runs each step's own motion in between. **Sunrise** goes from dim deep red to bright warm white, and **Sunset** the other way, over 10, 20 or 30 minutes in steps of 10 seconds that are too small to notice, and then stay. Sunset can turn the strip off at the end. **Drift** moves to a neighboring palette every 2 minutes, with a slow breathe, and goes around again.
 
-Only one thing plays on a strip at a time: an ever-changing or over-time scene replaces music, a show or another scene, and the other way round. Painting, a color, a scene, the power, the tray or a schedule stops it, and the brightness slider dims it while it runs. **Stop**, closing the window to the tray and quitting stop it too, and the strip keeps the last frame as a still design that you can paint. Minimizing the window keeps it running.
+Only one thing plays on a strip at a time: an ever-changing or over-time scene replaces music, a show or another scene, and the other way round. Painting, a color, a scene, the power or the tray stops it, and the brightness slider dims it while it runs. **Stop**, closing the window to the tray and quitting stop it too, and the strip keeps the last frame as a still design that you can paint. Minimizing the window keeps it running.
 
 **Save** in the panel keeps a running ever-changing or over-time scene with its settings, and a surprise as it was made, also while it runs, so that it starts the same way again. Otherwise it keeps what the strip shows. Saved scenes are kept in `data/scenes.json` in the app data folder. Since this version the file also has the kind of each scene; a file from an earlier version is read as it is and written in the new form at the next change.
 
@@ -214,8 +212,6 @@ Below the player, the **editor** shows the song's waveform, its beats and every 
 ### Quick Tips
 
 - **System tray**: Close the window to minimize to tray. Right-click the tray icon for quick power and brightness controls.
-- **Presets**: Save a color/brightness combination you like, then apply it with one click.
-- **Schedules**: Set your lights to turn on/off at specific times automatically.
 - **Multiple devices**: Add more devices from the device list. The app remembers all of them.
 
 ## Tech Stack
@@ -265,8 +261,7 @@ tapo-controller/
 │   │   ├── evolving_scenes/ # Evolving scenes: steps, timing and sending them
 │   │   ├── music/         # Sound input and analysis, beats, styles, fast frame output, flash limit, restoring the lights
 │   │   ├── show/          # Light shows, Beat Saber maps, automatic shows, saved shows, MIDI notes and playing
-│   │   ├── storage.rs     # JSON persistence (devices, presets, schedules)
-│   │   ├── scheduler.rs   # Cron-based schedule execution
+│   │   ├── storage.rs     # JSON persistence (devices, settings, paths for saved scenes, looks and shows)
 │   │   ├── discovery.rs   # Local network device scanning
 │   │   └── credentials.rs # Login in memory, OS keychain integration
 │   ├── vendor/            # Patched tapo crate, see its README

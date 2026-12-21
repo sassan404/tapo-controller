@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use log::{info, trace, warn};
 use tapo::{
     ApiClient, TapoResponseError,
-    requests::{LightingEffectPreset, SegmentEffect, SegmentEffectType},
+    requests::{SegmentEffect, SegmentEffectType},
     responses::{LightingEffectResult, SegmentEffectRuleResult},
 };
 use crate::commands::StorageState;
@@ -306,11 +306,6 @@ impl TapoDevice {
         }).await
     }
 
-    pub async fn set_brightness(&self, brightness: u8) -> Result<(), String> {
-        let _change_guard = self.live_output.begin_change().await;
-        self.run(move |handle| async move { handle.write_brightness(brightness).await }).await
-    }
-
     /// Changes only the brightness: a running effect is dimmed and keeps running.
     pub async fn dim(&self, brightness: u8) -> Result<(), String> {
         let brightness = brightness.clamp(1, 100);
@@ -409,59 +404,6 @@ impl TapoDevice {
         }).await
     }
 
-    pub async fn set_effect(&self, effect_name: &str) -> Result<(), String> {
-        let _change_guard = self.live_output.begin_change().await;
-        let effect = match effect_name.to_lowercase().as_str() {
-            "aurora" => LightingEffectPreset::Aurora,
-            "bubbling_cauldron" => LightingEffectPreset::BubblingCauldron,
-            "candycane" => LightingEffectPreset::CandyCane,
-            "christmas" => LightingEffectPreset::Christmas,
-            "flicker" => LightingEffectPreset::Flicker,
-            "grandmas_christmas_lights" => LightingEffectPreset::GrandmasChristmasLights,
-            "hanukkah" => LightingEffectPreset::Hanukkah,
-            "haunted_mansion" => LightingEffectPreset::HauntedMansion,
-            "icicle" => LightingEffectPreset::Icicle,
-            "lightning" => LightingEffectPreset::Lightning,
-            "ocean" => LightingEffectPreset::Ocean,
-            "rainbow" => LightingEffectPreset::Rainbow,
-            "raindrop" => LightingEffectPreset::Raindrop,
-            "spring" => LightingEffectPreset::Spring,
-            "sunrise" => LightingEffectPreset::Sunrise,
-            "sunset" => LightingEffectPreset::Sunset,
-            "valentines" => LightingEffectPreset::Valentines,
-            _ => return Err(format!("Unknown effect: {}", effect_name)),
-        };
-
-        let effect = &effect;
-        self.run(move |handle| async move {
-            match &*handle {
-                DeviceHandle::Rgbic(d) => d.set_lighting_effect(effect.clone()).await.map_err(StripError::from),
-                DeviceHandle::Rgb(_) => Err("Effects only supported on L920/L930 devices".to_string().into()),
-            }
-        }).await
-    }
-
-    pub fn get_available_effects() -> Vec<String> {
-        vec![
-            "aurora".to_string(),
-            "bubbling_cauldron".to_string(),
-            "candycane".to_string(),
-            "christmas".to_string(),
-            "flicker".to_string(),
-            "grandmas_christmas_lights".to_string(),
-            "hanukkah".to_string(),
-            "haunted_mansion".to_string(),
-            "icicle".to_string(),
-            "lightning".to_string(),
-            "ocean".to_string(),
-            "rainbow".to_string(),
-            "raindrop".to_string(),
-            "spring".to_string(),
-            "sunrise".to_string(),
-            "sunset".to_string(),
-            "valentines".to_string(),
-        ]
-    }
 }
 
 impl StripAccess for TapoDevice {

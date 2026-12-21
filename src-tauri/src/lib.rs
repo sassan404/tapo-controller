@@ -1,7 +1,6 @@
 mod storage;
 mod device;
 mod commands;
-mod scheduler;
 mod discovery;
 mod credentials;
 mod color_names;
@@ -45,7 +44,7 @@ use show::show_library::ShowLibrary;
 use show::show_library_commands::ShowLibraryState;
 use session::{StripStates, RECONNECT_INTERVAL};
 use storage::Storage;
-use commands::{SceneLibraryState, StorageState, SchedulerState};
+use commands::{SceneLibraryState, StorageState};
 use saved_scenes::SceneLibrary;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -93,28 +92,16 @@ pub fn run() {
             app.manage(scene_commands::LastSurprises::default());
             app.manage(look_history::LookHistory::default());
 
-            // Auto-reconnect and start scheduler in background
-            let dm_clone = device_manager.clone();
+            // Auto-reconnect in background
             let storage_clone = storage.clone();
             let app_handle = app.handle().clone();
 
             tauri::async_runtime::spawn(async move {
-                *startup_login = commands::restore_saved_login(&app_handle, storage_clone.clone()).await;
+                *startup_login = commands::restore_saved_login(&app_handle, storage_clone).await;
                 drop(startup_login);
 
                 // Auto-reconnect saved devices
                 connect_saved_strips(&app_handle).await;
-
-                // Start scheduler
-                match scheduler::create_scheduler_manager(dm_clone, storage_clone).await {
-                    Ok(scheduler_mgr) => {
-                        app_handle.manage(SchedulerState(scheduler_mgr));
-                        info!("Scheduler started");
-                    }
-                    Err(e) => {
-                        error!("Failed to start scheduler: {}", e);
-                    }
-                }
 
                 // Connect strips that were off or unreachable when they come back
                 loop {
@@ -240,13 +227,11 @@ pub fn run() {
             commands::login,
             commands::logout,
             commands::auth_status,
-            commands::last_ip,
             commands::list_devices,
             commands::delete_device,
             commands::add_device,
             commands::reconnect_device,
             commands::discover_devices_cmd,
-            commands::device_info,
             commands::now_on_strip,
             commands::paint_segments,
             commands::set_motion,
@@ -263,17 +248,6 @@ pub fn run() {
             commands::device_brightness,
             commands::device_color,
             commands::device_temperature,
-            commands::device_effect,
-            commands::available_effects,
-            commands::list_presets,
-            commands::create_preset,
-            commands::delete_preset_cmd,
-            commands::apply_preset,
-            commands::list_schedules,
-            commands::create_schedule,
-            commands::update_schedule,
-            commands::delete_schedule_cmd,
-            commands::toggle_schedule,
             commands::get_saved_credentials,
             music::music_commands::music_color_sets,
             music::music_commands::microphones,

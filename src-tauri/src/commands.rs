@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tapo::requests::SegmentEffectType;
 use log::{error, warn};
 
-use crate::device::{connect_device, connect_saved_strips, ConnectReason, DeviceManager, TapoDevice, DeviceInfo};
+use crate::device::{connect_device, connect_saved_strips, ConnectReason, DeviceManager};
 use crate::saved_scenes::SceneLibrary;
 use crate::scenes::{saved_scene, scenes, Scene};
 use crate::scene_commands::LastSurprises;
@@ -13,8 +13,7 @@ use crate::look_history::LookHistory;
 use crate::segments::{build_segment_view, PaintedSegment};
 use crate::session::{StripStates, StripStatus};
 use crate::strip_looks::{KnownEffects, NowOnStrip};
-use crate::storage::{Storage, Preset, Schedule, SavedDevice};
-use crate::scheduler::SchedulerManager;
+use crate::storage::{Storage, SavedDevice};
 use crate::discovery;
 use crate::music::live_output::OutputKind;
 use crate::music::live_session::{stop_all_live_sessions, stop_live_session};
@@ -26,7 +25,6 @@ use crate::credentials::{
 // ============ State wrappers ============
 
 pub struct StorageState(pub Arc<Storage>);
-pub struct SchedulerState(pub SchedulerManager);
 pub struct SceneLibraryState(pub SceneLibrary);
 
 // ============ Request/Response types ============
@@ -81,33 +79,6 @@ pub struct StartPaintingRequest {
 pub struct TemperatureRequest {
     kelvin: i32,
     ip: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct EffectRequest {
-    name: String,
-    ip: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct CreatePresetRequest {
-    name: String,
-    hue: Option<i32>,
-    saturation: Option<i32>,
-    brightness: i32,
-    color_temperature: Option<i32>,
-    effect: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct CreateScheduleRequest {
-    name: String,
-    time: String,
-    days: Vec<i32>,
-    action: String,
-    preset_id: Option<String>,
-    brightness: Option<i32>,
-    enabled: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -247,14 +218,6 @@ pub async fn auth_status(
     }
 }
 
-#[tauri::command]
-pub async fn last_ip(
-    storage: State<'_, StorageState>,
-) -> Result<serde_json::Value, String> {
-    let ip = storage.0.get_last_ip();
-    Ok(serde_json::json!({ "ip": ip }))
-}
-
 // ============ Device Management Commands ============
 
 #[tauri::command]
@@ -342,9 +305,6 @@ pub async fn add_device(
         added_at: None,
     })?;
 
-    // Save last IP
-    storage.0.save_last_ip(&ip)?;
-
     Ok(serde_json::json!({ "success": true, "device": info }))
 }
 
@@ -366,24 +326,6 @@ pub async fn discover_devices_cmd() -> Result<serde_json::Value, String> {
 }
 
 // ============ Device Control Commands ============
-
-#[tauri::command]
-pub async fn device_info(
-    ip: Option<String>,
-    devices: State<'_, DeviceManager>,
-) -> Result<DeviceInfo, String> {
-    let dm = devices.read().await;
-    let device = if let Some(ref ip) = ip {
-        dm.get(ip)
-    } else {
-        dm.values().next()
-    };
-
-    match device {
-        Some(d) => d.get_info().await,
-        None => Err("Not connected to device".to_string()),
-    }
-}
 
 /// Reads and describes what the strip shows. While the app draws on the strip, it is not asked, as
 /// that would delay the frames.
@@ -581,219 +523,6 @@ pub async fn device_temperature(
         history.remember(&ip, look);
     }
     Ok(SuccessResponse { success: true })
-}
-
-#[tauri::command]
-pub async fn device_effect(
-    req: EffectRequest,
-    devices: State<'_, DeviceManager>,
-) -> Result<SuccessResponse, String> {
-    let dm = devices.read().await;
-    let device = if let Some(ref ip) = req.ip {
-        dm.get(ip)
-    } else {
-        dm.values().next()
-    };
-
-    match device {
-        Some(d) => {
-            d.set_effect(&req.name).await?;
-            Ok(SuccessResponse { success: true })
-        }
-        None => Err("Not connected to device".to_string()),
-    }
-}
-
-#[tauri::command]
-pub async fn available_effects() -> Result<serde_json::Value, String> {
-    Ok(serde_json::json!({ "effects": TapoDevice::get_available_effects() }))
-}
-
-// ============ Preset Commands ============
-
-#[tauri::command]
-pub async fn list_presets(
-    storage: State<'_, StorageState>,
-) -> Result<serde_json::Value, String> {
-    let presets = storage.0.get_presets();
-    Ok(serde_json::json!({ "presets": presets }))
-}
-
-#[tauri::command]
-pub async fn create_preset(
-    req: CreatePresetRequest,
-    storage: State<'_, StorageState>,
-) -> Result<serde_json::Value, String> {
-    let preset = Preset {
-        id: String::new(),
-        name: req.name,
-        hue: req.hue,
-        saturation: req.saturation,
-        brightness: req.brightness,
-        color_temperature: req.color_temperature,
-        effect: req.effect,
-        created_at: String::new(),
-    };
-    let saved = storage.0.save_preset(preset)?;
-    Ok(serde_json::json!({ "preset": saved }))
-}
-
-#[tauri::command]
-pub async fn delete_preset_cmd(
-    preset_id: String,
-    storage: State<'_, StorageState>,
-) -> Result<SuccessResponse, String> {
-    if storage.0.delete_preset(&preset_id) {
-        Ok(SuccessResponse { success: true })
-    } else {
-        Err("Preset not found".to_string())
-    }
-}
-
-#[tauri::command]
-pub async fn apply_preset(
-    preset_id: String,
-    devices: State<'_, DeviceManager>,
-    storage: State<'_, StorageState>,
-) -> Result<SuccessResponse, String> {
-    let preset = storage.0.get_preset(&preset_id)
-        .ok_or("Preset not found")?;
-
-    let dm = devices.read().await;
-    let device = dm.values().next()
-        .ok_or("Not connected to device")?;
-
-    device.turn_on().await?;
-    device.set_brightness(preset.brightness as u8).await?;
-
-    if let (Some(hue), Some(sat)) = (preset.hue, preset.saturation) {
-        device.set_color(hue as u16, sat as u8).await?;
-    } else if let Some(temp) = preset.color_temperature {
-        device.set_color_temperature(temp as u16).await?;
-    }
-
-    if let Some(ref effect) = preset.effect {
-        device.set_effect(effect).await?;
-    }
-
-    Ok(SuccessResponse { success: true })
-}
-
-// ============ Schedule Commands ============
-
-#[tauri::command]
-pub async fn list_schedules(
-    storage: State<'_, StorageState>,
-) -> Result<serde_json::Value, String> {
-    let schedules = storage.0.get_schedules();
-    Ok(serde_json::json!({ "schedules": schedules }))
-}
-
-#[tauri::command]
-pub async fn create_schedule(
-    req: CreateScheduleRequest,
-    storage: State<'_, StorageState>,
-    scheduler: State<'_, SchedulerState>,
-) -> Result<serde_json::Value, String> {
-    let schedule = Schedule {
-        id: String::new(),
-        name: req.name,
-        time: req.time,
-        days: req.days,
-        action: req.action,
-        preset_id: req.preset_id,
-        brightness: req.brightness,
-        enabled: req.enabled.unwrap_or(true),
-        created_at: String::new(),
-    };
-    let saved = storage.0.save_schedule(schedule)?;
-
-    // Add to scheduler
-    {
-        let mut sched = scheduler.0.write().await;
-        sched.add_schedule_job(&saved).await?;
-    }
-
-    Ok(serde_json::json!({ "schedule": saved }))
-}
-
-#[tauri::command]
-pub async fn update_schedule(
-    schedule_id: String,
-    req: CreateScheduleRequest,
-    storage: State<'_, StorageState>,
-    scheduler: State<'_, SchedulerState>,
-) -> Result<serde_json::Value, String> {
-    let schedule = Schedule {
-        id: schedule_id.clone(),
-        name: req.name,
-        time: req.time,
-        days: req.days,
-        action: req.action,
-        preset_id: req.preset_id,
-        brightness: req.brightness,
-        enabled: req.enabled.unwrap_or(true),
-        created_at: String::new(),
-    };
-
-    let updated = storage.0.update_schedule(&schedule_id, schedule)
-        .ok_or("Schedule not found")?;
-
-    // Update scheduler
-    {
-        let mut sched = scheduler.0.write().await;
-        sched.remove_schedule_job(&schedule_id).await.ok();
-        if updated.enabled {
-            sched.add_schedule_job(&updated).await?;
-        }
-    }
-
-    Ok(serde_json::json!({ "schedule": updated }))
-}
-
-#[tauri::command]
-pub async fn delete_schedule_cmd(
-    schedule_id: String,
-    storage: State<'_, StorageState>,
-    scheduler: State<'_, SchedulerState>,
-) -> Result<SuccessResponse, String> {
-    {
-        let mut sched = scheduler.0.write().await;
-        sched.remove_schedule_job(&schedule_id).await.ok();
-    }
-
-    if storage.0.delete_schedule(&schedule_id) {
-        Ok(SuccessResponse { success: true })
-    } else {
-        Err("Schedule not found".to_string())
-    }
-}
-
-#[tauri::command]
-pub async fn toggle_schedule(
-    schedule_id: String,
-    storage: State<'_, StorageState>,
-    scheduler: State<'_, SchedulerState>,
-) -> Result<serde_json::Value, String> {
-    let schedules = storage.0.get_schedules();
-    let schedule = schedules.iter().find(|s| s.id == schedule_id)
-        .ok_or("Schedule not found")?;
-
-    let mut updated = schedule.clone();
-    updated.enabled = !updated.enabled;
-    storage.0.update_schedule(&schedule_id, updated.clone())
-        .ok_or("Failed to update schedule")?;
-
-    {
-        let mut sched = scheduler.0.write().await;
-        if updated.enabled {
-            sched.add_schedule_job(&updated).await?;
-        } else {
-            sched.remove_schedule_job(&schedule_id).await.ok();
-        }
-    }
-
-    Ok(serde_json::json!({ "enabled": updated.enabled }))
 }
 
 // ============ Credential Storage Commands ============
