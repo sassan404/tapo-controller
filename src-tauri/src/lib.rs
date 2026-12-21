@@ -53,7 +53,7 @@ pub fn run() {
     let error_flag = logging::ErrorFlag::new();
 
     tauri::Builder::default()
-        .plugin(logging::log_plugin(log_detail.until_millis(), error_flag.clone_flag()).build())
+        .plugin(logging::log_plugin(log_detail.until_millis()).skip_logger().build())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -64,6 +64,7 @@ pub fn run() {
         .setup(|app| {
             logging::install_panic_hook();
             info!("Tapo Controller {} started on {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS);
+            logging::setup_logger(app.handle(), log_detail.until_millis(), error_flag.clone_flag())?;
             app.manage(log_detail);
             app.manage(error_flag);
 
@@ -199,7 +200,7 @@ pub fn run() {
                             // Gives the lights back first
                             let app = app.clone();
                             tauri::async_runtime::spawn(async move {
-                                stop_all_live_sessions(&app).await;
+                                stop_all_live_sessions(&app, "quitting").await;
                                 app.exit(0);
                             });
                         }

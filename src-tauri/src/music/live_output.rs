@@ -111,6 +111,8 @@ struct State {
     last_id: u64,
     message: String,
     last_kind: Option<OutputKind>,
+    /// The id and logged reason of the output that stopped last, for the writer task.
+    stopped: Option<(u64, String)>,
 }
 
 pub struct StartedOutput {
@@ -134,7 +136,7 @@ impl LiveOutput {
     pub async fn begin_change(&self) -> MutexGuard<'_, ()> {
         let change_guard = self.change_lock.lock().await;
         if self.status().running {
-            self.finish("Stopped, because the lights were changed.");
+            self.finish("Stopped, because the lights were changed.", "another look");
         }
         change_guard
     }
@@ -144,7 +146,7 @@ impl LiveOutput {
     pub async fn begin_power_change(&self, strip: &impl StripAccess) -> MutexGuard<'_, ()> {
         let change_guard = self.change_lock.lock().await;
         if self.status().running {
-            self.end(strip, "Stopped, because the power was switched.").await;
+            self.end(strip, "Stopped, because the power was switched.", "the power was switched").await;
         }
         change_guard
     }
@@ -189,6 +191,9 @@ impl LiveOutput {
         }
 
         let mut state = self.state.lock().unwrap();
+        if let Some(previous) = &state.running {
+            state.stopped = Some((previous.id, "another look started".to_string()));
+        }
         state.last_id += 1;
         state.message.clear();
         state.last_kind = Some(running.label.kind);
@@ -271,16 +276,16 @@ impl LiveOutput {
     }
 
     /// Stops the music and gives the lights back, or stops a scene and keeps its last frame.
-    pub async fn stop(&self, strip: &impl StripAccess) {
+    pub async fn stop(&self, strip: &impl StripAccess, reason: &str) {
         let _change_guard = self.change_lock.lock().await;
-        self.end(strip, "").await;
+        self.end(strip, "", reason).await;
     }
 
     /// Stops a scene of the app and keeps its last frame, but leaves music playing.
-    pub async fn stop_scene(&self) {
+    pub async fn stop_scene(&self, reason: &str) {
         let _change_guard = self.change_lock.lock().await;
         if self.running_kind() == Some(OutputKind::Scene) {
-            self.finish("");
+            self.finish("", reason);
         }
     }
 
@@ -294,11 +299,11 @@ impl LiveOutput {
         let turns_off = self.state.lock().unwrap().running.as_ref().is_some_and(|running| running.label.turns_off_at_end);
         if !turns_off {
             let message = if self.running_kind() == Some(OutputKind::Scene) { "Finished." } else { "" };
-            return self.end(strip, message).await;
+            return self.end(strip, message, "the source ended").await;
         }
         match strip.write(StripWrite::Off).await {
-            Ok(()) => self.finish("Finished, and the strip was turned off."),
-            Err(error) => self.finish(&format!("The strip could not be turned off at the end: {error}")),
+            Ok(()) => self.finish("Finished, and the strip was turned off.", "the source ended"),
+            Err(error) => self.finish(&format!("The strip could not be turned off at the end: {error}"), "the source ended"),
         }
     }
 
@@ -311,11 +316,16 @@ impl LiveOutput {
         self.state.lock().unwrap().running.as_ref().map(|running| running.label.kind)
     }
 
+    /// Why the output with this id stopped, for logging.
+    pub fn stop_reason(&self, id: u64) -> Option<String> {
+        self.state.lock().unwrap().stopped.as_ref().filter(|(stopped_id, _)| *stopped_id == id).map(|(_, reason)| reason.clone())
+    }
+
     /// Needs the change lock.
-    async fn end(&self, strip: &impl StripAccess, message: &str) {
+    async fn end(&self, strip: &impl StripAccess, message: &str, reason: &str) {
         match self.running_kind() {
-            Some(OutputKind::Scene) => self.finish(message),
-            _ => self.restore(strip, message).await,
+            Some(OutputKind::Scene) => self.finish(message, reason),
+            _ => self.restore(strip, message, reason).await,
         }
     }
 
@@ -323,7 +333,7 @@ impl LiveOutput {
     pub async fn give_up(&self, id: u64, message: &str) {
         let _change_guard = self.change_lock.lock().await;
         if self.overall_brightness(id).is_some() {
-            self.finish(message);
+            self.finish(message, "the strip was lost");
         }
     }
 
@@ -342,19 +352,23 @@ impl LiveOutput {
         &'output self,
         strip: &'output impl StripAccess,
         message: &'output str,
+        stop_reason: &'output str,
     ) -> impl Future<Output = ()> + Send + 'output {
         async move {
             let running = self.state.lock().unwrap().running.clone();
             let Some(running) = running else { return };
             match restore_lights(strip, running.earlier_lights, running.overall_brightness).await {
-                Ok(()) => self.finish(message),
-                Err(reason) => self.finish(&format!("Your earlier lights could not be fully restored: {reason}.")),
+                Ok(()) => self.finish(message, stop_reason),
+                Err(reason) => self.finish(&format!("Your earlier lights could not be fully restored: {reason}."), stop_reason),
             }
         }
     }
 
-    fn finish(&self, message: &str) {
+    fn finish(&self, message: &str, reason: &str) {
         let mut state = self.state.lock().unwrap();
+        if let Some(running) = &state.running {
+            state.stopped = Some((running.id, reason.to_string()));
+        }
         state.running = None;
         state.message = message.to_string();
     }
@@ -386,7 +400,7 @@ mod tests {
     #[tokio::test]
     async fn stop_gives_the_lights_back() {
         let (strip, output, id, earlier) = playing(true).await;
-        output.stop(&strip).await;
+        output.stop(&strip, "Stop").await;
         assert_eq!(build_segment_view(&strip.raw()), build_segment_view(&earlier));
         assert_eq!(output.status(), LiveOutputStatus { running: false, message: String::new(), kind: Some(OutputKind::Music), scene: None });
         assert_eq!(output.write_frame(&strip, id, &red_frame()).await, Ok(None));
@@ -396,7 +410,7 @@ mod tests {
     async fn a_strip_that_was_off_turns_on_after_the_first_frame_and_off_again_at_the_end() {
         let (strip, output, _, _) = playing(false).await;
         assert!(matches!(strip.writes.lock().unwrap()[..], [StripWrite::Effect(_), StripWrite::On]));
-        output.stop(&strip).await;
+        output.stop(&strip, "Stop").await;
         assert!(!strip.raw().device.device_on);
     }
 
@@ -410,7 +424,7 @@ mod tests {
         assert_eq!(strip.writes.lock().unwrap().len(), write_count);
         assert_eq!(output.write_frame(&strip, id, &red_frame()).await, Ok(None));
         // Stopping afterwards must not bring the earlier lights back over the change
-        output.stop(&strip).await;
+        output.stop(&strip, "Stop").await;
         assert_eq!(strip.writes.lock().unwrap().len(), write_count);
     }
 
@@ -428,7 +442,7 @@ mod tests {
         assert!(output.begin_dimming(25).await.is_none());
         assert!(output.status().running);
         assert_eq!(output.write_frame(&strip, id, &red_frame()).await, Ok(Some(25)));
-        output.stop(&strip).await;
+        output.stop(&strip, "Stop").await;
         assert_eq!(build_segment_view(&strip.raw()).brightness, 25);
         assert!(output.begin_dimming(40).await.is_some(), "without music the strip itself is dimmed");
     }
@@ -439,7 +453,7 @@ mod tests {
         let second = output.start(&strip, OutputLabel::music()).await.unwrap();
         assert_eq!(output.write_frame(&strip, first_id, &red_frame()).await, Ok(None));
         assert_eq!(output.write_frame(&strip, second.id, &red_frame()).await, Ok(Some(60)));
-        output.stop(&strip).await;
+        output.stop(&strip, "Stop").await;
         assert_eq!(build_segment_view(&strip.raw()), build_segment_view(&earlier));
     }
 
@@ -451,9 +465,29 @@ mod tests {
         let output = LiveOutput::default();
         let started = output.start(&strip, OutputLabel::music()).await.unwrap();
         assert_eq!(output.write_frame(&strip, started.id, &red_frame()).await, Ok(Some(40)));
-        output.stop(&strip).await;
+        output.stop(&strip, "Stop").await;
         assert_eq!(lit_view(&strip.raw()), lit_view(&earlier));
         assert!(!strip.raw().device.device_on);
+    }
+
+    #[tokio::test]
+    async fn each_way_of_stopping_records_why_for_the_log() {
+        let (strip, output, id, _) = playing(true).await;
+        output.stop(&strip, "Stop").await;
+        assert_eq!(output.stop_reason(id).as_deref(), Some("Stop"));
+
+        let (_strip, output, id) = showing_a_live_scene().await;
+        drop(output.begin_change().await);
+        assert_eq!(output.stop_reason(id).as_deref(), Some("another look"));
+
+        let (_strip, output, id) = showing_a_live_scene().await;
+        output.stop_scene("the window was closing").await;
+        assert_eq!(output.stop_reason(id).as_deref(), Some("the window was closing"));
+
+        let (strip, output, id, _) = playing(true).await;
+        let next = output.start(&strip, OutputLabel::music()).await.unwrap();
+        assert_eq!(output.stop_reason(id).as_deref(), Some("another look started"));
+        assert_eq!(output.stop_reason(next.id), None);
     }
 
     #[tokio::test]
@@ -539,7 +573,7 @@ mod tests {
         output.set_activity(second.id, std::sync::Arc::new(|| Some(LiveActivity::LightDelayTest)));
         assert_eq!(output.report().activity, Some(ActivityKind::LightDelayTest));
 
-        output.stop(&strip).await;
+        output.stop(&strip, "Stop").await;
         assert_eq!((output.report().look, output.shown_view()), (None, None));
     }
 
@@ -570,8 +604,8 @@ mod tests {
     async fn every_way_of_stopping_a_live_scene_keeps_its_last_frame() {
         type Stop = for<'test> fn(&'test FakeStrip, &'test LiveOutput) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'test>>;
         let stops: [(&str, Stop); 4] = [
-            ("stop", |strip, output| Box::pin(output.stop(strip))),
-            ("stop only a scene", |_, output| Box::pin(output.stop_scene())),
+            ("stop", |strip, output| Box::pin(output.stop(strip, "Stop"))),
+            ("stop only a scene", |_, output| Box::pin(output.stop_scene("Stop"))),
             ("power", |strip, output| Box::pin(async move { drop(output.begin_power_change(strip).await) })),
             ("other change", |_, output| Box::pin(async move { drop(output.begin_change().await) })),
         ];
@@ -591,7 +625,7 @@ mod tests {
     #[tokio::test]
     async fn stopping_live_scenes_leaves_music_playing() {
         let (strip, output, id, _) = playing(true).await;
-        output.stop_scene().await;
+        output.stop_scene("Stop").await;
         assert!(output.status().running);
         assert_eq!(output.write_frame(&strip, id, &red_frame()).await, Ok(Some(60)));
     }
@@ -610,7 +644,7 @@ mod tests {
         assert_eq!(output.write_frame(&strip, live.id, &blue_frame()).await, Ok(None));
         assert_eq!(output.write_frame(&strip, music.id, &red_frame()).await, Ok(Some(60)));
         let write_count = strip.writes.lock().unwrap().len();
-        output.stop(&strip).await;
+        output.stop(&strip, "Stop").await;
         let view = build_segment_view(&strip.raw());
         assert_eq!(view.effect_name.as_deref(), Some("Waves"));
         assert!(strip.writes.lock().unwrap().len() > write_count);

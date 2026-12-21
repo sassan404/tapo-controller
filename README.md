@@ -127,7 +127,7 @@ The app keeps a short history of its logs on disk, so that a failure can be look
 - **Where:** the app's log folder — `~/Library/Logs/com.bartag.tapo-controller` on macOS, `%LOCALAPPDATA%\com.bartag.tapo-controller\logs` on Windows, and `~/.local/share/com.bartag.tapo-controller/logs` on Linux.
 - **How big:** one file holds at most 2 MB, and the five newest files are kept, so the history never grows past about 10 MB.
 - **What is hidden:** MAC addresses, the strip's device, hardware, firmware and OEM IDs, Wi-Fi names, nicknames, email addresses, passwords and session tokens are replaced with `[hidden]` before anything is written. IP addresses, model names and firmware versions are kept, as they help to find problems.
-- **Detailed logging:** open **Settings → Logs** and switch on **Detailed logging**. It writes the strip's replies, with the private values hidden, and turns itself off after an hour or when the app restarts.
+- **Detailed logging:** open **Settings → Logs** and switch on **Detailed logging**. It writes the strip's replies, with private values hidden in every written line, and turns itself off after an hour or when the app restarts. Skipped messages are not written; repeated ones are counted; errors are never skipped. Old log lines without a time are removed on start, and stop reasons are logged (Stop, another look, window closing, quitting, strip lost).
 
 The **Logs** screen shows the newest lines first, can filter errors, warnings or information and search, refreshes by itself while open, and can copy the logs, save a copy, or clear the history.
 

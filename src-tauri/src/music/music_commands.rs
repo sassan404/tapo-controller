@@ -111,7 +111,7 @@ pub async fn start_music(req: StartMusicRequest, app: AppHandle) -> Result<(), S
         .filter(|playing| playing.ip != req.ip && playing.choices.strong_count() > 0)
         .map(|playing| playing.ip.clone());
     if let Some(other_ip) = other_ip {
-        stop_live_session(&app, &other_ip).await;
+        stop_live_session(&app, &other_ip, "another strip started music").await;
     }
 
     let (source_app, ip) = (app.clone(), req.ip.clone());
@@ -168,7 +168,7 @@ pub async fn start_calibration(req: StripRequest, app: AppHandle) -> Result<(), 
 
 #[tauri::command]
 pub async fn stop_music(req: StripRequest, app: AppHandle) -> Result<(), String> {
-    stop_live_session(&app, &req.ip).await;
+    stop_live_session(&app, &req.ip, "Stop").await;
     Ok(())
 }
 

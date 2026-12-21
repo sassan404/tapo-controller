@@ -99,7 +99,7 @@ pub async fn start_live_session<Source: LiveSource + 'static>(
     let mut source = match create_source(&started) {
         Ok(source) => source,
         Err(error) => {
-            stop_live_session(app, ip).await;
+            stop_live_session(app, ip, "starting failed").await;
             return Err(error);
         }
     };
@@ -133,13 +133,16 @@ pub async fn start_live_session<Source: LiveSource + 'static>(
                     device.live_output.finish_source(device, strip.output_id).await
                 }
                 WriterEnd::Stopped => {
-                    // The reason is already known when another change stopped it; the Stop
-                    // button and closing the window leave no message.
-                    let reason = device.live_output.status().message;
-                    if reason.is_empty() {
-                        info!("{} stopped", label_name);
-                    } else {
-                        info!("{}: {}", label_name, reason);
+                    match device.live_output.stop_reason(strip.output_id) {
+                        Some(reason) => info!("{} stopped: {}", label_name, reason),
+                        None => {
+                            let message = device.live_output.status().message;
+                            if message.is_empty() {
+                                info!("{} stopped", label_name);
+                            } else {
+                                info!("{}: {}", label_name, message);
+                            }
+                        }
                     }
                 }
                 WriterEnd::Lost(error) => {
@@ -160,20 +163,20 @@ pub async fn start_live_session<Source: LiveSource + 'static>(
 }
 
 /// Returns at once when nothing runs.
-pub async fn stop_live_session(app: &AppHandle, ip: &str) {
+pub async fn stop_live_session(app: &AppHandle, ip: &str, reason: &str) {
     let devices = app.state::<DeviceManager>().inner().clone();
     if let Some(device) = devices.read().await.get(ip) {
-        device.live_output.stop(device).await;
+        device.live_output.stop(device, reason).await;
     }
     emit_status(app, ip).await;
 }
 
 /// For signing out and quitting. Gives up after a while, as an unreachable strip must not block them.
-pub async fn stop_all_live_sessions(app: &AppHandle) {
+pub async fn stop_all_live_sessions(app: &AppHandle, reason: &str) {
     let devices = app.state::<DeviceManager>().inner().clone();
     let stop_all = async {
         for device in devices.read().await.values() {
-            device.live_output.stop(device).await;
+            device.live_output.stop(device, reason).await;
         }
     };
     tokio::time::timeout(Duration::from_secs(5), stop_all).await.ok();
@@ -187,7 +190,7 @@ pub async fn stop_app_scenes(app: &AppHandle) {
     for ip in ips {
         let was_scene = match devices.read().await.get(&ip) {
             Some(device) if device.live_output.status().scene.is_some() => {
-                device.live_output.stop_scene().await;
+                device.live_output.stop_scene("the window was closing").await;
                 true
             }
             _ => false,

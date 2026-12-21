@@ -179,7 +179,7 @@ pub async fn replace_show(app: &AppHandle, show: Show, song: Arc<[u8]>, song_kin
     let current = app.state::<CurrentShow>();
     let playing_ip = current.0.lock().unwrap().open.as_ref().and_then(OpenShow::playback).map(|(ip, _)| ip);
     if let Some(ip) = playing_ip {
-        stop_live_session(app, &ip).await;
+        stop_live_session(app, &ip, "another show was opened").await;
     }
     let show = Arc::new(show);
     current.0.lock().unwrap().open = Some(OpenShow {
@@ -320,7 +320,7 @@ pub async fn play_show(req: StripRequest, app: AppHandle, current: State<'_, Cur
             playback.resume();
             return Ok(());
         }
-        stop_live_session(&app, &playing_ip).await;
+        stop_live_session(&app, &playing_ip, "another strip started the show").await;
     }
 
     let length_seconds = shown.lock().unwrap().length_seconds;
@@ -374,7 +374,7 @@ pub fn set_show_volume(volume: f32, current: State<'_, CurrentShow>) {
 /// Stops the song and gives the lights back.
 #[tauri::command]
 pub async fn stop_show(req: StripRequest, app: AppHandle, current: State<'_, CurrentShow>) -> Result<(), String> {
-    stop_live_session(&app, &req.ip).await;
+    stop_live_session(&app, &req.ip, "Stop").await;
     if let Some(open) = current.0.lock().unwrap().open.as_mut() {
         open.start_seconds = 0.0;
     }

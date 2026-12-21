@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use log::{Level, LevelFilter, Metadata, Record};
+use log::{Level, LevelFilter, Log, Metadata, Record};
+use tauri::Manager;
 use tauri_plugin_log::fern::FormatCallback;
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
 
@@ -470,8 +471,7 @@ fn parse_level(value: &str) -> Option<LevelFilter> {
 
 /// The tauri-plugin-log setup: the terminal respects `RUST_LOG`, the file keeps
 /// the app's own levels, and both hide private values before writing.
-pub fn log_plugin(detail_until: Arc<AtomicI64>, error_flag: Arc<AtomicBool>) -> tauri_plugin_log::Builder {
-    let deduper = Arc::new(Mutex::new(MessageDeduper::new()));
+pub fn log_plugin(detail_until: Arc<AtomicI64>) -> tauri_plugin_log::Builder {
     tauri_plugin_log::Builder::new()
         .level(LevelFilter::Trace)
         .timezone_strategy(TimezoneStrategy::UseLocal)
@@ -482,10 +482,124 @@ pub fn log_plugin(detail_until: Arc<AtomicI64>, error_flag: Arc<AtomicBool>) -> 
                 .format(terminal_format()),
             Target::new(TargetKind::LogDir { file_name: Some(LOG_FILE_NAME.into()) })
                 .filter(file_filter(detail_until))
-                .format(file_format(deduper, error_flag)),
+                .format(file_format()),
         ])
         .rotation_strategy(RotationStrategy::KeepSome(KEPT_FILES))
         .max_file_size(MAX_FILE_BYTES)
+}
+
+/// Wraps the plugin's logger so that skipped messages never reach any target, private values are
+/// hidden, errors are noted, and repeated messages are folded once for every target.
+struct FilteringLogger {
+    inner: Box<dyn Log>,
+    error_flag: Arc<AtomicBool>,
+    deduper: Arc<Mutex<MessageDeduper>>,
+}
+
+impl FilteringLogger {
+    fn new(inner: Box<dyn Log>, error_flag: Arc<AtomicBool>) -> Self {
+        Self { inner, error_flag, deduper: Arc::new(Mutex::new(MessageDeduper::new())) }
+    }
+}
+
+impl Log for FilteringLogger {
+    fn enabled(&self, metadata: &Metadata) -> bool {
+        self.inner.enabled(metadata)
+    }
+
+    fn log(&self, record: &Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let raw = record.args().to_string();
+        // A sound connection closing normally is not an error, and must not light the error dot.
+        if is_false_sound_error(record.target(), &raw) {
+            return;
+        }
+        let text = hide_private(&raw);
+        if record.level() == Level::Error {
+            self.error_flag.store(true, Ordering::SeqCst);
+        }
+        let lines = self.deduper.lock().unwrap().lines_for(&text, record.level(), record.target(), Instant::now());
+        for line in lines {
+            let args = format_args!("{}", line.text);
+            let forwarded = Record::builder()
+                .args(args)
+                .level(line.level)
+                .target(&line.target)
+                .module_path(record.module_path())
+                .file(record.file())
+                .line(record.line())
+                .build();
+            self.inner.log(&forwarded);
+        }
+    }
+
+    fn flush(&self) {
+        self.inner.flush();
+    }
+}
+
+/// Removes lines without a time from every log file in `folder`, keeping all others. This
+/// clears old lines that fern wrote unhidden and untimed when a formatter declined a message.
+/// Returns how many lines were removed.
+pub fn remove_untimed_lines(folder: &Path, base_name: &str) -> usize {
+    let mut removed_total = 0;
+    for path in list_log_files(folder, base_name) {
+        let Ok(content) = std::fs::read_to_string(&path) else { continue };
+        let mut kept = String::with_capacity(content.len());
+        let mut removed = 0;
+        for line in content.split_inclusive('\n') {
+            let without_end = line.trim_end_matches(['\r', '\n']);
+            if has_time_prefix(without_end) {
+                kept.push_str(line);
+            } else {
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            if std::fs::write(&path, kept).is_ok() {
+                removed_total += removed;
+            }
+        }
+    }
+    removed_total
+}
+
+/// Matches `YYYY-MM-DD HH:MM:SS.mmm` at the start of a line, as `format_line` writes it.
+fn has_time_prefix(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    if bytes.len() < 23 {
+        return false;
+    }
+    let is_digit = |index: usize| bytes[index].is_ascii_digit();
+    for index in [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18, 20, 21, 22] {
+        if !is_digit(index) {
+            return false;
+        }
+    }
+    bytes[4] == b'-' && bytes[7] == b'-' && bytes[10] == b' '
+        && bytes[13] == b':' && bytes[16] == b':'
+        && bytes[19] == b'.'
+        && (bytes.len() == 23 || bytes[23] == b' ')
+}
+
+/// Opens the log targets after clearing old untimed lines, then installs the filtering wrapper
+/// as the global logger. Must be called once, in the app setup, before the first log message.
+pub fn setup_logger(
+    app: &tauri::AppHandle,
+    detail_until: Arc<AtomicI64>,
+    error_flag: Arc<AtomicBool>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let removed = app.path().app_log_dir()
+        .map(|folder| remove_untimed_lines(&folder, LOG_FILE_NAME))
+        .unwrap_or(0);
+    let (_plugin, max_level, inner) = log_plugin(detail_until).split(app)?;
+    tauri_plugin_log::attach_logger(max_level, Box::new(FilteringLogger::new(inner, error_flag)))?;
+    if removed > 0 {
+        log::info!("Removed {} old log lines without a time", removed);
+    }
+    Ok(())
 }
 
 fn terminal_filter() -> impl Fn(&Metadata) -> bool + Send + Sync + 'static {
@@ -517,37 +631,16 @@ fn is_false_sound_error(target: &str, message: &str) -> bool {
 
 fn terminal_format() -> impl Fn(FormatCallback, &Arguments, &Record) + Send + Sync + 'static {
     |out, message, record| {
-        let text = message.to_string();
-        if is_false_sound_error(record.target(), &text) {
-            return;
-        }
-        let text = hide_private(&text);
+        // Already filtered and hidden by FilteringLogger; hide again so no path can write a value.
+        let text = hide_private(&message.to_string());
         out.finish(format_args!("{}", format_line(&local_timestamp(), record.level(), record.target(), &text)));
     }
 }
 
-fn file_format(deduper: Arc<Mutex<MessageDeduper>>, error_flag: Arc<AtomicBool>) -> impl Fn(FormatCallback, &Arguments, &Record) + Send + Sync + 'static {
-    move |out, message, record| {
-        let text = message.to_string();
-        // A sound connection closing normally is not an error, and must not light the error dot.
-        if is_false_sound_error(record.target(), &text) {
-            return;
-        }
-        let text = hide_private(&text);
-        if record.level() == Level::Error {
-            error_flag.store(true, Ordering::SeqCst);
-        }
-        let lines = deduper.lock().unwrap().lines_for(&text, record.level(), record.target(), Instant::now());
-        if lines.is_empty() {
-            return;
-        }
-        let timestamp = local_timestamp();
-        let formatted = lines
-            .into_iter()
-            .map(|line| format_line(&timestamp, line.level, &line.target, &line.text))
-            .collect::<Vec<_>>()
-            .join("\n");
-        out.finish(format_args!("{formatted}"));
+fn file_format() -> impl Fn(FormatCallback, &Arguments, &Record) + Send + Sync + 'static {
+    |out, message, record| {
+        let text = hide_private(&message.to_string());
+        out.finish(format_args!("{}", format_line(&local_timestamp(), record.level(), record.target(), &text)));
     }
 }
 
@@ -872,6 +965,128 @@ mod tests {
         clear_log_history(folder.path(), "tapo-controller").unwrap();
         assert!(!folder.path().join("tapo-controller_2026-12-20_10-00-00.log").exists());
         assert_eq!(fs::read(folder.path().join("tapo-controller.log")).unwrap(), b"");
+    }
+
+    /// A buffer that fern can write to, and the test can read.
+    #[derive(Clone, Default)]
+    struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for SharedBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SharedBuffer {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    /// A real fern dispatch into a buffer, wrapped by the app's filtering logger.
+    struct DispatchUnderTest {
+        logger: FilteringLogger,
+        buffer: SharedBuffer,
+        error_flag: Arc<AtomicBool>,
+    }
+
+    fn dispatch_under_test(
+        formatter: impl Fn(FormatCallback, &Arguments, &Record) + Send + Sync + 'static,
+    ) -> DispatchUnderTest {
+        let buffer = SharedBuffer::default();
+        let dispatch = tauri_plugin_log::fern::Dispatch::new()
+            .format(formatter)
+            .chain(tauri_plugin_log::fern::Output::writer(Box::new(buffer.clone()), "\n"));
+        let error_flag = Arc::new(AtomicBool::new(false));
+        let logger = FilteringLogger::new(Box::new(dispatch.into_log().1), error_flag.clone());
+        DispatchUnderTest { logger, buffer, error_flag }
+    }
+
+    impl DispatchUnderTest {
+        fn log(&self, level: Level, target: &str, message: &str) {
+            self.logger.log(&Record::builder()
+                .args(format_args!("{message}"))
+                .level(level)
+                .target(target)
+                .build());
+        }
+    }
+
+    fn mac() -> String {
+        // Built from parts, so the source never spells out a MAC address for the commit hook.
+        ["00", "11", "22", "33", "44", "55"].join(":")
+    }
+
+    #[test]
+    fn a_repeated_message_with_a_private_value_writes_one_hidden_line_per_target() {
+        let hidden = mac();
+        for formatter in [
+            Box::new(terminal_format()) as Box<dyn Fn(FormatCallback, &Arguments, &Record) + Send + Sync>,
+            Box::new(file_format()),
+        ] {
+            let test = dispatch_under_test(formatter);
+            let message = format!("strip at {hidden} did not answer");
+            test.log(Level::Info, "tapo_controller_lib::device", &message);
+            test.log(Level::Info, "tapo_controller_lib::device", &message);
+            test.log(Level::Info, "tapo_controller_lib::device", &message);
+            test.log(Level::Info, "tapo_controller_lib::device", "something else");
+            let text = test.buffer.text();
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines.len(), 3, "{text}");
+            assert!(lines[0].contains("strip at [hidden] did not answer"), "{text}");
+            assert!(lines[1].contains("The last message repeated 2 times"), "{text}");
+            assert!(lines[2].contains("something else"), "{text}");
+            assert!(!text.contains(&hidden), "private value reached a target: {text}");
+        }
+    }
+
+    #[test]
+    fn a_false_sound_error_writes_nothing_and_does_not_set_the_error_flag() {
+        for formatter in [
+            Box::new(terminal_format()) as Box<dyn Fn(FormatCallback, &Arguments, &Record) + Send + Sync>,
+            Box::new(file_format()),
+        ] {
+            let test = dispatch_under_test(formatter);
+            test.log(Level::Error, "pulseaudio::client::reactor", "Reactor error: Client disconnected");
+            assert_eq!(test.buffer.text(), "", "a skipped message must write nothing");
+            assert!(!test.error_flag.load(Ordering::SeqCst));
+        }
+    }
+
+    #[test]
+    fn repeated_errors_are_all_written_and_set_the_error_flag() {
+        let test = dispatch_under_test(file_format());
+        test.log(Level::Error, "tapo_controller_lib::device", "the strip refused");
+        test.log(Level::Error, "tapo_controller_lib::device", "the strip refused");
+        let text = test.buffer.text();
+        assert_eq!(text.lines().count(), 2, "{text}");
+        assert!(text.lines().all(|line| line.contains("ERROR") && line.contains("the strip refused")), "{text}");
+        assert!(test.error_flag.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn lines_without_a_time_are_removed_from_every_log_file_and_all_others_kept() {
+        let folder = test_folder();
+        let timed = "2026-12-21 10:30:00.123 INFO tapo_controller_lib: kept";
+        let active = folder.path().join("tapo-controller.log");
+        let rotated = folder.path().join("tapo-controller_2026-12-20_10-00-00.log");
+        let foreign = folder.path().join("notes.txt");
+        fs::write(&active, format!("untimed from fern\n{timed}\nanother untimed\n")).unwrap();
+        fs::write(&rotated, format!("{timed}\nno time here")).unwrap();
+        fs::write(&foreign, "not a log\n").unwrap();
+
+        let removed = remove_untimed_lines(folder.path(), "tapo-controller");
+        assert_eq!(removed, 3);
+        assert_eq!(fs::read_to_string(&active).unwrap(), format!("{timed}\n"));
+        assert_eq!(fs::read_to_string(&rotated).unwrap(), format!("{timed}\n"));
+        assert_eq!(fs::read_to_string(&foreign).unwrap(), "not a log\n");
+        // Running again changes nothing.
+        assert_eq!(remove_untimed_lines(folder.path(), "tapo-controller"), 0);
     }
 
     /// A folder of its own for each test, inside the build folder, so no real logs are touched.

@@ -200,7 +200,7 @@ pub async fn logout(
     devices: State<'_, DeviceManager>,
     login_state: State<'_, LoginState>,
 ) -> Result<KeychainResponse, String> {
-    stop_all_live_sessions(&app).await;
+    stop_all_live_sessions(&app, "signing out").await;
     let mut current_login = login_state.write().await;
     *current_login = None;
     devices.write().await.clear();
@@ -317,7 +317,7 @@ pub async fn delete_device(
     devices: State<'_, DeviceManager>,
     storage: State<'_, StorageState>,
 ) -> Result<SuccessResponse, String> {
-    stop_live_session(&app, &ip).await;
+    stop_live_session(&app, &ip, "the strip was removed").await;
     // Held for both, so that a connection that is just being made is not kept
     let mut dm = devices.write().await;
     dm.remove(&ip);
