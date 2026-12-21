@@ -27,6 +27,16 @@ export const COLOR_REACTION_LABELS = {
 
 export const BEAT_SOUND_LABELS = { all: 'All', bass: 'Bass', middle: 'Middle', high: 'High' };
 
+export const RULE_SOUND_LABELS = {
+  beat: 'Beat', bass_hit: 'Bass hit', middle_hit: 'Middle hit', high_hit: 'High hit',
+  volume: 'Volume', bass: 'Bass', middle: 'Middle', high: 'High', tone: 'Tone', bands: 'Bands',
+};
+
+export const RULE_EFFECT_LABELS = {
+  flash: 'Flash', ripple: 'Ripple', color_wave: 'Color wave', sparkle: 'Sparkle', next_color: 'Next color',
+  fill: 'Fill', glow: 'Glow', trail: 'Trail', drift: 'Drift', follow_color: 'Follow color', spectrum: 'Spectrum',
+};
+
 export type ColorReaction = keyof typeof COLOR_REACTION_LABELS;
 export type BeatSounds = keyof typeof BEAT_SOUND_LABELS;
 export type BeatsPerColor = 1 | 2 | 4;
@@ -34,6 +44,67 @@ export type BeatsPerFlash = 1 | 2 | 4;
 export type WaveStart = 'center' | 'ends' | 'start' | 'end';
 export type TrailSounds = 'volume' | 'bass' | 'middle' | 'high';
 export type SpectrumBands = 3 | 8 | 16;
+export type RuleSound = keyof typeof RULE_SOUND_LABELS;
+export type RuleEffect = keyof typeof RULE_EFFECT_LABELS;
+export type RuleColor = 'own' | 'white' | { set_color: number };
+
+export const MAXIMUM_LIGHT_RULES = 8;
+export const MAXIMUM_RULE_COLORS = 8;
+
+export const RULE_EFFECTS_FOR_SOUND: Record<RuleSound, RuleEffect[]> = {
+  beat: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
+  bass_hit: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
+  middle_hit: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
+  high_hit: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
+  volume: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
+  bass: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
+  middle: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
+  high: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
+  tone: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
+  bands: ['spectrum'],
+};
+
+export interface RuleArea {
+  from_percent: number;
+  to_percent: number;
+  mirrored: boolean;
+}
+
+export interface LightRule {
+  enabled: boolean;
+  sound: RuleSound;
+  effect: RuleEffect;
+  area: RuleArea;
+  color: RuleColor;
+  brightness: number;
+  every_beats: BeatsPerColor;
+  start: WaveStart;
+  speed: number;
+  tail: number;
+  count: number;
+  fade_milliseconds: number;
+  bands: SpectrumBands;
+  amount: number;
+}
+
+export function defaultLightRule(): LightRule {
+  return {
+    enabled: true,
+    sound: 'beat',
+    effect: 'flash',
+    area: { from_percent: 0, to_percent: 100, mirrored: false },
+    color: 'own',
+    brightness: 1,
+    every_beats: 1,
+    start: 'center',
+    speed: 25,
+    tail: 12,
+    count: 4,
+    fade_milliseconds: 300,
+    bands: 3,
+    amount: 0.7,
+  };
+}
 
 export interface BeatLine {
   /** 1.5 to 12, in steps of 0.1. */
@@ -89,6 +160,9 @@ export interface MusicChoices {
   sparkle_count: number;
   hit_threshold: number;
   spectrum_bands: SpectrumBands;
+  rules: LightRule[];
+  /** Remembered while a style plays, so that My rules can come back later. */
+  use_rules: boolean;
 }
 
 /** As live_music.rs reads them, with sliders from 0 to 1. */
@@ -110,6 +184,7 @@ export interface MusicSettings {
   sparkle_count: number;
   hit_threshold: number;
   spectrum_bands: SpectrumBands;
+  rules: LightRule[] | null;
 }
 
 /** Made by music_looks.rs. It leaves out what the app listens to. */
@@ -131,6 +206,7 @@ const DEFAULT_CHOICES: MusicChoices = {
   beat_line: null, flash_shape: null, beats_per_flash: 1,
   wave_start: 'center', wave_speed: 25, ripple_tail: 12, trail_sounds: 'volume',
   sparkle_count: 4, hit_threshold: 3.0, spectrum_bands: 16,
+  rules: [], use_rules: false,
 };
 
 function correctedReaction(reaction: unknown): ColorReaction {
@@ -179,6 +255,66 @@ function correctedMilliseconds(value: unknown, lowest: number, highest: number, 
   return typeof value === 'number' && Number.isFinite(value)
     ? Math.min(highest, Math.max(lowest, Math.round(value)))
     : fallback;
+}
+
+function correctedShare(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : fallback;
+}
+
+function correctedRuleColor(color: unknown): RuleColor {
+  if (color === 'own' || color === 'white') return color;
+  if (typeof color === 'object' && color !== null && !Array.isArray(color)) {
+    const index = (color as Record<string, unknown>).set_color;
+    if (typeof index === 'number' && Number.isFinite(index)) {
+      return { set_color: Math.min(MAXIMUM_RULE_COLORS - 1, Math.max(0, Math.round(index))) };
+    }
+  }
+  return 'own';
+}
+
+/** Keeps the key order that music_rules.rs and JSON text comparisons expect. */
+export function correctedLightRule(value: unknown): LightRule {
+  const fallback = defaultLightRule();
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return fallback;
+  const fields = value as Record<string, unknown>;
+  const sound = typeof fields.sound === 'string' && Object.prototype.hasOwnProperty.call(RULE_SOUND_LABELS, fields.sound)
+    ? fields.sound as RuleSound
+    : fallback.sound;
+  const fitting = RULE_EFFECTS_FOR_SOUND[sound];
+  const effect = typeof fields.effect === 'string' && fitting.includes(fields.effect as RuleEffect)
+    ? fields.effect as RuleEffect
+    : fitting[0];
+  const rawArea = typeof fields.area === 'object' && fields.area !== null && !Array.isArray(fields.area)
+    ? fields.area as Record<string, unknown>
+    : {};
+  let from = typeof rawArea.from_percent === 'number' && Number.isFinite(rawArea.from_percent)
+    ? Math.min(100, Math.max(0, rawArea.from_percent))
+    : 0;
+  let to = typeof rawArea.to_percent === 'number' && Number.isFinite(rawArea.to_percent)
+    ? Math.min(100, Math.max(0, rawArea.to_percent))
+    : 100;
+  if (from > to) [from, to] = [to, from];
+  const every = fields.every_beats === 1 || fields.every_beats === 2 || fields.every_beats === 4 ? fields.every_beats : 1;
+  return {
+    enabled: fields.enabled !== false,
+    sound,
+    effect,
+    area: { from_percent: from, to_percent: to, mirrored: rawArea.mirrored === true },
+    color: correctedRuleColor(fields.color),
+    brightness: correctedShare(fields.brightness, fallback.brightness),
+    every_beats: every,
+    start: correctedWaveStart(fields.start),
+    speed: correctedRange(fields.speed, 10, 45, fallback.speed),
+    tail: correctedRange(fields.tail, 6, 20, fallback.tail),
+    count: correctedRange(fields.count, 1, 6, fallback.count),
+    fade_milliseconds: correctedMilliseconds(fields.fade_milliseconds, 100, 2000, fallback.fade_milliseconds),
+    bands: correctedSpectrumBands(fields.bands),
+    amount: correctedShare(fields.amount, fallback.amount),
+  };
+}
+
+export function correctedRules(rules: unknown): LightRule[] {
+  return Array.isArray(rules) ? rules.slice(0, MAXIMUM_LIGHT_RULES).map(correctedLightRule) : [];
 }
 
 /** Keeps the key order that live_music.rs and JSON text comparisons expect. */
@@ -235,9 +371,11 @@ export function loadChoices(): MusicChoices {
       sparkle_count: correctedRange(merged.sparkle_count, 1, 6, 4),
       hit_threshold: correctedHitThreshold(merged.hit_threshold),
       spectrum_bands: merged.spectrum_bands === undefined ? 16 : correctedSpectrumBands(merged.spectrum_bands),
+      rules: correctedRules(merged.rules),
+      use_rules: merged.use_rules === true,
     };
   } catch {
-    return { ...DEFAULT_CHOICES, beat_line: null, flash_shape: null, beats_per_flash: 1 };
+    return { ...DEFAULT_CHOICES, rules: [], use_rules: false, beat_line: null, flash_shape: null, beats_per_flash: 1 };
   }
 }
 
@@ -252,7 +390,7 @@ export function soundSource({ sourceKind, microphoneId }: MusicChoices): SoundSo
 export function musicSettings({
   style, colors, sensitivity, strength, color_reaction, beats_per_color, color_amount,
   beat_line, flash_shape, beats_per_flash, wave_start, wave_speed, ripple_tail, trail_sounds,
-  sparkle_count, hit_threshold, spectrum_bands,
+  sparkle_count, hit_threshold, spectrum_bands, rules, use_rules,
 }: MusicChoices): MusicSettings {
   return {
     style,
@@ -272,11 +410,19 @@ export function musicSettings({
     sparkle_count: correctedRange(sparkle_count, 1, 6, 4),
     hit_threshold: correctedHitThreshold(hit_threshold),
     spectrum_bands: correctedSpectrumBands(spectrum_bands),
+    rules: use_rules ? correctedRules(rules) : null,
   };
+}
+
+/** The style label of a look or setting, which is My rules when it has rules. */
+export function styleLabel(settings: Pick<MusicSettings, 'style' | 'rules'>): string {
+  return settings.rules ? 'My rules' : STYLE_LABELS[settings.style];
 }
 
 /** The choices with this look, which keep what the app listens to. */
 export function withLook(choices: MusicChoices, { settings }: MusicLook): MusicChoices {
+  const lookRules = settings.rules === null || settings.rules === undefined ? null : correctedRules(settings.rules);
+  const use_rules = lookRules !== null;
   return {
     ...choices,
     style: settings.style,
@@ -296,5 +442,7 @@ export function withLook(choices: MusicChoices, { settings }: MusicLook): MusicC
     sparkle_count: correctedRange(settings.sparkle_count, 1, 6, 4),
     hit_threshold: correctedHitThreshold(settings.hit_threshold),
     spectrum_bands: correctedSpectrumBands(settings.spectrum_bands),
+    rules: use_rules ? lookRules : choices.rules,
+    use_rules,
   };
 }

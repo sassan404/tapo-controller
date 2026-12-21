@@ -16,6 +16,7 @@ pub mod live_output;
 pub mod live_session;
 pub mod music_commands;
 pub mod music_looks;
+pub mod music_rules;
 pub mod music_styles;
 pub mod sound_analysis;
 pub mod sound_devices;

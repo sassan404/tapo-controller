@@ -1,6 +1,6 @@
 # Handoff
 
-Where the work stands, for whoever continues it. Updated on 2026-12-21 after music step 3 of 4.
+Where the work stands, for whoever continues it. Updated on 2026-12-22 after music step 4 of 4.
 Rules for working in this repository are in [`AGENTS.md`](../AGENTS.md). What the app does, and where the code is, are in
 [`README.md`](../README.md). This file only has what those two don't.
 
@@ -30,36 +30,31 @@ Update or delete this file when it no longer matches the code. The code is right
   Ripple, Trail, Sparkle and Drums. Spectrum can use 3, 8 or 16 bands. New settings are saved with
   music looks and remembered choices; old looks without a band count stay at 3. Five built-in looks
   were added and Equalizer now uses 16 bands. The flash limiter remains last and unchanged.
-- Step 3 has not been tried on the real strip yet. Step 4, the rule editor, is not built.
+- Music step 4 adds **My rules**, up to 8 rules that read as one sentence: when a sound plays, show
+  an effect on part of the strip with its own settings. It adds the rule model and correction in
+  `music/music_rules.rs`, shared effect functions and rule rendering in `music/music_styles.rs`,
+  `rules_from_style`, the `test_light_rule` and `rules_from_style` commands, the flash limiter's
+  held back share in the music status, the rule editor in `src/music/RuleEditor.tsx`, and the
+  built-in Club and Concert looks. Old looks load without rules, and a look with rules shows
+  **My rules** and *Your own rules (N)*. The nine styles, beat detection, My line, hits, bands and
+  the flash limiter behave as before.
+- Music step 4 was tried on the real strip and reported: **all fine**.
 
 ## Next steps
 
 In this order, unless the user says otherwise:
 
-1. **Have the user try music step 3 on the strip** with the checklist below, and fix what fails.
-2. **Review the Gallery changes:** `look_history.rs`, `surprise_generator.rs`, `music/color_sets.rs`,
+1. **Review the Gallery changes:** `look_history.rs`, `surprise_generator.rs`, `music/color_sets.rs`,
    `GallerySurprise.tsx`, `LookCard.tsx` and `Gallery.tsx`.
-3. **Ask about schedules.** 13 commands have no caller in the interface: `last_ip`, `device_info`,
+2. **Ask about schedules.** 13 commands have no caller in the interface: `last_ip`, `device_info`,
    `device_effect`, `available_effects`, `list_presets`, `create_preset`, `delete_preset_cmd`,
    `apply_preset`, `list_schedules`, `create_schedule`, `update_schedule`, `delete_schedule_cmd` and
    `toggle_schedule`. The README still lists schedules and presets as features.
    The proposal was to build a schedules screen that starts scenes, such as Sunrise at 7:00, and to
    remove the old single-colour presets. The user hasn't decided.
-4. **A real build:** `npm run build` has not been tried recently, and there is no installed app yet.
+3. **A real build:** `npm run build` has not been tried recently, and there is no installed app yet.
    The AppImage step may need extra packages.
-5. **The screenshot** in `docs/` shows the old layout.
-
-### Music step 3 checklist for the real strip
-
-- [ ] Color Wave with a clear beat: each beat sends a new colour out from the centre.
-- [ ] Change its speed and starting point while it plays: the waves follow.
-- [ ] Ripples: smooth rings without stutter.
-- [ ] Sound Trail: loud moments travel along the strip.
-- [ ] Sparkles with cymbals or hi-hats: small lights flash and fade.
-- [ ] Drum Kit: bass in the middle, bright sounds at the ends.
-- [ ] Spectrum with 3, then 16 bands: 16 shows much more detail.
-- [ ] Pause the song in each new style: the lights calm down.
-- [ ] An older saved look still looks as before.
+4. **The screenshot** in `docs/` shows the old layout.
 
 Ideas for later, none agreed: moods as a Gallery filter, colour cycles, following a prepared song that
 plays elsewhere, several strips at once, finding a strip whose IP address changed, and offering the
@@ -67,7 +62,7 @@ plays elsewhere, several strips at once, finding a strip whose IP address change
 
 ### Still to try on the real strip
 
-Music steps 1 and 2 have been tried and reported as all fine. Step 3 still needs the checklist above.
+Music steps 1, 2, 3 and 4 have been tried and reported as all fine.
 These other behaviors are not confirmed:
 
 - [ ] A Beat Saber map, an automatic show, and playing a saved show from the Gallery

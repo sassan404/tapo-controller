@@ -10,9 +10,10 @@ import { LightDelayCalibration } from './LightDelayCalibration';
 import { stopMusic, useLiveOutput } from './liveOutput';
 import { Choice, labelClassName, MusicStyleSettings, rowClassName, Slider, StyleChoice } from './MusicStyleSettings';
 import {
-  BEAT_SOUND_LABELS, BeatLine, COLOR_REACTION_LABELS, DEFAULT_BEAT_LINE, DEFAULT_FLASH_SHAPE,
-  FlashShape, loadChoices, MusicChoices, musicSettings, rememberChoices, soundSource, STYLE_LABELS,
+  BEAT_SOUND_LABELS, BeatLine, COLOR_REACTION_LABELS, correctedRules, DEFAULT_BEAT_LINE, DEFAULT_FLASH_SHAPE,
+  FlashShape, LightRule, loadChoices, MusicChoices, musicSettings, rememberChoices, soundSource, STYLE_LABELS,
 } from './musicChoices';
+import { RuleEditor } from './RuleEditor';
 import { SaveMusicLook } from './SaveMusicLook';
 import { SoundMeter } from './SoundMeter';
 
@@ -112,13 +113,24 @@ export function MusicTab({ ip, savedScenes, scenes }: {
     }
   };
 
+  const chooseMyRules = () => {
+    if (choices.rules.length > 0) {
+      choose({ use_rules: true });
+      return;
+    }
+    setError('');
+    invoke<LightRule[]>('rules_from_style', { settings: musicSettings({ ...choices, use_rules: false }) })
+      .then(rules => choose({ rules: correctedRules(rules), use_rules: true }))
+      .catch(rulesError => setError(String(rulesError)));
+  };
+
   /** Picks another style and other colors, and keeps the sliders and what the app listens to. */
   const surprise = () => {
     const styles = (Object.keys(STYLE_LABELS) as MusicChoices['style'][]).filter(style => style !== choices.style);
     // The colors on the strip would be no surprise
     const sets = colorSets.filter(set => set.key !== choices.colors && set.key !== STRIP_COLORS.key);
     const pick = <Item,>(items: Item[]) => items[Math.floor(Math.random() * items.length)];
-    const picked = { style: pick(styles), colors: pick(sets).key };
+    const picked = { style: pick(styles), colors: pick(sets).key, use_rules: false };
     choose(picked, 'change_music_look');
     if (!musicPlays) start({ ...choices, ...picked });
   };
@@ -153,13 +165,23 @@ export function MusicTab({ ip, savedScenes, scenes }: {
           <span className={labelClassName} id="music-style">Style</span>
           <div role="group" aria-labelledby="music-style" className="flex flex-wrap gap-1.5">
             {Object.keys(STYLE_LABELS).map(style => (
-              <StyleChoice key={style} style={style as MusicChoices['style']} pressed={choices.style === style}
-                onClick={() => choose({ style: style as MusicChoices['style'] })} />
+              <StyleChoice key={style} style={style as MusicChoices['style']} pressed={!choices.use_rules && choices.style === style}
+                onClick={() => choose({ style: style as MusicChoices['style'], use_rules: false })} />
             ))}
+            <button type="button" aria-pressed={choices.use_rules} onClick={chooseMyRules}
+              className={`flex min-w-[112px] flex-1 flex-col items-start rounded-lg px-3 py-2 text-left transition-colors ${choices.use_rules ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'}`}>
+              <span className="text-xs font-medium">My rules</span>
+              <span className={`mt-1 text-[10px] leading-tight ${choices.use_rules ? 'text-violet-100' : 'text-zinc-500'}`}>Your own sound → light rules.</span>
+            </button>
           </div>
         </div>
 
-        <MusicStyleSettings choices={choices} onChange={changed => choose(changed)} />
+        {choices.use_rules ? (
+          <RuleEditor rules={choices.rules} onChange={rules => choose({ rules })}
+            colorChoices={chosenSet?.colors ?? []} calming={live.held_back_share > 0.1} />
+        ) : (
+          <MusicStyleSettings choices={choices} onChange={changed => choose(changed)} />
+        )}
 
         <div className={rowClassName}>
           <span className={labelClassName} id="music-colors">Colors</span>
@@ -176,7 +198,7 @@ export function MusicTab({ ip, savedScenes, scenes }: {
           </div>
         </div>
 
-        {choices.style !== 'wave' && (
+        {!choices.use_rules && choices.style !== 'wave' && (
           <>
             <div className={rowClassName}>
               <span className={labelClassName} id="music-color-change">Color change</span>
@@ -208,7 +230,7 @@ export function MusicTab({ ip, savedScenes, scenes }: {
           </>
         )}
 
-        {chosenSet && chosenSet.key !== STRIP_COLORS.key && chosenSet.colors.length === 1 && (
+        {!choices.use_rules && chosenSet && chosenSet.key !== STRIP_COLORS.key && chosenSet.colors.length === 1 && (
           <p className="text-xs text-zinc-500">This set has only one color, so the colors cannot change.</p>
         )}
 
@@ -217,6 +239,11 @@ export function MusicTab({ ip, savedScenes, scenes }: {
             disabled={choices.sourceKind === 'this_computer'}
             note={choices.sourceKind === 'this_computer' ? 'for the microphone' : undefined} />
           <Slider label="Strength" value={choices.strength} onChange={strength => choose({ strength })} />
+          {choices.use_rules && (
+            <Slider label="Hit strength" value={choices.hit_threshold} lowest={1.5} highest={12} step={0.1}
+              format={value => `${value.toFixed(1)}×`} note="higher means fewer hits"
+              onChange={hit_threshold => choose({ hit_threshold })} />
+          )}
         </div>
 
         <div className="flex gap-2">
@@ -286,7 +313,7 @@ export function MusicTab({ ip, savedScenes, scenes }: {
               : 'Only hits above your line count. The lights can follow slightly later.'}
           </p>
 
-          {choices.style === 'pulse' && (
+          {!choices.use_rules && choices.style === 'pulse' && (
             <>
               <div className={rowClassName}>
                 <span className={labelClassName} id="flash-every">Flash</span>
@@ -323,7 +350,7 @@ export function MusicTab({ ip, savedScenes, scenes }: {
             </>
           )}
 
-          {choices.style !== 'pulse' && choices.style !== 'wave' && choices.style !== 'ripple'
+          {!choices.use_rules && choices.style !== 'pulse' && choices.style !== 'wave' && choices.style !== 'ripple'
             && choices.color_reaction !== 'next_color_on_beat' && (
             <p className="text-xs text-zinc-500">Beats do not change the lights with this style and color change.</p>
           )}

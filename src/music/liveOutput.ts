@@ -19,6 +19,8 @@ export interface LiveOutputStatus {
   look: StripLook | null;
   /** Set while the strip does not take the frames. */
   condition: StripCondition | null;
+  /** The share of the last five seconds of frames that the flash limiter changed. */
+  held_back_share: number;
 }
 
 /** What the user chose for a scene of the app, as scene_settings.rs reads it. */
@@ -32,6 +34,7 @@ export interface SceneOptions {
 
 const NOTHING_RUNS: LiveOutputStatus = {
   running: false, message: '', kind: null, scene: null, activity: null, uses_microphone: false, look: null, condition: null,
+  held_back_share: 0,
 };
 
 /** Whether the music, a show, a test or a live scene plays on this strip. */

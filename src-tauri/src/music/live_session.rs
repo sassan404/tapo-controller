@@ -106,6 +106,8 @@ pub async fn start_live_session<Source: LiveSource + 'static>(
     if let Some(device) = devices.read().await.get(ip) {
         device.live_output.set_activity(started.id, source.activity_reader());
     }
+    let flash_limit_share = devices.read().await.get(ip)
+        .and_then(|device| device.live_output.flash_limit_share(started.id));
     emit_status(app, ip).await;
     report_changes(app.clone(), ip.to_string(), started.id);
     info!("Started {}", label.name);
@@ -119,7 +121,11 @@ pub async fn start_live_session<Source: LiveSource + 'static>(
             OutputKind::Music => app.state::<LightDelays>().get(ip),
             OutputKind::Scene => Duration::ZERO,
         };
-        let end = write_frames(&strip, &mut source, light_delay, |write| {
+        let end = write_frames(&strip, &mut source, light_delay, move |share| {
+            if let Some(shared) = &flash_limit_share {
+                *shared.lock().unwrap() = share;
+            }
+        }, |write| {
             report(&write);
             if let WriteReport::Sent { frame, overall_brightness, .. } = write {
                 app.emit("live-frame", LiveFrameEvent { ip, view: label.label_view(frame.view(overall_brightness)) }).ok();

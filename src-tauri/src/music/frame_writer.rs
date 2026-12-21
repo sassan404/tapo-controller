@@ -44,6 +44,7 @@ pub async fn write_frames(
     target: &impl FrameTarget,
     source: &mut impl FrameSource,
     light_delay: impl Fn() -> Duration + Send,
+    mut on_flash_limit: impl FnMut(f32),
     mut report: impl FnMut(WriteReport) + Send,
 ) -> WriterEnd {
     let mut limiter = FlashLimiter::default();
@@ -61,6 +62,7 @@ pub async fn write_frames(
             return WriterEnd::Finished;
         };
         limiter.limit(&mut frame.segments, started_at);
+        on_flash_limit(limiter.held_back_share());
 
         let is_shown = last_sent.as_ref()
             .is_some_and(|(sent_frame, brightness)| *sent_frame == frame && *brightness == wanted_brightness);
@@ -148,7 +150,7 @@ mod tests {
     async fn run(strip: &SlowStrip, seconds: u64, colors_at: impl Fn(Instant) -> Vec<SegmentState> + Send) -> (Instant, WriterEnd) {
         let start = Instant::now();
         let mut source = TimedSource { colors_at, ends_at: start + Duration::from_secs(seconds) };
-        (start, write_frames(strip, &mut source, || LIGHT_DELAY, |_| {}).await)
+        (start, write_frames(strip, &mut source, || LIGHT_DELAY, |_| {}, |_| {}).await)
     }
 
     /// The hue tells the moment, in steps of 10 milliseconds.

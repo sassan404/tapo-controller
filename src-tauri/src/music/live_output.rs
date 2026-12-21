@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::sync::Arc;
 use serde::Serialize;
 use tokio::sync::{Mutex, MutexGuard};
 
@@ -78,6 +79,8 @@ struct RunningOutput {
     last_frame: Option<Frame>,
     /// Whether the strip did not take the last frame.
     is_failing: bool,
+    /// The share of recent frames that the flash limiter changed.
+    flash_limit_share: Arc<std::sync::Mutex<f32>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -103,6 +106,8 @@ pub struct LiveOutputReport {
     pub look: Option<StripLook>,
     /// Set while the strip does not take the frames.
     pub condition: Option<StripCondition>,
+    /// The share of the last five seconds of frames that the flash limiter changed.
+    pub held_back_share: f32,
 }
 
 #[derive(Default)]
@@ -170,7 +175,12 @@ impl LiveOutput {
         let _change_guard = self.change_lock.lock().await;
         let running = self.state.lock().unwrap().running.clone();
         let running = match running {
-            Some(running) if running.label.kind == OutputKind::Music => RunningOutput { label, read_activity: None, ..running },
+            Some(running) if running.label.kind == OutputKind::Music => RunningOutput {
+                label,
+                read_activity: None,
+                flash_limit_share: Arc::new(std::sync::Mutex::new(0.0)),
+                ..running
+            },
             _ => {
                 let earlier_lights = strip.read().await?;
                 RunningOutput {
@@ -182,6 +192,7 @@ impl LiveOutput {
                     read_activity: None,
                     last_frame: None,
                     is_failing: false,
+                    flash_limit_share: Arc::new(std::sync::Mutex::new(0.0)),
                 }
             }
         };
@@ -216,14 +227,23 @@ impl LiveOutput {
         // Reading locks the source's settings, so it must not happen under the lock of the state
         let activity = running.as_ref().and_then(|running| running.read_activity.as_ref()?());
         let look = running.as_ref().zip(activity.as_ref()).map(|(running, activity)| describe_output(&running.label, activity));
-        let is_failing = running.is_some_and(|running| running.is_failing);
+        let is_failing = running.as_ref().is_some_and(|running| running.is_failing);
+        let held_back_share = running.as_ref()
+            .map_or(0.0, |running| *running.flash_limit_share.lock().unwrap());
         LiveOutputReport {
             status,
             uses_microphone: activity.as_ref().is_some_and(LiveActivity::uses_microphone),
             activity: activity.map(|activity| activity.kind()),
             look,
             condition: is_failing.then(|| StripCondition::new(ConditionKind::Unreachable)),
+            held_back_share,
         }
+    }
+
+    /// The shared share of recent frames that the flash limiter changed.
+    pub fn flash_limit_share(&self, id: u64) -> Option<Arc<std::sync::Mutex<f32>>> {
+        let state = self.state.lock().unwrap();
+        state.running.as_ref().filter(|running| running.id == id).map(|running| running.flash_limit_share.clone())
     }
 
     /// What the strip shows of the running output, without asking the strip. The outer `None` means
@@ -553,12 +573,12 @@ mod tests {
         use crate::music::sound_input::SoundSource;
         let (strip, output, first_id, _) = playing(true).await;
         assert_eq!(output.report().activity, None, "the source has not said what it does yet");
-        let music = LiveActivity::Music { style: MusicStyle::Level, colors: vec![[0, 100, 100, 0]], source: SoundSource::ThisComputer };
+        let music = LiveActivity::Music { style: MusicStyle::Level, colors: vec![[0, 100, 100, 0]], source: SoundSource::ThisComputer, rules: None };
         output.set_activity(first_id, std::sync::Arc::new(move || Some(music.clone())));
         let report = output.report();
         assert_eq!((report.activity, report.look.unwrap().name.as_str()), (Some(ActivityKind::Music), "Music: Level"));
         assert!(!report.uses_microphone);
-        let room = LiveActivity::Music { style: MusicStyle::Level, colors: vec![[0, 100, 100, 0]], source: SoundSource::Room { microphone_id: None } };
+        let room = LiveActivity::Music { style: MusicStyle::Level, colors: vec![[0, 100, 100, 0]], source: SoundSource::Room { microphone_id: None }, rules: None };
         output.set_activity(first_id, std::sync::Arc::new(move || Some(room.clone())));
         assert!(output.report().uses_microphone);
         assert_eq!(output.shown_view().unwrap().unwrap().segments[0], build_segment_view(&strip.raw()).segments[0]);

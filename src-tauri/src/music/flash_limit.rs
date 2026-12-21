@@ -12,6 +12,8 @@ const MAXIMUM_LARGE_CHANGES: usize = 6;
 const LIMITED_PERIOD: Duration = Duration::from_millis(1100);
 /// Changes of a few segments each that follow closer than this count as one.
 const JOINED_PERIOD: Duration = Duration::from_millis(350);
+/// How far back the held back share looks.
+const SHARE_PERIOD: Duration = Duration::from_secs(5);
 
 /// Follows one value and notices when it turns around by a large amount.
 #[derive(Clone)]
@@ -69,6 +71,8 @@ pub struct FlashLimiter {
     large_changes: VecDeque<Instant>,
     /// Segments that changed while too few others did, and when.
     single_changes: Vec<(Instant, usize)>,
+    /// Every frame it saw in the last few seconds, and whether it changed it.
+    seen_frames: VecDeque<(Instant, bool)>,
 }
 
 impl FlashLimiter {
@@ -77,6 +81,7 @@ impl FlashLimiter {
         if self.shown_segments.len() != segments.len() {
             self.swings = segments.iter().map(|&segment| Swing::new(light_level(segment))).collect();
             self.shown_segments = segments.to_vec();
+            self.record_frame(now, false);
             return;
         }
 
@@ -91,8 +96,12 @@ impl FlashLimiter {
             .chain(changing.iter().copied())
             .collect();
         let is_large = !changing.is_empty() && joined.len() * 4 >= segments.len();
+        let mut held_back = false;
         if is_large && self.large_changes.len() >= MAXIMUM_LARGE_CHANGES {
             for &position in &changing {
+                if segments[position] != self.shown_segments[position] {
+                    held_back = true;
+                }
                 segments[position] = self.shown_segments[position];
             }
         } else if is_large {
@@ -106,6 +115,23 @@ impl FlashLimiter {
             swing.follow(light_level(segment));
         }
         self.shown_segments.copy_from_slice(segments);
+        self.record_frame(now, held_back);
+    }
+
+    /// The share of the last five seconds of frames that it changed.
+    pub fn held_back_share(&self) -> f32 {
+        if self.seen_frames.is_empty() {
+            return 0.0;
+        }
+        let changed = self.seen_frames.iter().filter(|(_, changed)| *changed).count();
+        changed as f32 / self.seen_frames.len() as f32
+    }
+
+    fn record_frame(&mut self, now: Instant, held_back: bool) {
+        self.seen_frames.push_back((now, held_back));
+        while self.seen_frames.front().is_some_and(|(time, _)| now.saturating_duration_since(*time) >= SHARE_PERIOD) {
+            self.seen_frames.pop_front();
+        }
     }
 }
 
@@ -206,5 +232,39 @@ mod tests {
                 assert_eq!(segments, expected, "style {style}, frame {number}");
             }
         }
+    }
+
+    #[test]
+    fn the_held_back_share_is_right_for_calm_and_hostile_frames() {
+        let start = Instant::now();
+        let mut calm = FlashLimiter::default();
+        for number in 0..100 {
+            let mut segments = vec![WHITE; SEGMENT_COUNT];
+            calm.limit(&mut segments, start + Duration::from_millis(number * 50));
+        }
+        assert_eq!(calm.held_back_share(), 0.0);
+
+        let mut hostile = FlashLimiter::default();
+        let mut seen: Vec<(Duration, bool)> = Vec::new();
+        for number in 0..200u64 {
+            let time = Duration::from_millis(number * 50);
+            let mut segments = vec![if number % 2 == 0 { WHITE } else { DARK }; SEGMENT_COUNT];
+            let before = segments.clone();
+            hostile.limit(&mut segments, start + time);
+            seen.push((time, segments != before));
+        }
+        let last_time = seen.last().unwrap().0;
+        let recent: Vec<_> = seen.iter()
+            .filter(|(time, _)| last_time.saturating_sub(*time) < Duration::from_secs(5))
+            .collect();
+        let expected = recent.iter().filter(|(_, changed)| *changed).count() as f32 / recent.len() as f32;
+        assert!(expected > 0.0);
+        assert!((hostile.held_back_share() - expected).abs() < 1e-6, "{} vs {expected}", hostile.held_back_share());
+
+        for number in 1..=120u64 {
+            let mut segments = vec![WHITE; SEGMENT_COUNT];
+            hostile.limit(&mut segments, start + last_time + Duration::from_millis(number * 50));
+        }
+        assert_eq!(hostile.held_back_share(), 0.0, "frames older than five seconds must be forgotten");
     }
 }

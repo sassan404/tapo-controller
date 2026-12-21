@@ -93,7 +93,7 @@ mod tests {
         };
         let strip = quick_strip(600);
         let mut source = EvolvingSource::new(drift.evolution(), 50);
-        assert_eq!(write_frames(&strip, &mut source, || Duration::ZERO, |_| {}).await, WriterEnd::Stopped);
+        assert_eq!(write_frames(&strip, &mut source, || Duration::ZERO, |_| {}, |_| {}).await, WriterEnd::Stopped);
         let sent = strip.sent.lock().unwrap();
         let moments: Vec<u64> = sent.iter().map(|(moment, _)| moment.as_secs()).collect();
         assert_eq!(moments, [0, 120, 240, 360, 480]);
@@ -106,7 +106,7 @@ mod tests {
     async fn sunrise_ends_after_its_last_step() {
         let strip = quick_strip(3600);
         let mut source = EvolvingSource::new(EvolvingSettings::Sunrise { minutes: 10 }.evolution(), 50);
-        assert_eq!(write_frames(&strip, &mut source, || Duration::ZERO, |_| {}).await, WriterEnd::Finished);
+        assert_eq!(write_frames(&strip, &mut source, || Duration::ZERO, |_| {}, |_| {}).await, WriterEnd::Finished);
         let sent = strip.sent.lock().unwrap();
         assert_eq!(sent.len(), 61);
         assert_eq!(sent.last().unwrap().0, Duration::from_secs(600));

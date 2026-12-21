@@ -12,7 +12,7 @@ use crate::segments::SegmentState;
 pub enum LiveActivity {
     /// The output's label has the scene's settings. Only an evolving scene has a progress.
     Scene { progress: Option<EvolutionProgress> },
-    Music { style: MusicStyle, colors: Vec<SegmentState>, source: SoundSource },
+    Music { style: MusicStyle, colors: Vec<SegmentState>, source: SoundSource, rules: Option<usize> },
     Show { title: String, colors: Vec<SegmentState>, seconds: f64, length_seconds: f64, paused: bool },
     /// The click that lines up the light delay.
     LightDelayTest,

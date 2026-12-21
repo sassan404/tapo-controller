@@ -10,6 +10,7 @@ use super::click_player::ClickPlayer;
 use super::color_sets::{all_color_sets, palette, ColorSet};
 use super::light_delay::{ClickFlashes, LightDelays, MAXIMUM_LIGHT_DELAY_MILLISECONDS};
 use super::live_music::{MusicChoices, MusicSettings, MusicSource};
+use super::music_rules::{rules_from_style as convert_rules_from_style, LightRule};
 use super::live_output::{LiveOutputReport, OutputLabel};
 use super::live_session::{live_output_status, start_live_session, stop_live_session};
 use super::sound_analysis::SoundLevels;
@@ -145,6 +146,7 @@ pub async fn start_music(
             settings,
             palette,
             input: start_input(&source_app, req.source, beat_line, hit_threshold),
+            test_light_rule: None,
         }));
         *source_app.state::<CurrentMusic>().0.lock().unwrap() = Some(PlayingMusic {
             ip: req.ip,
@@ -205,6 +207,33 @@ fn change_playing_music(settings: MusicSettings, current: &CurrentMusic, library
     Ok(())
 }
 
+/// The rules that play like the chosen style with its color change.
+#[tauri::command]
+pub fn rules_from_style(settings: MusicSettings) -> Vec<LightRule> {
+    convert_rules_from_style(&settings)
+}
+
+fn request_test_light_rule(current: &CurrentMusic, index: usize) -> Result<(), String> {
+    let Some((choices, _, _)) = playing_choices(current) else {
+        return Err("No music is playing.".to_string());
+    };
+    let mut choices = choices.lock().unwrap();
+    let Some(rules) = choices.settings.rules.as_ref() else {
+        return Err("There are no rules to test.".to_string());
+    };
+    if index >= rules.len() {
+        return Err("That rule was not found.".to_string());
+    }
+    choices.test_light_rule = Some(index);
+    Ok(())
+}
+
+/// Fires one rule's sound once while the music plays, without changing the sound analysis.
+#[tauri::command]
+pub fn test_light_rule(index: usize, current: State<'_, CurrentMusic>) -> Result<(), String> {
+    request_test_light_rule(&current, index)
+}
+
 /// Listens to something else while the music plays.
 #[tauri::command]
 pub fn change_music_source(source: SoundSource, app: AppHandle, current: State<'_, CurrentMusic>) {
@@ -254,4 +283,68 @@ pub fn set_light_delay(req: LightDelayRequest, save: bool, app: AppHandle) -> Re
         app.state::<StorageState>().0.save_light_delay(&req.ip, milliseconds)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::music::color_reaction::ColorReaction;
+    use crate::music::fake_strip::strip_data;
+    use crate::music::music_rules::{RuleEffect, RuleSound};
+    use crate::music::music_styles::MusicStyle;
+    use crate::music::sound_input::SoundInput;
+    use serde_json::Value;
+
+    fn rule_settings() -> MusicSettings {
+        MusicSettings {
+            style: MusicStyle::Pulse,
+            colors: "disco".to_string(),
+            sensitivity: 0.5,
+            strength: 0.8,
+            color_reaction: ColorReaction::Off,
+            beats_per_color: 1,
+            color_amount: 0.7,
+            beat_line: None,
+            flash_shape: None,
+            beats_per_flash: 1,
+            wave_start: Default::default(),
+            wave_speed: 25,
+            ripple_tail: 12,
+            trail_sounds: Default::default(),
+            sparkle_count: 4,
+            hit_threshold: 3.0,
+            spectrum_bands: 3,
+            rules: Some(vec![LightRule::default()]),
+        }
+    }
+
+    #[test]
+    fn test_light_rule_needs_music_and_a_rule_and_passes_the_request_through_choices() {
+        let empty = CurrentMusic::default();
+        assert!(request_test_light_rule(&empty, 0).is_err(), "no music is playing");
+
+        let choices = Arc::new(Mutex::new(MusicChoices {
+            settings: rule_settings(),
+            palette: vec![[0, 100, 100, 0]; 50],
+            input: Arc::new(SoundInput::start_for_test()),
+            test_light_rule: None,
+        }));
+        let current = CurrentMusic(Mutex::new(Some(PlayingMusic {
+            ip: "127.0.0.1".to_string(),
+            choices: Arc::downgrade(&choices),
+            earlier_lights: strip_data(true, 0, Value::Null, Value::Null),
+            segment_count: 50,
+        })));
+        assert!(request_test_light_rule(&current, 1).is_err(), "an unknown rule must fail");
+        request_test_light_rule(&current, 0).unwrap();
+        assert_eq!(choices.lock().unwrap().test_light_rule, Some(0));
+    }
+
+    #[test]
+    fn rules_from_style_converts_the_chosen_style() {
+        let settings = MusicSettings { rules: None, ..rule_settings() };
+        let rules = rules_from_style(settings);
+        assert_eq!(rules.len(), 1);
+        assert_eq!((rules[0].sound, rules[0].effect), (RuleSound::Beat, RuleEffect::Flash));
+    }
 }

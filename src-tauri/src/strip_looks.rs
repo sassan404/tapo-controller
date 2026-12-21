@@ -256,8 +256,11 @@ fn clock(seconds: f64) -> String {
     format!("{}:{:02}", whole / 60, whole % 60)
 }
 
-fn style_wording(style: MusicStyle) -> (&'static str, &'static str) {
-    match style {
+fn style_wording(style: MusicStyle, rules: Option<usize>) -> (String, String) {
+    if let Some(count) = rules {
+        return ("My rules".to_string(), format!("Your own rules ({count})"));
+    }
+    let (name, motion) = match style {
         MusicStyle::Pulse => ("Pulse", "The colors brighten on the beat and fade until the next"),
         MusicStyle::Level => ("Level", "The strip fills from the middle as the music gets louder"),
         MusicStyle::Flow => ("Flow", "The colors drift, faster with livelier music"),
@@ -267,7 +270,8 @@ fn style_wording(style: MusicStyle) -> (&'static str, &'static str) {
         MusicStyle::Trail => ("Trail", "Recent sound travels along the strip"),
         MusicStyle::Sparkle => ("Sparkle", "High hits light random segments"),
         MusicStyle::Drums => ("Drums", "Bass, middle and high hits light separate parts"),
-    }
+    };
+    (name.to_string(), motion.to_string())
 }
 
 /// Describes what the app draws, from what it runs and with which settings.
@@ -285,13 +289,13 @@ pub fn describe_output(label: &OutputLabel, activity: &LiveActivity) -> StripLoo
             };
             (label.name.clone(), description, progress.as_ref().map(progress_wording), NEEDS_THE_WINDOW)
         }
-        LiveActivity::Music { style, colors, source } => {
-            let (style_name, motion) = style_wording(*style);
+        LiveActivity::Music { style, colors, source, rules } => {
+            let (style_name, motion) = style_wording(*style, *rules);
             let listens_to = match source {
                 SoundSource::ThisComputer => "Listens to this computer",
                 SoundSource::Room { .. } => "Listens to the room with the microphone",
             };
-            (format!("Music: {style_name}"), drawn(&colors_of(colors), motion), Some(listens_to.to_string()), NEEDS_THE_APP)
+            (format!("Music: {style_name}"), drawn(&colors_of(colors), &motion), Some(listens_to.to_string()), NEEDS_THE_APP)
         }
         LiveActivity::Show { title, colors, seconds, length_seconds, paused } => {
             let state = if *paused { "Paused at" } else { "Playing," };
@@ -532,7 +536,7 @@ mod tests {
 
     #[test]
     fn music_tells_its_style_its_colors_and_what_it_listens_to() {
-        let music = |style, source| describe_output(&OutputLabel::music(), &LiveActivity::Music { style, colors: [vec![RED; 25], vec![BLUE; 25]].concat(), source });
+        let music = |style, source| describe_output(&OutputLabel::music(), &LiveActivity::Music { style, colors: [vec![RED; 25], vec![BLUE; 25]].concat(), source, rules: None });
         let pulse = music(MusicStyle::Pulse, SoundSource::ThisComputer);
         assert_eq!((pulse.name.as_str(), color_names(&pulse)), ("Music: Pulse", vec!["red", "blue"]));
         assert_eq!((pulse.detail.as_deref(), pulse.app_need.as_str()), (Some("Listens to this computer"), NEEDS_THE_APP));
@@ -549,6 +553,18 @@ mod tests {
             assert_eq!(look.name, name);
             assert_eq!(look.description.motion, wording);
         }
+    }
+
+    #[test]
+    fn music_rules_show_my_rules_and_their_count() {
+        let rules = describe_output(&OutputLabel::music(), &LiveActivity::Music {
+            style: MusicStyle::Pulse,
+            colors: vec![RED, BLUE],
+            source: SoundSource::ThisComputer,
+            rules: Some(3),
+        });
+        assert_eq!(rules.name, "Music: My rules");
+        assert_eq!(rules.description.motion, "Your own rules (3)");
     }
 
     #[test]

@@ -10,6 +10,7 @@ use uuid::Uuid;
 use super::color_reaction::ColorReaction;
 use super::color_sets::{color_set_colors, color_sets, STRIP_COLORS};
 use super::live_music::MusicSettings;
+use super::music_rules::{LightRule, RuleArea, RuleColor, RuleEffect, RuleSound};
 use super::music_styles::MusicStyle;
 use crate::commands::SceneLibraryState;
 use crate::saved_files::{valid_name, write_safely};
@@ -21,10 +22,10 @@ const FILE_VERSION: u32 = 1;
 const LONGEST_NAME: usize = 40;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct SavedMusicLook {
-    id: String,
-    name: String,
-    settings: MusicSettings,
+pub(super) struct SavedMusicLook {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) settings: MusicSettings,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,8 +69,8 @@ const BUILT_IN_LOOKS: [(&str, MusicStyle, &str, f32, f32, ColorReaction, u8, f32
     ("Drum Kit", MusicStyle::Drums, "vivid", 0.6, 0.9, ColorReaction::Off, 1, 0.7),
 ];
 
-fn built_in_looks() -> Vec<SavedMusicLook> {
-    BUILT_IN_LOOKS.iter()
+pub(super) fn built_in_looks() -> Vec<SavedMusicLook> {
+    let mut looks: Vec<SavedMusicLook> = BUILT_IN_LOOKS.iter()
         .map(|&(name, style, colors, sensitivity, strength, color_reaction, beats_per_color, color_amount)| SavedMusicLook {
             id: format!("built_in:{}", name.to_lowercase().replace(' ', "_")),
             name: name.to_string(),
@@ -91,9 +92,84 @@ fn built_in_looks() -> Vec<SavedMusicLook> {
                 sparkle_count: 4,
                 hit_threshold: 3.0,
                 spectrum_bands: if style == MusicStyle::Spectrum { 16 } else { 3 },
+                rules: None,
             },
         })
-        .collect()
+        .collect();
+    looks.extend(built_in_rule_looks());
+    looks
+}
+
+fn rule_look_settings(rules: Vec<LightRule>) -> MusicSettings {
+    MusicSettings {
+        style: MusicStyle::Pulse,
+        colors: "vivid".to_string(),
+        sensitivity: 0.6,
+        strength: 0.8,
+        color_reaction: ColorReaction::Off,
+        beats_per_color: 1,
+        color_amount: 0.7,
+        beat_line: None,
+        flash_shape: None,
+        beats_per_flash: 1,
+        wave_start: Default::default(),
+        wave_speed: 25,
+        ripple_tail: 12,
+        trail_sounds: Default::default(),
+        sparkle_count: 4,
+        hit_threshold: 3.0,
+        spectrum_bands: 3,
+        rules: Some(rules),
+    }
+}
+
+fn built_in_rule_looks() -> Vec<SavedMusicLook> {
+    let club = vec![
+        LightRule {
+            sound: RuleSound::BassHit,
+            effect: RuleEffect::Flash,
+            area: RuleArea { from_percent: 33.0, to_percent: 67.0, mirrored: false },
+            ..LightRule::default()
+        },
+        LightRule {
+            sound: RuleSound::HighHit,
+            effect: RuleEffect::Sparkle,
+            color: RuleColor::White,
+            count: 3,
+            fade_milliseconds: 400,
+            ..LightRule::default()
+        },
+        LightRule {
+            sound: RuleSound::Beat,
+            effect: RuleEffect::ColorWave,
+            every_beats: 4,
+            fade_milliseconds: 960,
+            ..LightRule::default()
+        },
+    ];
+    let concert = vec![
+        LightRule {
+            sound: RuleSound::Volume,
+            effect: RuleEffect::Fill,
+            ..LightRule::default()
+        },
+        LightRule {
+            sound: RuleSound::Beat,
+            effect: RuleEffect::Ripple,
+            brightness: 0.8,
+            ..LightRule::default()
+        },
+        LightRule {
+            sound: RuleSound::Tone,
+            effect: RuleEffect::FollowColor,
+            amount: 0.5,
+            ..LightRule::default()
+        },
+    ];
+    vec![
+        SavedMusicLook { id: "built_in:club".to_string(), name: "Club".to_string(), settings: rule_look_settings(club) },
+        SavedMusicLook { id: "built_in:concert".to_string(), name: "Concert".to_string(), settings: rule_look_settings(concert) },
+    ]
 }
 
 /// The colors that the music would use, which are those of the first set when a scene is gone.
@@ -256,6 +332,7 @@ mod tests {
             sparkle_count: 4,
             hit_threshold: 3.0,
             spectrum_bands: 3,
+            rules: None,
         }
     }
 
@@ -280,8 +357,26 @@ mod tests {
         ] {
             assert!(looks.iter().any(|look| look.settings.style == style), "{style:?}");
         }
-        assert_eq!(looks.len(), 11);
+        assert_eq!(looks.len(), 13);
         assert_eq!(looks.iter().find(|look| look.name == "Equalizer").unwrap().settings.spectrum_bands, 16);
+        for name in ["Club", "Concert"] {
+            let look = looks.iter().find(|look| look.name == name).unwrap();
+            assert_eq!((look.settings.colors.as_str(), look.settings.sensitivity, look.settings.strength), ("vivid", 0.6, 0.8));
+            assert!(look.settings.rules.is_some(), "{name}");
+        }
+        let club = looks.iter().find(|look| look.name == "Club").unwrap().settings.rules.as_ref().unwrap();
+        assert_eq!(club.len(), 3);
+        assert_eq!((club[0].sound, club[0].effect, club[0].area.from_percent, club[0].area.to_percent),
+            (RuleSound::BassHit, RuleEffect::Flash, 33.0, 67.0));
+        assert_eq!((club[1].sound, club[1].effect, club[1].color, club[1].count),
+            (RuleSound::HighHit, RuleEffect::Sparkle, RuleColor::White, 3));
+        assert_eq!((club[2].sound, club[2].effect, club[2].every_beats, club[2].start),
+            (RuleSound::Beat, RuleEffect::ColorWave, 4, Default::default()));
+        let concert = looks.iter().find(|look| look.name == "Concert").unwrap().settings.rules.as_ref().unwrap();
+        assert_eq!(concert.len(), 3);
+        assert_eq!((concert[0].sound, concert[0].effect, concert[0].start), (RuleSound::Volume, RuleEffect::Fill, Default::default()));
+        assert_eq!((concert[1].sound, concert[1].effect, concert[1].brightness), (RuleSound::Beat, RuleEffect::Ripple, 0.8));
+        assert_eq!((concert[2].sound, concert[2].effect, concert[2].amount), (RuleSound::Tone, RuleEffect::FollowColor, 0.5));
         let ids: std::collections::HashSet<_> = looks.iter().map(|look| &look.id).collect();
         assert_eq!(ids.len(), looks.len());
     }
@@ -385,9 +480,26 @@ mod tests {
         assert_eq!((old.settings.wave_start, old.settings.wave_speed, old.settings.ripple_tail,
             old.settings.trail_sounds, old.settings.sparkle_count, old.settings.hit_threshold, old.settings.spectrum_bands),
             (Default::default(), 25, 12, Default::default(), 4, 3.0, 3));
+        assert_eq!(old.settings.rules, None, "old looks have no rules");
 
         let beat_line = BeatLine { threshold: 3.2, shortest_gap_milliseconds: 700, sounds: BeatSounds::Middle };
         let flash_shape = FlashShape { rise_milliseconds: 120, hold_milliseconds: 250, fade_milliseconds: 650 };
+        let rule = LightRule {
+            enabled: false,
+            sound: RuleSound::HighHit,
+            effect: RuleEffect::Sparkle,
+            area: RuleArea { from_percent: 12.5, to_percent: 87.5, mirrored: true },
+            color: RuleColor::SetColor(3),
+            brightness: 0.45,
+            every_beats: 4,
+            start: crate::music::music_styles::WaveStart::End,
+            speed: 41,
+            tail: 17,
+            count: 5,
+            fade_milliseconds: 750,
+            bands: 16,
+            amount: 0.35,
+        };
         let new_settings = MusicSettings {
             color_reaction: ColorReaction::FollowTone,
             beats_per_color: 4,
@@ -402,6 +514,7 @@ mod tests {
             sparkle_count: 5,
             hit_threshold: 7.3,
             spectrum_bands: 8,
+            rules: Some(vec![rule]),
             ..settings("vivid")
         };
         looks.save("New", new_settings.clone()).unwrap();
@@ -426,8 +539,58 @@ mod tests {
         assert_eq!(stored["settings"]["sparkle_count"], 5);
         assert_eq!(stored["settings"]["hit_threshold"], 7.3);
         assert_eq!(stored["settings"]["spectrum_bands"], 8);
+        let stored_rule = &stored["settings"]["rules"][0];
+        assert_eq!(stored_rule["enabled"], false);
+        assert_eq!(stored_rule["sound"], "high_hit");
+        assert_eq!(stored_rule["effect"], "sparkle");
+        assert_eq!(stored_rule["area"]["from_percent"], 12.5);
+        assert_eq!(stored_rule["area"]["to_percent"], 87.5);
+        assert_eq!(stored_rule["area"]["mirrored"], true);
+        assert_eq!(stored_rule["color"], serde_json::json!({ "set_color": 3 }));
+        assert_eq!(stored_rule["brightness"], 0.45);
+        assert_eq!(stored_rule["every_beats"], 4);
+        assert_eq!(stored_rule["start"], "end");
+        assert_eq!(stored_rule["speed"], 41);
+        assert_eq!(stored_rule["tail"], 17);
+        assert_eq!(stored_rule["count"], 5);
+        assert_eq!(stored_rule["fade_milliseconds"], 750);
+        assert_eq!(stored_rule["bands"], 16);
+        assert_eq!(stored_rule["amount"], 0.35);
+        assert_eq!(content["version"], 1);
         assert_eq!((saved.settings.beat_line, saved.settings.flash_shape, saved.settings.beats_per_flash),
             (Some(beat_line), Some(flash_shape), 4));
+    }
+
+    #[test]
+    fn more_than_eight_invalid_rules_are_corrected() {
+        let folder = TestFolder::new();
+        let looks = library(&folder);
+        let invalid = LightRule {
+            enabled: true,
+            sound: RuleSound::Beat,
+            effect: RuleEffect::Fill,
+            area: RuleArea { from_percent: 90.0, to_percent: 10.0, mirrored: true },
+            color: RuleColor::SetColor(50),
+            brightness: 4.0,
+            every_beats: 3,
+            start: crate::music::music_styles::WaveStart::Start,
+            speed: 90,
+            tail: 1,
+            count: 9,
+            fade_milliseconds: 5,
+            bands: 12,
+            amount: -1.0,
+        };
+        let settings = MusicSettings { rules: Some(vec![invalid; 10]), ..settings("jazz") };
+        looks.save("Many", settings).unwrap();
+        let saved = library(&folder).list(&[]).looks.into_iter().find(|look| look.name == "Many").unwrap();
+        let rules = saved.settings.rules.unwrap();
+        assert_eq!(rules.len(), 8);
+        assert_eq!(rules[0].effect, RuleEffect::Flash);
+        assert_eq!((rules[0].area.from_percent, rules[0].area.to_percent), (10.0, 90.0));
+        assert_eq!(rules[0].color, RuleColor::SetColor(7));
+        assert_eq!((rules[0].brightness, rules[0].every_beats, rules[0].speed, rules[0].tail), (1.0, 1, 45, 6));
+        assert_eq!((rules[0].count, rules[0].fade_milliseconds, rules[0].bands, rules[0].amount), (6, 100, 3, 0.0));
     }
 
     #[test]
@@ -498,7 +661,7 @@ mod tests {
             fs::write(&path, content).unwrap();
             let looks = library(&folder);
             let list = looks.list(&[]);
-            assert!(list.problem.is_some() && list.looks.len() == BUILT_IN_LOOKS.len());
+            assert!(list.problem.is_some() && list.looks.len() == built_in_looks().len());
             assert!(looks.save("Evening", settings("jazz")).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), content);
         }

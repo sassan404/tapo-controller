@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '../invoke';
 import { LookButton, MenuCard, SavedCard } from '../components/LookCard';
-import { loadChoices, MusicChoices, MusicLook, musicSettings, rememberChoices, soundSource, STYLE_LABELS, withLook } from './musicChoices';
+import { loadChoices, MusicChoices, MusicLook, musicSettings, rememberChoices, soundSource, STYLE_LABELS, styleLabel, withLook } from './musicChoices';
 
 /** The music looks, and what starts them or changes the music that plays. */
 export function useMusicLooks(ip: string, musicPlays: boolean) {
@@ -42,7 +42,7 @@ export function useMusicLooks(ip: string, musicPlays: boolean) {
     surprise: (colorKeys: string[]) => {
       const pick = <Item,>(items: Item[]) => items[Math.floor(Math.random() * items.length)];
       const styles = (Object.keys(STYLE_LABELS) as MusicChoices['style'][]).filter(style => style !== choices.style);
-      return play({ ...choices, style: pick(styles), colors: pick(colorKeys.filter(key => key !== choices.colors)) });
+      return play({ ...choices, style: pick(styles), colors: pick(colorKeys.filter(key => key !== choices.colors)), use_rules: false });
     },
     isPlaying: (look: MusicLook) => musicPlays && JSON.stringify(withLook(choices, look)) === JSON.stringify(choices),
     /** Renames or deletes a look, and tells whether it worked. */
@@ -71,7 +71,7 @@ export function MusicLookCard({ look, musicLooks, onEdit }: {
   const { looks, busy, start, isPlaying, change } = musicLooks;
   const actions = [{ label: 'Edit', onSelect: onEdit }];
   const button = (
-    <LookButton name={look.name} word={STYLE_LABELS[look.settings.style]} colors={look.colors} onStart={() => start(look)} isMarked={isPlaying(look)} />
+    <LookButton name={look.name} word={styleLabel(look.settings)} colors={look.colors} onStart={() => start(look)} isMarked={isPlaying(look)} />
   );
   if (look.is_built_in) return <MenuCard name={look.name} actions={actions}>{button}</MenuCard>;
   return (

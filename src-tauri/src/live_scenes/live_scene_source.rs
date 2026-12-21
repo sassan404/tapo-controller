@@ -86,7 +86,7 @@ mod tests {
         for scene in LiveScene::ALL {
             let strip = QuickStrip { sent: Mutex::new(Vec::new()), stops_at: Instant::now() + Duration::from_secs(10) };
             let mut source = LiveSceneSource::new(scene, vec![[0, 100, 100, 0], [240, 100, 100, 0]], 1, 50);
-            let end = write_frames(&strip, &mut source, || Duration::ZERO, |_| {}).await;
+            let end = write_frames(&strip, &mut source, || Duration::ZERO, |_| {}, |_| {}).await;
             assert_eq!(end, WriterEnd::Stopped);
             let sent = strip.sent.lock().unwrap().len();
             assert!((30..=41).contains(&sent), "{scene:?}: {sent} frames in 10 seconds");
