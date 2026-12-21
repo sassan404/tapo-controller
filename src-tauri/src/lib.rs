@@ -290,6 +290,7 @@ pub fn run() {
             show::show_commands::design_show_for_map,
             show::show_commands::cancel_song_analysis,
             show::show_commands::next_variation,
+            show::show_commands::unsaved_show_title,
             show::show_commands::open_show,
             show::show_commands::play_show,
             show::show_commands::pause_show,

@@ -49,8 +49,12 @@ pub fn list_saved_shows(library: State<'_, ShowLibraryState>) -> Result<Vec<Save
 /// Saves the open show, with all its changes, as a new saved show.
 #[tauri::command]
 pub fn save_show(name: String, library: State<'_, ShowLibraryState>, current: State<'_, CurrentShow>) -> Result<String, String> {
-    let show = current.0.lock().unwrap().open.as_ref().ok_or("Open a show first")?.shown.lock().unwrap().as_ref().clone();
-    library.0.save(&name, show)
+    let show = current.0.lock().unwrap().open.as_ref().ok_or("Open a show first")?.shown.lock().unwrap().clone();
+    let id = library.0.save(&name, show.as_ref().clone())?;
+    if let Some(open) = current.0.lock().unwrap().open.as_mut() {
+        open.kept = show;
+    }
+    Ok(id)
 }
 
 #[tauri::command]

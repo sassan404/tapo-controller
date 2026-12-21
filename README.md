@@ -138,7 +138,7 @@ The panel shows what is on the strip, whatever tab is open: the live strip, its 
 - **What it describes:** scenes, surprises, painted designs, plain colors and whites, music with its style and what it listens to, a show with its song and position, the light delay test, and the step and time left of Sunrise, Sunset and Drift. An effect that the app does not know has the strip's name for it and *Started outside this app*. A built-in scene looks the same whether this app or the phone app started it, so the panel only shows its name.
 - **Off, unreachable or login refused:** the panel says so and shows the last known look dimmed. It recovers by itself when the strip answers again.
 - **Power** and **Brightness** are only here. **Stop** shows while the app runs something. **Save** keeps the look as a scene, or says why it cannot. **Adjust** opens the colors, the length and the turning off of the running scene, or the settings of the music or show in the Studio.
-- **Layout:** the panel stays on top while the tab scrolls, and moves to the left from 1100 pixels of width. In a window below 640 pixels of width or 650 of height it is one line, which opens when you click it and stays as you leave it.
+- **Layout:** the panel stays on top while the tab scrolls, and moves to the left from 1100 pixels of width, as when the app starts. In a window below 640 pixels of width or 650 of height it is one line, which opens when you click it and stays as you leave it.
 
 ### Gallery and Studio
 
@@ -195,7 +195,7 @@ Maps are read as untrusted files: the app limits their size and number of files,
 
 ### Editing and Saving Shows
 
-Below the player, the **editor** shows the song's waveform, its beats and every moment of the open show on a timeline. It always works on a copy: the map, the song or the saved show that it came from stays as it is.
+Below the player, the **editor** shows the song's waveform, its beats and every moment of the open show on a timeline. It always works on a copy: the map, the song or the saved show that it came from stays as it is. Before anything replaces a show with changes that you have not saved, such as another song, a saved show or **Surprise me**, the app asks whether to overwrite them.
 
 - Click the track to add a moment with the settings of **New moments**. Drag a moment, or use the arrow keys on it, to move it. Select it to change its time, part of the strip, action, color, strength and priority, or delete it with the Delete key.
 - **Snap to beats** places moments on the nearest beat. **Zoom** in and out with the + and − buttons. **Undo** and **Redo** take back changes, also with Ctrl+Z and Ctrl+Shift+Z.

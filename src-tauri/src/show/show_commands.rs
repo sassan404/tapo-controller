@@ -54,6 +54,8 @@ pub struct Designed {
 
 pub struct OpenShow {
     pub shown: ShownShow,
+    /// As it was opened or last saved, to tell whether it has other moments now.
+    pub kept: Arc<Show>,
     pub song: Arc<[u8]>,
     pub song_kind: String,
     pub summary: ShowSummary,
@@ -64,6 +66,11 @@ pub struct OpenShow {
     start_seconds: f64,
     /// Made once, when the editor first asks for it.
     pub waveform: Option<Arc<Vec<f32>>>,
+}
+
+/// Whether replacing the show would lose moments that were changed in the editor.
+fn has_unsaved_edits(shown: &Show, kept: &Show) -> bool {
+    shown.moments != kept.moments
 }
 
 impl OpenShow {
@@ -174,8 +181,10 @@ pub async fn replace_show(app: &AppHandle, show: Show, song: Arc<[u8]>, song_kin
     if let Some(ip) = playing_ip {
         stop_live_session(app, &ip).await;
     }
+    let show = Arc::new(show);
     current.0.lock().unwrap().open = Some(OpenShow {
-        shown: Arc::new(Mutex::new(Arc::new(show))),
+        shown: Arc::new(Mutex::new(show.clone())),
+        kept: show,
         song,
         song_kind,
         summary,
@@ -276,8 +285,20 @@ pub fn next_variation(current: State<'_, CurrentShow>) -> Result<ShowSummary, St
     let mut show = design_show(&designed.analysis, designed.variation, &earlier.title, earlier.song_file.clone());
     show.song_in_archive = earlier.song_in_archive.clone();
     open.summary = summary(&show, automatic_origin(designed.variation), Some(designed.variation));
-    *open.shown.lock().unwrap() = Arc::new(show);
+    let show = Arc::new(show);
+    open.kept = show.clone();
+    *open.shown.lock().unwrap() = show;
     Ok(open.summary.clone())
+}
+
+/// The title of the open show if it has changes that are not saved, so that the interface asks
+/// before it replaces the show.
+#[tauri::command]
+pub fn unsaved_show_title(current: State<'_, CurrentShow>) -> Option<String> {
+    let state = current.0.lock().unwrap();
+    let open = state.open.as_ref()?;
+    let shown = open.shown.lock().unwrap().clone();
+    has_unsaved_edits(&shown, &open.kept).then(|| shown.title.clone())
 }
 
 /// The show that is open, for an interface that was closed meanwhile.
@@ -358,4 +379,32 @@ pub async fn stop_show(req: StripRequest, app: AppHandle, current: State<'_, Cur
         open.start_seconds = 0.0;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::light_show::{Action, Moment, StripPart};
+
+    #[test]
+    fn only_moments_that_differ_from_the_kept_show_are_unsaved() {
+        let moment = |seconds| Moment {
+            seconds, part: StripPart { start: 0.0, end: 1.0 }, action: Action::Flash, color: [0, 100, 100, 0], strength: 0.7, priority: 3,
+        };
+        let kept = Show {
+            title: "Song".to_string(), song_file: PathBuf::from("song.mp3"), song_in_archive: None, length_seconds: 60.0,
+            colors: vec![[0, 100, 100, 0]], beats: vec![1.0], moments: vec![moment(1.0), moment(1.1)],
+        };
+        assert!(!has_unsaved_edits(&kept, &kept));
+
+        // The editor sends every moment back, which alone is no change
+        let sent = serde_json::from_str::<Show>(&serde_json::to_string(&kept).unwrap()).unwrap().validated().unwrap();
+        assert!(!has_unsaved_edits(&sent, &kept));
+
+        let mut edited = sent.clone();
+        edited.moments.push(moment(2.0));
+        assert!(has_unsaved_edits(&edited, &kept));
+        edited.moments.pop();
+        assert!(!has_unsaved_edits(&edited, &kept), "undone");
+    }
 }

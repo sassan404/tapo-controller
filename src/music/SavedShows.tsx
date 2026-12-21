@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '../invoke';
 import { ViewLogsLink } from '../components/ViewLogsLink';
 import { clock, ShowSummary } from './showTypes';
+import { useOverwriteQuestion } from './OverwriteQuestion';
 import { rememberedVolume, sendVolume } from './showVolume';
 
 interface SavedShow {
@@ -35,6 +36,7 @@ export function SavedShows({ ip, onEdit }: {
 
   const load = () => invoke<SavedShow[]>('list_saved_shows').then(setShows).catch(listError => setError(String(listError)));
 
+  const { askFirst, question } = useOverwriteQuestion();
   const isShown = useRef(false);
   useEffect(() => {
     isShown.current = true;
@@ -73,7 +75,8 @@ export function SavedShows({ ip, onEdit }: {
       await invoke('play_show', { req: { ip } });
     }
   });
-  const openSaved = (id: string, next: NextStep) => open(id, next, () => invoke<OpenedSavedShow>('open_saved_show', { id }));
+  const openSaved = (id: string, next: NextStep) =>
+    askFirst(() => open(id, next, () => invoke<OpenedSavedShow>('open_saved_show', { id })));
 
   const rename = () => run(async () => {
     if (!renaming) return;
@@ -93,6 +96,7 @@ export function SavedShows({ ip, onEdit }: {
   return (
     <section aria-label="Saved shows" className="bg-zinc-900/50 rounded-xl p-4 space-y-3">
       <h2 className="text-sm text-zinc-400">Saved shows</h2>
+      {question}
       {shows.length === 0 && <p className="text-xs text-zinc-500">No saved shows yet. Make one under Show in the Studio.</p>}
       <ul className="space-y-2">
         {shows.map(show => (
@@ -127,7 +131,8 @@ export function SavedShows({ ip, onEdit }: {
             {missingSong?.id === show.id && (
               <div role="alert" className="text-xs text-amber-400 space-y-1">
                 <p>{missingSong.songName} is no longer where it was saved. Show the app where it is now.</p>
-                <button type="button" disabled={busy} onClick={() => open(show.id, missingSong.next, () => invoke<OpenedSavedShow | null>('find_saved_song', { id: show.id }))} className={smallButton}>Find the song</button>
+                <button type="button" disabled={busy} className={smallButton}
+                  onClick={() => askFirst(() => open(show.id, missingSong.next, () => invoke<OpenedSavedShow | null>('find_saved_song', { id: show.id })))}>Find the song</button>
               </div>
             )}
           </li>

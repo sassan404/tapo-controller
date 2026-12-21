@@ -3,7 +3,11 @@ import { invoke } from '../invoke';
 import { ViewLogsLink } from '../components/ViewLogsLink';
 
 /** Saves the open show, with all its changes, under a name. */
-export function SaveShowForm({ title }: { title: string }) {
+export function SaveShowForm({ title, sendEdits }: {
+  title: string;
+  /** Passes on the changes that the editor has not sent yet. */
+  sendEdits: () => Promise<void>;
+}) {
   const [name, setName] = useState(title);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -16,6 +20,7 @@ export function SaveShowForm({ title }: { title: string }) {
     setSaved('');
     setBusy(true);
     try {
+      await sendEdits();
       await invoke('save_show', { name });
       setSaved(`Saved as "${name.trim()}" in the Gallery.`);
     } catch (saveError) {

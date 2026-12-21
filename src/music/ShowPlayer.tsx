@@ -5,6 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import { FolderOpen, Music, Pause, Play, Sparkles, Square, Volume2 } from 'lucide-react';
 import { segmentStyle } from '../segmentStyle';
 import { useLiveOutput } from './liveOutput';
+import { useOverwriteQuestion } from './OverwriteQuestion';
 import { ShowEditor } from './ShowEditor';
 import { SaveShowForm } from './SaveShowForm';
 import { ShowSummary } from './showTypes';
@@ -41,6 +42,8 @@ export function ShowPlayer({ ip }: { ip: string }) {
   /** A map whose lights the strip cannot show, whose song can get an automatic show. */
   const [mapWithoutLights, setMapWithoutLights] = useState('');
   const [error, setError] = useState('');
+  const sendEdits = useRef<() => Promise<void>>(async () => {});
+  const { askFirst, question } = useOverwriteQuestion(() => sendEdits.current());
   const seekSlider = useRef<HTMLInputElement>(null);
   /** Changes whenever another show or variation opens, so that the editor loads it. */
   const [version, setVersion] = useState(0);
@@ -162,16 +165,17 @@ export function ShowPlayer({ ip }: { ip: string }) {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm text-zinc-400">Light show</h2>
           <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={openSong} disabled={opening}
+            <button type="button" onClick={() => askFirst(openSong)} disabled={opening}
               className={`${buttonClassName} bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700`}>
               <Music size={14} /> Open a song
             </button>
-            <button type="button" onClick={openMap} disabled={opening}
+            <button type="button" onClick={() => askFirst(openMap)} disabled={opening}
               className={`${buttonClassName} bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700`}>
               <FolderOpen size={14} /> Open a Beat Saber map
             </button>
           </div>
         </div>
+        {question}
 
         {!show && analysisProgress === null && (
           <p className="text-xs text-zinc-500">
@@ -199,7 +203,7 @@ export function ShowPlayer({ ip }: { ip: string }) {
         {mapWithoutLights && analysisProgress === null && (
           <div role="status" className="space-y-2 text-xs text-amber-400">
             <p>{mapWithoutLights} has no light events that the strip can show. Its song can get an automatic show instead.</p>
-            <button type="button" onClick={designShowForMap} disabled={opening}
+            <button type="button" onClick={() => askFirst(designShowForMap)} disabled={opening}
               className={`${buttonClassName} bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700`}>
               Create an automatic show
             </button>
@@ -243,8 +247,8 @@ export function ShowPlayer({ ip }: { ip: string }) {
                 <Square size={14} /> Stop
               </button>
               {show.variation !== null && (
-                <button type="button" onClick={nextVariation} title="Design another show for this song"
-                  className={`${buttonClassName} bg-zinc-800 text-zinc-300 hover:bg-zinc-700`}>
+                <button type="button" onClick={() => askFirst(nextVariation)} disabled={opening} title="Design another show for this song"
+                  className={`${buttonClassName} bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700`}>
                   <Sparkles size={14} /> Surprise me
                 </button>
               )}
@@ -261,10 +265,10 @@ export function ShowPlayer({ ip }: { ip: string }) {
         {!live.running && live.musicMessage && <p role="status" className="text-xs text-amber-400">{live.musicMessage}</p>}
       </section>
       {show && (
-        <ShowEditor version={version} isPlaying={isPlaying} heardSeconds={heardSeconds} onSeek={seekTo}
+        <ShowEditor version={version} isPlaying={isPlaying} isDisabled={opening} sendEdits={sendEdits} heardSeconds={heardSeconds} onSeek={seekTo}
           onSummary={summary => setShow(current => (current ? { ...current, moment_count: summary.moment_count } : current))} />
       )}
-      {show && <SaveShowForm title={show.title} />}
+      {show && <SaveShowForm title={show.title} sendEdits={() => sendEdits.current()} />}
     </>
   );
 }

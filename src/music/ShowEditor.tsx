@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '../invoke';
 import { ViewLogsLink } from '../components/ViewLogsLink';
 import { Hand, Minus, Plus, Redo2, Trash2, Undo2 } from 'lucide-react';
@@ -33,10 +33,14 @@ function isTyping(target: EventTarget | null) {
 }
 
 /** Edits a copy of the open show. Every change takes effect on the strip at once, also while it plays. */
-export function ShowEditor({ version, isPlaying, heardSeconds, onSeek, onSummary }: {
+export function ShowEditor({ version, isPlaying, isDisabled, sendEdits, heardSeconds, onSeek, onSummary }: {
   /** Changes when another show is opened, which the editor then loads. */
   version: number;
   isPlaying: boolean;
+  /** While another show is being opened, which would drop the changes made meanwhile. */
+  isDisabled: boolean;
+  /** Set to a function that sends the changes that still wait. */
+  sendEdits: RefObject<() => Promise<void>>;
   /** Where the song is heard now. */
   heardSeconds: () => number;
   onSeek: (seconds: number) => void;
@@ -60,6 +64,7 @@ export function ShowEditor({ version, isPlaying, heardSeconds, onSeek, onSummary
   const drag = useRef<Drag | null>(null);
   const [draggedSeconds, setDraggedSeconds] = useState<number | null>(null);
   const sendTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const waitingMoments = useRef<Moment[] | null>(null);
   const loaded = useRef(false);
 
   const zoom = ZOOM_LEVELS[zoomIndex];
@@ -80,6 +85,18 @@ export function ShowEditor({ version, isPlaying, heardSeconds, onSeek, onSummary
     invoke<number[]>('song_waveform').then(setWaveform).catch(() => setWaveform([]));
   }, [version]);
 
+  const sendWaiting = async () => {
+    clearTimeout(sendTimeout.current);
+    const waiting = waitingMoments.current;
+    waitingMoments.current = null;
+    if (!waiting) return;
+    try {
+      onSummary(await invoke<ShowSummary>('update_show_moments', { moments: waiting }));
+    } catch (sendError) {
+      setError(String(sendError));
+    }
+  };
+
   // Sends the moments to the open copy, so that the strip follows the editor
   useEffect(() => {
     if (!loaded.current) {
@@ -87,10 +104,13 @@ export function ShowEditor({ version, isPlaying, heardSeconds, onSeek, onSummary
       return;
     }
     clearTimeout(sendTimeout.current);
-    sendTimeout.current = setTimeout(() => {
-      invoke<ShowSummary>('update_show_moments', { moments }).then(onSummary).catch(sendError => setError(String(sendError)));
-    }, SEND_DELAY_MILLISECONDS);
+    waitingMoments.current = moments;
+    sendTimeout.current = setTimeout(sendWaiting, SEND_DELAY_MILLISECONDS);
   }, [moments]);
+
+  sendEdits.current = sendWaiting;
+  // Leaving the editor must not lose the last change, nor send it to another show later
+  useEffect(() => () => { sendWaiting(); }, []);
 
   const change = (newMoments: Moment[], newSelected: number | null = selected) => {
     setUndoSteps(steps => [...steps, moments].slice(-MOST_UNDO_STEPS));
@@ -152,7 +172,7 @@ export function ShowEditor({ version, isPlaying, heardSeconds, onSeek, onSummary
   // Keys for undo, redo, deleting and tapping along
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (isTyping(event.target)) return;
+      if (isDisabled || isTyping(event.target)) return;
       const key = event.key.toLowerCase();
       if ((event.ctrlKey || event.metaKey) && key === 'z') {
         event.preventDefault();
@@ -281,7 +301,7 @@ export function ShowEditor({ version, isPlaying, heardSeconds, onSeek, onSummary
   };
 
   return (
-    <section aria-label="Show editor" className="bg-zinc-900/50 rounded-xl p-4 space-y-3">
+    <section aria-label="Show editor" inert={isDisabled} className={`bg-zinc-900/50 rounded-xl p-4 space-y-3 ${isDisabled ? 'opacity-50' : ''}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm text-zinc-400">Editor <span className="text-zinc-600">· changes apply to a copy until you save it</span></h2>
         <div className="flex flex-wrap items-center gap-1">
