@@ -1,5 +1,7 @@
 # Rules for coding sessions
 
+Read `docs/HANDOFF.md` first: where the work stands, what is next, and what must not change.
+
 ## Committing
 - Stage files by name. Never use `git add -A`, `git add .` or `git commit -a`.
 - Before every commit, show `git status --short` and `git diff --cached --stat`, and stop if
