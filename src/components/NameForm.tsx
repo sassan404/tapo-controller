@@ -1,30 +1,37 @@
 import { useState } from 'react';
-import type { Scene } from '../useSceneLibrary';
 
 const LONGEST_NAME = 40;
+
+export type SavedKind = 'scene' | 'music look';
+interface SavedItem {
+  id: string;
+  name: string;
+}
 
 export const buttonClassName = 'flex items-center justify-center gap-1.5 px-3 py-2 text-sm rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed';
 export const plainButtonClassName = `${buttonClassName} bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700`;
 
 /** Says why the name cannot be used, or returns null. An empty name only disables saving. */
-function duplicateNameProblem(name: string, savedScenes: Scene[], renamedKey?: string) {
+function duplicateNameProblem(kind: SavedKind, name: string, savedItems: SavedItem[], renamedId?: string) {
   const trimmed = name.trim().toLowerCase();
-  const isTaken = savedScenes.some(scene => scene.key !== renamedKey && scene.name.toLowerCase() === trimmed);
-  return trimmed && isTaken ? `You already have a scene called "${name.trim()}".` : null;
+  const isTaken = savedItems.some(item => item.id !== renamedId && item.name.toLowerCase() === trimmed);
+  return trimmed && isTaken ? `There is already a ${kind} called "${name.trim()}".` : null;
 }
 
-/** A name field for a saved scene, with Save and Cancel. Escape cancels. */
-export function NameForm({ label, initialName, savedScenes, renamedKey, busy, onSave, onCancel }: {
+/** A name field for something saved, with Save and Cancel. Escape cancels. */
+export function NameForm({ kind, label, initialName, savedItems, renamedId, busy, onSave, onCancel }: {
+  kind: SavedKind;
   label: string;
   initialName: string;
-  savedScenes: Scene[];
-  renamedKey?: string;
+  /** Whose names are taken. */
+  savedItems: SavedItem[];
+  renamedId?: string;
   busy: boolean;
   onSave: (name: string) => void;
   onCancel: () => void;
 }) {
   const [name, setName] = useState(initialName);
-  const problem = duplicateNameProblem(name, savedScenes, renamedKey);
+  const problem = duplicateNameProblem(kind, name, savedItems, renamedId);
   return (
     <form className="space-y-2" onSubmit={event => { event.preventDefault(); if (name.trim() && !problem && !busy) onSave(name); }}
       onKeyDown={event => { if (event.key === 'Escape') onCancel(); }}>

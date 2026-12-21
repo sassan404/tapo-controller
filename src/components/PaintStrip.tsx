@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Palette, Undo2 } from 'lucide-react';
+import { Palette, Sparkles, Undo2 } from 'lucide-react';
 import { canAnimate, SegmentColor } from '../segmentAnimation';
 import { segmentStyle } from '../segmentStyle';
 import { Brush } from '../stripChanges';
@@ -141,7 +141,12 @@ function SegmentCells({ segments, disabled, brush, overallBrightness, activeStro
 }
 
 /** The large strip of the Paint tab, whose segments can be painted. The reading is shared with the panel. */
-export function PaintStrip({ reading, brush }: { reading: StripReading; brush: Brush }) {
+export function PaintStrip({ reading, brush, onSurprise }: {
+  reading: StripReading;
+  brush: Brush;
+  /** Paints every segment with invented colors. */
+  onSurprise: (segmentCount: number) => void;
+}) {
   const { view, look, condition, segments, animation, brightness, changes, changesState, hasUnconfirmed } = reading;
   const { busy, readNeeded, canUndo } = changesState;
   const activeStroke = useRef<ActiveStroke | null>(null);
@@ -201,6 +206,10 @@ export function PaintStrip({ reading, brush }: { reading: StripReading; brush: B
               onClick={() => paintStroke({ positions: view.segments.map((_, position) => position), brush })}
               className="flex-1 py-2 text-sm text-zinc-400 enabled:hover:text-violet-400 border border-zinc-800 enabled:hover:border-zinc-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
               {brush.brightness === 0 ? 'Turn all off' : 'Paint all'}
+            </button>
+            <button type="button" disabled={segmentsDisabled} onClick={() => onSurprise(view.segment_count)}
+              className="flex flex-1 items-center justify-center gap-1 py-2 text-sm text-zinc-400 enabled:hover:text-violet-400 border border-zinc-800 enabled:hover:border-zinc-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+              <Sparkles size={14} /> Surprise me
             </button>
             <button type="button" disabled={undoDisabled} onClick={undo} title="Undo (Ctrl+Z)"
               className="flex items-center gap-1 px-4 py-2 text-sm text-zinc-400 enabled:hover:text-violet-400 border border-zinc-800 enabled:hover:border-zinc-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed">

@@ -167,6 +167,15 @@ fn design(draws: &mut Draws, options: &SurpriseOptions) -> SceneDesign {
     SceneDesign { colors, layout: Layout::Gradient, motion: motion(draws, options), speed: speed(draws, options), color_choice: Some(scheme) }
 }
 
+/// One color for each segment, blended or in blocks, to paint on. Only the options for colors count.
+pub fn surprise_colors(random_bytes: &[u8; 16], options: &SurpriseOptions, segment_count: usize) -> Vec<SegmentState> {
+    let mut draws = Draws::new(random_bytes);
+    let (base_hue, scheme) = base_hue_and_scheme(&mut draws, options);
+    let colors = palette(&mut draws, options, base_hue, scheme);
+    let layout = draws.pick(&[Layout::Gradient, Layout::Blocks]);
+    SceneDesign { colors, layout, motion: SegmentEffectType::None, speed: 0, color_choice: Some(scheme) }.segment_colors(segment_count)
+}
+
 /// A strip surprise, with the default options.
 #[cfg(test)]
 pub fn surprise(random_bytes: &[u8; 16]) -> SceneDesign {
@@ -221,6 +230,24 @@ impl From<EvolvingSettings> for SceneSettings {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn surprise_colors_fill_every_segment_and_follow_the_color_options() {
+        let options = SurpriseOptions {
+            colors: SurpriseColors::BaseColor { hue: 200, saturation: 90 }, mood: SurpriseMood::Vivid, ..SurpriseOptions::default()
+        };
+        let mut different = HashSet::new();
+        for bytes in many_random_bytes(50) {
+            let colors = surprise_colors(&bytes, &options, 50);
+            assert_eq!(colors.len(), 50);
+            assert_eq!(colors[0][..2], [200, 90]);
+            assert!(colors.iter().all(|color| color[0] < 360 && (85..=100).contains(&color[1]) && (85..=100).contains(&color[2])), "{colors:?}");
+            assert!(colors.iter().collect::<HashSet<_>>().len() > 1);
+            different.insert(colors);
+        }
+        assert!(different.len() > 40);
+        assert_eq!(surprise_colors(&[3; 16], &options, 1).len(), 1);
+    }
 
     fn many_random_bytes(count: usize) -> impl Iterator<Item = [u8; 16]> {
         let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;

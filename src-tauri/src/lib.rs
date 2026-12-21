@@ -38,6 +38,7 @@ use device::{connect_saved_strips, new_device_manager};
 use music::light_delay::LightDelays;
 use music::live_session::{stop_all_live_sessions, stop_app_scenes};
 use music::music_commands::CurrentMusic;
+use music::music_looks::{MusicLookLibrary, MusicLookLibraryState};
 use show::show_commands::CurrentShow;
 use show::show_library::ShowLibrary;
 use show::show_library_commands::ShowLibraryState;
@@ -83,6 +84,7 @@ pub fn run() {
             app.manage(StripStates::default());
             app.manage(LightDelays::new(storage.load_settings().light_delay_milliseconds));
             app.manage(CurrentMusic::default());
+            app.manage(MusicLookLibraryState(MusicLookLibrary::new(storage.music_looks_path())));
             app.manage(CurrentShow::default());
             app.manage(ShowLibraryState(ShowLibrary::new(storage.shows_path())));
             app.manage(SceneLibraryState(SceneLibrary::new(storage.scenes_path())));
@@ -249,6 +251,7 @@ pub fn run() {
             commands::list_scenes,
             scene_commands::start_scene,
             commands::list_saved_scenes,
+            scene_commands::surprise_design,
             scene_commands::save_scene,
             commands::rename_saved_scene,
             commands::delete_saved_scene,
@@ -273,6 +276,10 @@ pub fn run() {
             music::music_commands::start_music,
             music::music_commands::update_music,
             music::music_commands::change_music_source,
+            music::music_looks::list_music_looks,
+            music::music_looks::save_music_look,
+            music::music_looks::rename_music_look,
+            music::music_looks::delete_music_look,
             music::music_commands::start_calibration,
             music::music_commands::stop_music,
             music::music_commands::music_status,

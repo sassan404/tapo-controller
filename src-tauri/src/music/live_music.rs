@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use super::beat_clock::BeatClock;
@@ -22,7 +22,7 @@ const MOST_SENSITIVE_RATIO: f32 = 1.3;
 const CALM_DRIFT_SPEED: f32 = 0.5;
 const LIVELY_DRIFT_SPEED: f32 = 6.0;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct MusicSettings {
     pub style: MusicStyle,
     /// A color set from `color_sets`, `STRIP_COLORS` or the key of a saved scene.

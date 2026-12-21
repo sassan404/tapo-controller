@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { invoke } from '../invoke';
-import { Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { RefreshCw, Sparkles } from 'lucide-react';
 import { changeWord, EVOLVING_WORD, LIVE_WORD } from '../sceneDescriptions';
-import { segmentStyle } from '../segmentStyle';
 import type { StripReading } from '../stripReading';
 import type { Scene, SceneLibrary } from '../useSceneLibrary';
-import { buttonClassName, NameForm, plainButtonClassName } from './NameForm';
+import { LookButton, SavedCard } from './LookCard';
+import { buttonClassName, plainButtonClassName } from './NameForm';
 import { loadSurpriseOptions, SurpriseOptionsPanel } from './SurpriseOptionsPanel';
 import { ViewLogsLink } from './ViewLogsLink';
 
@@ -22,20 +22,8 @@ const SURPRISE_ID = 'TapoController_Surprise';
 
 function SceneButton({ scene, isMarked, onStart }: { scene: Scene; isMarked: boolean; onStart: () => void }) {
   return (
-    <button type="button" aria-pressed={isMarked} onClick={onStart}
-      className={`w-full flex flex-col justify-between gap-2 p-3 text-left text-sm rounded-lg transition-colors break-words ${isMarked ? 'bg-violet-600 text-white' : 'bg-zinc-900/50 text-zinc-300 hover:bg-zinc-800'}`}>
-      <span className="flex items-start justify-between gap-1">
-        {scene.name}
-        {scene.description.kind !== 'strip' && (
-          <span className={`shrink-0 px-1.5 py-0.5 rounded text-xs ${isMarked ? 'bg-white/20' : 'bg-violet-600/20 text-violet-300'}`}>
-            {changeWord(scene.description)}
-          </span>
-        )}
-      </span>
-      <span className="flex w-full h-2 rounded overflow-hidden">
-        {scene.colors.map((color, index) => <span key={index} className="flex-1" style={segmentStyle(color, 1)} />)}
-      </span>
-    </button>
+    <LookButton name={scene.name} word={scene.description.kind === 'strip' ? null : changeWord(scene.description)} colors={scene.colors}
+      isMarked={isMarked} onStart={onStart} />
   );
 }
 
@@ -71,8 +59,6 @@ export function Surprise({ reading }: { reading: StripReading }) {
 /** The saved scenes, to start, rename and delete. */
 export function MyScenes({ reading, library }: { reading: StripReading; library: SceneLibrary }) {
   const [libraryError, setLibraryError] = useState('');
-  const [renamingKey, setRenamingKey] = useState<string | null>(null);
-  const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const { savedLoadError, busy: libraryBusy, startScene } = library;
   const savedScenes = library.savedScenes ?? [];
   const isMarked = sceneMarker(reading);
@@ -82,14 +68,6 @@ export function MyScenes({ reading, library }: { reading: StripReading; library:
     const problem = await library.change(change);
     setLibraryError(problem ?? '');
     return problem === null;
-  };
-  const rename = async (key: string, name: string) => {
-    const id = key.slice(key.indexOf(':') + 1);
-    if (await changeSaved(() => invoke('rename_saved_scene', { id, name }))) setRenamingKey(null);
-  };
-  const remove = async (key: string) => {
-    const id = key.slice(key.indexOf(':') + 1);
-    if (await changeSaved(() => invoke('delete_saved_scene', { id }))) setDeletingKey(null);
   };
 
   return (
@@ -102,41 +80,17 @@ export function MyScenes({ reading, library }: { reading: StripReading; library:
         <p className="text-xs text-zinc-500">Nothing saved yet. Set up the lights, then press Save in the panel.</p>
       ) : (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-          {savedScenes.map(scene => (
-            <div key={scene.key} className="flex flex-col gap-1">
-              {renamingKey === scene.key ? (
-                <NameForm label={`New name for ${scene.name}`} initialName={scene.name} savedScenes={savedScenes}
-                  renamedKey={scene.key} busy={libraryBusy} onSave={name => rename(scene.key, name)} onCancel={() => setRenamingKey(null)} />
-              ) : deletingKey === scene.key ? (
-                <div className="p-3 space-y-2 rounded-lg bg-zinc-900/50" onKeyDown={event => { if (event.key === 'Escape') setDeletingKey(null); }}>
-                  <p className="text-sm text-zinc-300 break-words">Delete "{scene.name}"? The lights stay as they are.</p>
-                  <div className="flex gap-2">
-                    <button type="button" disabled={libraryBusy} onClick={() => remove(scene.key)}
-                      className={`${buttonClassName} flex-1 bg-red-600 text-white enabled:hover:bg-red-500`}>
-                      Delete
-                    </button>
-                    <button type="button" autoFocus onClick={() => setDeletingKey(null)} className={`${plainButtonClassName} flex-1`}>Cancel</button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <SceneButton scene={scene} isMarked={isMarked(scene.key, scene.id)} onStart={() => startScene(scene)} />
-                  <div className="flex gap-1">
-                    <button type="button" aria-label={`Rename ${scene.name}`} title="Rename"
-                      onClick={() => { setLibraryError(''); setDeletingKey(null); setRenamingKey(scene.key); }}
-                      className={`${plainButtonClassName} flex-1 py-1`}>
-                      <Pencil size={14} />
-                    </button>
-                    <button type="button" aria-label={`Delete ${scene.name}`} title="Delete"
-                      onClick={() => { setLibraryError(''); setRenamingKey(null); setDeletingKey(scene.key); }}
-                      className={`${plainButtonClassName} flex-1 py-1`}>
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          ))}
+          {savedScenes.map(scene => {
+            const id = scene.key.slice(scene.key.indexOf(':') + 1);
+            return (
+              <SavedCard key={scene.key} kind="scene" id={scene.id} name={scene.name} savedItems={savedScenes} busy={libraryBusy}
+                deletingNote="The lights stay as they are."
+                onRename={name => changeSaved(() => invoke('rename_saved_scene', { id, name }))}
+                onDelete={() => changeSaved(() => invoke('delete_saved_scene', { id }))}>
+                <SceneButton scene={scene} isMarked={isMarked(scene.key, scene.id)} onStart={() => startScene(scene)} />
+              </SavedCard>
+            );
+          })}
         </div>
       )}
     </section>

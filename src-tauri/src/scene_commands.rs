@@ -17,7 +17,9 @@ use crate::scene_settings::{SceneOptions, SceneSettings};
 use crate::scene_start::{start_scene_settings, SceneStart};
 use crate::scenes::{live_scene_colors, saved_scene, Scene, SceneChoice, SURPRISE_KEY};
 use crate::segments::{read_look, running_segment_effect_rule};
-use crate::surprise_generator::{surprise_scene, SurpriseOptions};
+use crate::segments::SegmentColor;
+use crate::scene_descriptions::colors_of;
+use crate::surprise_generator::{surprise_colors, surprise_scene, SurpriseOptions};
 
 /// The last surprise of each strip, by its IP, so that saving keeps how it was made.
 #[derive(Default)]
@@ -107,6 +109,12 @@ pub async fn start_scene(
         return device.start_scene(&SceneChoice::Listed(req.key)).await;
     };
     start_scene_settings(&app, &ip, start).await
+}
+
+/// Invents one color for each segment, which the interface paints like a stroke. Changes nothing itself.
+#[tauri::command]
+pub fn surprise_design(segment_count: u8, surprise: SurpriseOptions) -> Vec<SegmentColor> {
+    colors_of(&surprise_colors(Uuid::new_v4().as_bytes(), &surprise, usize::from(segment_count)))
 }
 
 /// Saves the scene of the app that runs, or the surprise that the strip still shows as it was

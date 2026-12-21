@@ -17,7 +17,9 @@ const OPEN_KEY = 'now-panel-open';
 /** Says why the look cannot be saved now, or returns null. */
 function saveLimitation({ live, condition, changesState: { isReadCurrent, saveProblem } }: StripReading, savedLoadError: string) {
   if (savedLoadError) return 'Saving is off until your saved scenes can be read.';
-  if (live.musicRunning) return 'Stop the music to save this look.';
+  if (live.activity === 'music') return 'You can save this as a music look under Music in the Studio.';
+  if (live.activity === 'show') return 'You can save this show under Show in the Studio.';
+  if (live.musicRunning) return 'Stop the test to save the look from before.';
   // A running scene of the app is saved with its settings
   if (live.running) return null;
   if (condition && condition.kind !== 'off') return 'This look cannot be saved until the strip answers.';
@@ -177,7 +179,7 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTo
           <SceneChoices scene={adjustedScene} options={runningScene?.options ?? {}} onChange={options => library.startScene(adjustedScene, options)} />
         )}
         {isSaving && (
-          <NameForm label="Name of the scene" initialName="" savedScenes={library.savedScenes ?? []}
+          <NameForm kind="scene" label="Name of the scene" initialName="" savedItems={library.savedScenes ?? []}
             busy={library.busy || limitation !== null} onSave={save} onCancel={closeSave} />
         )}
       </div>

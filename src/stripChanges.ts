@@ -116,13 +116,18 @@ class StripChanges {
   }
 
   paint(positions: number[], brush: Brush) {
+    this.paintColors(new Map(positions.map(position => [position, brush])));
+  }
+
+  /** One stroke that gives each position its own color. */
+  paintColors(strokes: ReadonlyMap<number, Brush>) {
     if (this.readNeeded) return;
     const colorsBefore = this.expectedDesign();
-    if (colorsBefore && positions.some(position => !isSameColor(colorsBefore[position], brush))) {
-      const undoStep = new Map(positions.map(position => [position, colorsBefore[position]]));
+    if (colorsBefore && [...strokes].some(([position, brush]) => !isSameColor(colorsBefore[position], brush))) {
+      const undoStep = new Map([...strokes.keys()].map(position => [position, colorsBefore[position]]));
       this.undoSteps = [...this.undoSteps, undoStep].slice(-MAXIMUM_UNDO_STEPS);
     }
-    this.queueStrokes(new Map(positions.map(position => [position, brush])));
+    this.queueStrokes(strokes);
   }
 
   /** Paints back the colors from before the last stroke. */

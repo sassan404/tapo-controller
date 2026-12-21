@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '../invoke';
 import { ViewLogsLink } from '../components/ViewLogsLink';
 import { listen } from '@tauri-apps/api/event';
-import { FolderOpen, Music, Pause, Play, Shuffle, Square, Volume2 } from 'lucide-react';
+import { FolderOpen, Music, Pause, Play, Sparkles, Square, Volume2 } from 'lucide-react';
 import { segmentStyle } from '../segmentStyle';
 import { useLiveOutput } from './liveOutput';
 import { ShowEditor } from './ShowEditor';
@@ -245,7 +245,7 @@ export function ShowPlayer({ ip }: { ip: string }) {
               {show.variation !== null && (
                 <button type="button" onClick={nextVariation} title="Design another show for this song"
                   className={`${buttonClassName} bg-zinc-800 text-zinc-300 hover:bg-zinc-700`}>
-                  <Shuffle size={14} /> Variation
+                  <Sparkles size={14} /> Surprise me
                 </button>
               )}
               <label className="flex flex-1 min-w-[140px] items-center gap-2 text-sm text-zinc-400">

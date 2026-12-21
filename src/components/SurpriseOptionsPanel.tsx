@@ -85,7 +85,12 @@ function Choices<Key extends string>({ label, labels, chosen, onChoose }: {
 const selectClassName = 'min-w-0 flex-1 px-2 py-1 bg-zinc-900 border border-zinc-800 rounded-lg text-xs text-zinc-200';
 
 /** The options of Surprise me, collapsed until opened. Changes are remembered at once. */
-export function SurpriseOptionsPanel({ options, onChange }: { options: SurpriseOptions; onChange: (options: SurpriseOptions) => void }) {
+export function SurpriseOptionsPanel({ options, onlyColors = false, onChange }: {
+  options: SurpriseOptions;
+  /** Leaves out the kind, the motion and the speed, for a design to paint on. */
+  onlyColors?: boolean;
+  onChange: (options: SurpriseOptions) => void;
+}) {
   const [pickedColor, setPickedColor] = useState(() =>
     options.colors.choice === 'base_color' ? hexOf(options.colors.hue, options.colors.saturation) : '#ff8800');
 
@@ -100,13 +105,15 @@ export function SurpriseOptionsPanel({ options, onChange }: { options: SurpriseO
     else if (key === 'base_color') change({ colors: { choice: 'base_color', ...hueAndSaturation(pickedColor) } });
     else change({ colors: { choice: 'scheme', scheme: key as Scheme } });
   };
-  const isDefault = JSON.stringify(options) === JSON.stringify(DEFAULT_SURPRISE_OPTIONS);
+  const { colors, mood } = DEFAULT_SURPRISE_OPTIONS;
+  const shownDefaults: Partial<SurpriseOptions> = onlyColors ? { colors, mood } : DEFAULT_SURPRISE_OPTIONS;
+  const isDefault = JSON.stringify({ ...options, ...shownDefaults }) === JSON.stringify(options);
 
   return (
     <details className="rounded-lg bg-zinc-900/50 px-3 py-2">
-      <summary className="text-xs text-zinc-400 cursor-pointer">Advanced options{isDefault ? '' : ' (changed)'}</summary>
+      <summary className="text-xs text-zinc-400 cursor-pointer">{onlyColors ? 'Surprise options' : 'Advanced options'}{isDefault ? '' : ' (changed)'}</summary>
       <div className="mt-3 space-y-3">
-        <Choices label="Kind" labels={KIND_LABELS} chosen={options.kind} onChoose={kind => change({ kind })} />
+        {!onlyColors && <Choices label="Kind" labels={KIND_LABELS} chosen={options.kind} onChoose={kind => change({ kind })} />}
         <Choices label="Colors" labels={MOOD_LABELS} chosen={options.mood} onChoose={mood => change({ mood })} />
 
         <div className="flex flex-wrap items-center gap-2">
@@ -124,38 +131,42 @@ export function SurpriseOptionsPanel({ options, onChange }: { options: SurpriseO
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor="surprise-motion" className="w-full min-[400px]:w-20 text-xs text-zinc-400">Motion</label>
-          <select id="surprise-motion" value={options.motion ?? 'any'} onChange={event => change({ motion: event.target.value === 'any' ? null : event.target.value })}
-            className={selectClassName}>
-            <option value="any">Any calm motion</option>
-            {Object.entries(MOTION_LABELS).map(([motion, text]) => <option key={motion} value={motion}>{text}</option>)}
-          </select>
-        </div>
-        {options.motion && options.kind === 'any' && (
-          <p className="text-xs text-zinc-500">An ever-changing scene has no motion of the strip, so a chosen motion leaves those scenes out.</p>
+        {!onlyColors && (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="surprise-motion" className="w-full min-[400px]:w-20 text-xs text-zinc-400">Motion</label>
+              <select id="surprise-motion" value={options.motion ?? 'any'} onChange={event => change({ motion: event.target.value === 'any' ? null : event.target.value })}
+                className={selectClassName}>
+                <option value="any">Any calm motion</option>
+                {Object.entries(MOTION_LABELS).map(([motion, text]) => <option key={motion} value={motion}>{text}</option>)}
+              </select>
+            </div>
+            {options.motion && options.kind === 'any' && (
+              <p className="text-xs text-zinc-500">An ever-changing scene has no motion of the strip, so a chosen motion leaves those scenes out.</p>
+            )}
+
+            <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <legend className="sr-only">Speed range</legend>
+              <span aria-hidden="true" className="w-full min-[400px]:w-20 text-xs text-zinc-400">Speed</span>
+              {(['slowest', 'fastest'] as const).map(end => (
+                <label key={end} className="flex flex-1 min-w-[120px] items-center gap-2 text-xs text-zinc-400">
+                  {end === 'slowest' ? 'From' : 'To'}
+                  <input type="range" min="1" max="10" value={options[end]} className="flex-1"
+                    onChange={event => {
+                      const value = Number(event.target.value);
+                      // Keeps the range the right way round
+                      if (end === 'slowest') change({ slowest: value, fastest: Math.max(value, options.fastest) });
+                      else change({ fastest: value, slowest: Math.min(value, options.slowest) });
+                    }} />
+                  <span className="w-5 text-violet-400 font-medium">{options[end]}</span>
+                </label>
+              ))}
+            </fieldset>
+            <p className="text-xs text-zinc-500">The speed is for motions the strip runs. Ever-changing scenes are always calm.</p>
+          </>
         )}
 
-        <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <legend className="sr-only">Speed range</legend>
-          <span aria-hidden="true" className="w-full min-[400px]:w-20 text-xs text-zinc-400">Speed</span>
-          {(['slowest', 'fastest'] as const).map(end => (
-            <label key={end} className="flex flex-1 min-w-[120px] items-center gap-2 text-xs text-zinc-400">
-              {end === 'slowest' ? 'From' : 'To'}
-              <input type="range" min="1" max="10" value={options[end]} className="flex-1"
-                onChange={event => {
-                  const value = Number(event.target.value);
-                  // Keeps the range the right way round
-                  if (end === 'slowest') change({ slowest: value, fastest: Math.max(value, options.fastest) });
-                  else change({ fastest: value, slowest: Math.min(value, options.slowest) });
-                }} />
-              <span className="w-5 text-violet-400 font-medium">{options[end]}</span>
-            </label>
-          ))}
-        </fieldset>
-        <p className="text-xs text-zinc-500">The speed is for motions the strip runs. Ever-changing scenes are always calm.</p>
-
-        <button type="button" disabled={isDefault} onClick={() => change(DEFAULT_SURPRISE_OPTIONS)}
+        <button type="button" disabled={isDefault} onClick={() => change(shownDefaults)}
           className="px-3 py-1.5 text-xs rounded-lg bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700 disabled:opacity-50">
           Back to the defaults
         </button>

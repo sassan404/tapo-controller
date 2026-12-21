@@ -35,13 +35,14 @@
 - **Undo** - Take back up to 50 strokes with a button or Ctrl+Z
 - **Scenes** - Start the 72 built-in scenes of the Tapo app with one click, at the current brightness (L920/L930)
 - **Extra Scenes** - 20 more scenes from the app, such as Lava, Northern Lights and Confetti, built as smooth gradients or blocks of color (L920/L930)
-- **Surprise Me** - Let the app invent a still, moving, ever-changing or over-time scene of colors that suit each other, with a gentle motion most of the time; advanced options choose the kind, how the colors are chosen or a color to build on, the motion, a speed range and calm or vivid colors (L920/L930)
+- **Surprise Me** - Let the app invent a still, moving, ever-changing or over-time scene of colors that suit each other, with a gentle motion most of the time; advanced options choose the kind, how the colors are chosen or a color to build on, the motion, a speed range and calm or vivid colors. In the Studio it also invents a design to paint on, a style and colors for the music, and another show for a song (L920/L930)
 - **Ever-changing Scenes** - Waves, Twinkle, Candle, Lava Lamp, Aurora and Rain, which the app draws a few times per second in the colors of another scene, gently and within the flash limit, and which stop with Stop or when the window closes, leaving their last frame on the strip (L920/L930)
 - **Scenes Over Time** - Sunrise and Sunset over 10, 20 or 30 minutes, Sunset optionally turning the strip off at the end, and Drift, which moves to a neighboring palette every 2 minutes with a slow breathe (L920/L930)
 - **My Scenes** - Save what the strip shows, a surprise, or an ever-changing or over-time scene with its settings under a name, then start, rename or delete it; saved scenes fit strips with any number of segments and also give colors to the music (L920/L930)
 - **Scenes to Designs** - Turn a running scene into a still design to paint on, or a color cycle into one that keeps its motion (L920/L930)
 - **Motions** - Make the painted design flicker, breathe, circulate, chase, bloom or stack at 10 speeds (L920/L930)
 - **Music** - Lights that follow what this computer plays or a microphone hears, in four styles and the colors of a scene, your design or one of your saved scenes, with a calibrated light delay (L920/L930)
+- **Music Looks** - Start music with one click in one of six ready-made looks, or save your own style, colors and sliders under a name (L920/L930)
 - **Light Shows** - Get a show designed for any song, or play a Beat Saber map that you downloaded from BeatSaver, with the lights on the strip in time with the song (L920/L930)
 - **Show Editor** - Save shows under a name, change them on a timeline with the song's waveform and beats, tap along, and add notes from a MIDI file
 - **White Temperature** - Warm to cool white (2500K-6500K)
@@ -143,8 +144,10 @@ The panel shows what is on the strip, whatever tab is open: the live strip, its 
 
 An open strip has two tabs under the panel:
 
-- **Gallery** has everything that is ready to start: **Surprise me**, your scenes, your saved shows and all other scenes. **Play** starts a saved show, and **Edit** opens a copy of it in the Studio.
+- **Gallery** has everything that is ready to start: **Surprise me**, your scenes, the music looks, your saved shows and all other scenes. **Play** starts a saved show, and **Edit** opens a copy of it in the Studio.
 - **Studio** has the tools to make or tune a look: **Color** for one color or white, **Paint** for the segments and their motion, **Music**, and **Show** for light shows and their editor. It opens with the tool that you used last.
+
+**Surprise me** is in the Studio too. In **Paint** it gives every segment an invented color, which you can paint on and take back with **Undo**, and keeps a running motion. In **Music** it picks another style and other colors, and starts the music if none plays, without changing the sliders or what the app listens to. In **Show** it designs another automatic show for the open song.
 
 ### Music
 
@@ -154,6 +157,8 @@ Open a strip and choose **Music** in the **Studio**. Everything is preselected, 
 - **Style** *Pulse* brightens the colors on the beat and fades them until the next. *Level* fills the strip from the center as the music gets louder. *Flow* lets the colors drift, faster with livelier music. *Spectrum* shows the bass at one end and high sounds at the other.
 - **Colors** come from the built-in scenes Disco, Rock, Jazz, Dancing, Electro Dance and Lyric, or *On the strip now* keeps the colors of your design in their places.
 - **Sensitivity** sets how much louder than the background noise music has to be. **Strength** sets how much the lights change.
+
+**Music looks** in the Gallery start the music with one click, or change it while it plays: *Disco Beat*, *Dance Floor*, *Rock Concert*, *Equalizer*, *Smooth Jazz* and *Slow Song*. **Save as a music look** in the Studio keeps the style, colors, sensitivity and strength under a name. A look does not keep what the app listens to: it uses what you last chose under **Listen to**, and the Gallery says which that is. Saved looks are in `data/music_looks.json` in the app data folder. If you delete a saved scene whose colors a look uses, the look falls back to the colors of Disco.
 
 Style, colors and sliders can change while the music plays, and the app remembers them. With a steady tempo the app predicts the next beat and sends it early by the light delay, otherwise it follows the beats as they come. Up to 160 BPM every beat pulses, faster songs pulse on every second beat, as the L930 takes about 7 to 8 changes per second. In silence or mere noise the strip settles into a calm, dim version of the colors.
 
@@ -177,7 +182,7 @@ Only one thing plays on a strip at a time: an ever-changing or over-time scene r
 
 **Show** in the **Studio** plays a song with lights timed to it.
 
-**Open a song** takes an MP3, OGG, FLAC or WAV file and designs a show for it. The app first studies the whole song in the background, with its progress and a **Cancel** button: the beats and tempo, the strong moments such as a drop, and the quieter and louder sections. The show changes its colors and character between sections, lights similar sections in a similar way, and builds up before strong moments with faster, brighter flashes that end in a white flash. The same song always gets the same show. **Variation** designs another one, which takes over at once, also while the song plays.
+**Open a song** takes an MP3, OGG, FLAC or WAV file and designs a show for it. The app first studies the whole song in the background, with its progress and a **Cancel** button: the beats and tempo, the strong moments such as a drop, and the quieter and louder sections. The show changes its colors and character between sections, lights similar sections in a similar way, and builds up before strong moments with faster, brighter flashes that end in a white flash. The same song always gets the same show. **Surprise me** designs another one, which takes over at once, also while the song plays.
 
 **Open a Beat Saber map** opens a map, a `.zip` file that you downloaded yourself from [BeatSaver](https://beatsaver.com). The app does not download, include or share maps.
 

@@ -85,6 +85,10 @@ impl Storage {
         self.data_dir.join("shows.json")
     }
 
+    pub fn music_looks_path(&self) -> PathBuf {
+        self.data_dir.join("music_looks.json")
+    }
+
     pub fn scenes_path(&self) -> PathBuf {
         self.data_dir.join("scenes.json")
     }

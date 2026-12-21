@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Sparkles } from 'lucide-react';
 import { invoke } from '../invoke';
 import { ViewLogsLink } from '../components/ViewLogsLink';
 import { segmentStyle } from '../segmentStyle';
@@ -6,7 +7,9 @@ import type { Scene } from '../useSceneLibrary';
 import { SegmentColor } from '../segmentAnimation';
 import { LightDelayCalibration } from './LightDelayCalibration';
 import { stopMusic, useLiveOutput } from './liveOutput';
-import { SoundMeter, SoundSource } from './SoundMeter';
+import { loadChoices, MusicChoices, musicSettings, rememberChoices, soundSource, STYLE_LABELS } from './musicChoices';
+import { SaveMusicLook } from './SaveMusicLook';
+import { SoundMeter } from './SoundMeter';
 
 interface Microphone {
   id: string;
@@ -19,39 +22,7 @@ interface ColorSet {
   colors: SegmentColor[];
 }
 
-interface MusicChoices {
-  sourceKind: SoundSource['kind'];
-  /** Empty for the default microphone. */
-  microphoneId: string;
-  style: keyof typeof STYLE_LABELS;
-  colors: string;
-  /** 0 to 100. */
-  sensitivity: number;
-  strength: number;
-}
-
-const STYLE_LABELS = { pulse: 'Pulse', level: 'Level', flow: 'Flow', spectrum: 'Spectrum' };
 const STRIP_COLORS: ColorSet = { key: 'on_the_strip_now', name: 'On the strip now', colors: [] };
-const CHOICES_KEY = 'music-choices';
-const DEFAULT_CHOICES: MusicChoices = {
-  sourceKind: 'this_computer', microphoneId: '', style: 'pulse', colors: 'disco', sensitivity: 50, strength: 70,
-};
-
-function loadChoices(): MusicChoices {
-  try {
-    return { ...DEFAULT_CHOICES, ...JSON.parse(localStorage.getItem(CHOICES_KEY) ?? '{}') };
-  } catch {
-    return DEFAULT_CHOICES;
-  }
-}
-
-function soundSource({ sourceKind, microphoneId }: MusicChoices): SoundSource {
-  return sourceKind === 'room' ? { kind: 'room', microphone_id: microphoneId || null } : { kind: 'this_computer' };
-}
-
-function settings({ style, colors, sensitivity, strength }: MusicChoices) {
-  return { style, colors, sensitivity: sensitivity / 100, strength: strength / 100 };
-}
 
 const rowClassName = 'flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-3';
 const labelClassName = 'w-24 shrink-0 text-sm text-zinc-400 sm:pt-1.5';
@@ -104,26 +75,37 @@ export function MusicTab({ ip, savedScenes }: {
   const choose = (changed: Partial<MusicChoices>) => {
     const newChoices = { ...choices, ...changed };
     setChoices(newChoices);
-    localStorage.setItem(CHOICES_KEY, JSON.stringify(newChoices));
+    rememberChoices(newChoices);
     if (!live.musicRunning) return;
     const report = (changeError: unknown) => setError(String(changeError));
     if ('sourceKind' in changed || 'microphoneId' in changed) {
       invoke('change_music_source', { source: soundSource(newChoices) }).catch(report);
     } else {
-      invoke('update_music', { settings: settings(newChoices) }).catch(report);
+      invoke('update_music', { settings: musicSettings(newChoices) }).catch(report);
     }
   };
 
-  const start = async () => {
+  const start = async (chosen: MusicChoices) => {
     setError('');
     setStarting(true);
     try {
-      await invoke('start_music', { req: { ip, source: soundSource(choices), settings: settings(choices) } });
+      await invoke('start_music', { req: { ip, source: soundSource(chosen), settings: musicSettings(chosen) } });
     } catch (startError) {
       setError(String(startError));
     } finally {
       setStarting(false);
     }
+  };
+
+  /** Picks another style and other colors, and keeps the sliders and what the app listens to. */
+  const surprise = () => {
+    const styles = (Object.keys(STYLE_LABELS) as MusicChoices['style'][]).filter(style => style !== choices.style);
+    // The colors on the strip would be no surprise
+    const sets = colorSets.filter(set => set.key !== choices.colors && set.key !== STRIP_COLORS.key);
+    const pick = <Item,>(items: Item[]) => items[Math.floor(Math.random() * items.length)];
+    const picked = { style: pick(styles), colors: pick(sets).key };
+    choose(picked);
+    if (live.activity !== 'music') start({ ...choices, ...picked });
   };
 
   return (
@@ -182,17 +164,24 @@ export function MusicTab({ ip, savedScenes }: {
           <Slider label="Strength" value={choices.strength} onChange={strength => choose({ strength })} />
         </div>
 
-        {live.musicRunning ? (
-          <button type="button" onClick={() => stopMusic(ip)}
-            className="w-full py-2.5 text-sm font-medium rounded-lg bg-zinc-800 hover:bg-zinc-700">
-            Stop
+        <div className="flex gap-2">
+          {live.musicRunning ? (
+            <button type="button" onClick={() => stopMusic(ip)}
+              className="flex-1 py-2.5 text-sm font-medium rounded-lg bg-zinc-800 hover:bg-zinc-700">
+              Stop
+            </button>
+          ) : (
+            <button type="button" onClick={() => start(choices)} disabled={starting}
+              className="flex-1 py-2.5 text-sm font-medium rounded-lg bg-violet-600 enabled:hover:bg-violet-500 disabled:opacity-50">
+              Start
+            </button>
+          )}
+          <button type="button" onClick={surprise} disabled={starting || colorSets.length === 0}
+            className="flex flex-1 items-center justify-center gap-1.5 py-2.5 text-sm font-medium rounded-lg bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700 disabled:opacity-50">
+            <Sparkles size={14} /> Surprise me
           </button>
-        ) : (
-          <button type="button" onClick={start} disabled={starting}
-            className="w-full py-2.5 text-sm font-medium rounded-lg bg-violet-600 enabled:hover:bg-violet-500 disabled:opacity-50">
-            Start
-          </button>
-        )}
+        </div>
+        <SaveMusicLook settings={musicSettings(choices)} />
         {error && <p role="alert" className="text-xs text-red-400 break-words">{error} <ViewLogsLink /></p>}
         {!live.running && live.musicMessage && <p role="status" className="text-xs text-amber-400">{live.musicMessage}</p>}
       </section>
