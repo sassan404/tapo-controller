@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
-use super::color_sets::{color_sets, scene_colors, STRIP_COLORS};
+use super::color_reaction::ColorReaction;
+use super::color_sets::{color_set_colors, color_sets, STRIP_COLORS};
 use super::live_music::MusicSettings;
 use super::music_styles::MusicStyle;
 use crate::commands::SceneLibraryState;
@@ -52,22 +53,30 @@ pub struct MusicLookList {
     problem: Option<String>,
 }
 
-/// Names, styles, color sets, sensitivities and strengths.
-const BUILT_IN_LOOKS: [(&str, MusicStyle, &str, f32, f32); 6] = [
-    ("Disco Beat", MusicStyle::Pulse, "disco", 0.5, 0.7),
-    ("Dance Floor", MusicStyle::Pulse, "dancing", 0.6, 1.0),
-    ("Rock Concert", MusicStyle::Level, "rock", 0.5, 0.9),
-    ("Equalizer", MusicStyle::Spectrum, "electro_dance", 0.6, 0.8),
-    ("Smooth Jazz", MusicStyle::Flow, "jazz", 0.6, 0.4),
-    ("Slow Song", MusicStyle::Flow, "lyric", 0.6, 0.3),
+/// Names, styles, color sets, sensitivities, strengths and how the colors react.
+const BUILT_IN_LOOKS: [(&str, MusicStyle, &str, f32, f32, ColorReaction, u8, f32); 6] = [
+    ("Disco Beat", MusicStyle::Pulse, "disco", 0.5, 0.7, ColorReaction::NextColorOnBeat, 1, 0.7),
+    ("Dance Floor", MusicStyle::Pulse, "dancing", 0.6, 1.0, ColorReaction::NextColorOnBeat, 1, 0.7),
+    ("Rock Concert", MusicStyle::Level, "rock", 0.5, 0.9, ColorReaction::NextColorOnBeat, 2, 0.7),
+    ("Equalizer", MusicStyle::Spectrum, "electro_dance", 0.6, 0.8, ColorReaction::NextColorOnBeat, 4, 0.7),
+    ("Smooth Jazz", MusicStyle::Flow, "jazz", 0.6, 0.4, ColorReaction::FollowTone, 1, 0.7),
+    ("Slow Song", MusicStyle::Flow, "lyric", 0.6, 0.3, ColorReaction::FollowLoudness, 1, 0.7),
 ];
 
 fn built_in_looks() -> Vec<SavedMusicLook> {
     BUILT_IN_LOOKS.iter()
-        .map(|&(name, style, colors, sensitivity, strength)| SavedMusicLook {
+        .map(|&(name, style, colors, sensitivity, strength, color_reaction, beats_per_color, color_amount)| SavedMusicLook {
             id: format!("built_in:{}", name.to_lowercase().replace(' ', "_")),
             name: name.to_string(),
-            settings: MusicSettings { style, colors: colors.to_string(), sensitivity, strength },
+            settings: MusicSettings {
+                style,
+                colors: colors.to_string(),
+                sensitivity,
+                strength,
+                color_reaction,
+                beats_per_color,
+                color_amount,
+            },
         })
         .collect()
 }
@@ -82,7 +91,7 @@ fn shown_colors(key: &str, saved_scenes: &[SavedScene]) -> Vec<SegmentColor> {
     if let Some(scene) = saved_scene {
         return colors_of(&scene.settings.main_colors());
     }
-    if let Some(colors) = scene_colors(key) {
+    if let Some(colors) = color_set_colors(key) {
         return colors;
     }
     color_sets().remove(0).colors
@@ -119,7 +128,9 @@ impl MusicLookLibrary {
         if file.version > FILE_VERSION {
             return Err("The saved music looks come from a newer version of the app, so the file is left as it is".to_string());
         }
-        Ok(file.looks)
+        Ok(file.looks.into_iter()
+            .map(|look| SavedMusicLook { settings: look.settings.corrected(), ..look })
+            .collect())
     }
 
     /// Reads, changes and writes the looks, but only if they could be read.
@@ -151,9 +162,7 @@ impl MusicLookLibrary {
     }
 
     pub fn save(&self, name: &str, settings: MusicSettings) -> Result<(), String> {
-        let settings = MusicSettings {
-            sensitivity: settings.sensitivity.clamp(0.0, 1.0), strength: settings.strength.clamp(0.0, 1.0), ..settings
-        };
+        let settings = settings.corrected();
         self.change(|looks| {
             let name = unique_name(looks, name, None)?;
             looks.push(SavedMusicLook { id: Uuid::new_v4().to_string(), name, settings });
@@ -212,7 +221,15 @@ mod tests {
     use crate::scene_settings::SceneSettings;
 
     fn settings(colors: &str) -> MusicSettings {
-        MusicSettings { style: MusicStyle::Flow, colors: colors.to_string(), sensitivity: 0.35, strength: 2.0 }
+        MusicSettings {
+            style: MusicStyle::Flow,
+            colors: colors.to_string(),
+            sensitivity: 0.35,
+            strength: 2.0,
+            color_reaction: ColorReaction::Off,
+            beats_per_color: 1,
+            color_amount: 0.7,
+        }
     }
 
     fn library(folder: &TestFolder) -> MusicLookLibrary {
@@ -273,11 +290,82 @@ mod tests {
         assert_eq!(shown_colors(&scene.key(), &scenes.list().unwrap()), [SegmentColor::Color { hue: 18, saturation: 100, brightness: 100 }]);
         assert_eq!(shown_colors(&scene.key(), &[]), color_sets().remove(0).colors, "as the music falls back to it");
         assert_eq!(shown_colors("jazz", &[]), color_sets().into_iter().find(|set| set.key == "jazz").unwrap().colors);
-        assert_eq!(shown_colors("new_year", &[]), scene_colors("new_year").unwrap());
+        assert_eq!(shown_colors("new_year", &[]), color_set_colors("new_year").unwrap());
+        assert_eq!(shown_colors("vivid", &[]), color_set_colors("vivid").unwrap());
+        assert_eq!(shown_colors("neon", &[]), color_set_colors("neon").unwrap());
         assert!(shown_colors(STRIP_COLORS, &[]).is_empty());
         let red = SegmentColor::Color { hue: 0, saturation: 100, brightness: 100 };
         let blue = SegmentColor::Color { hue: 240, saturation: 100, brightness: 100 };
         assert_eq!(color_names(&[red.clone(), red, blue]), ["red", "blue"]);
+    }
+
+    #[test]
+    fn built_in_looks_use_their_color_reactions() {
+        let by_name = |name: &str| built_in_looks().into_iter().find(|look| look.name == name).unwrap().settings;
+        let next = ColorReaction::NextColorOnBeat;
+        assert_eq!((by_name("Disco Beat").color_reaction, by_name("Disco Beat").beats_per_color), (next, 1));
+        assert_eq!((by_name("Dance Floor").color_reaction, by_name("Dance Floor").beats_per_color), (next, 1));
+        assert_eq!((by_name("Rock Concert").color_reaction, by_name("Rock Concert").beats_per_color), (next, 2));
+        assert_eq!((by_name("Equalizer").color_reaction, by_name("Equalizer").beats_per_color), (next, 4));
+        let smooth_jazz = by_name("Smooth Jazz");
+        assert_eq!((smooth_jazz.color_reaction, smooth_jazz.color_amount), (ColorReaction::FollowTone, 0.7));
+        let slow_song = by_name("Slow Song");
+        assert_eq!((slow_song.color_reaction, slow_song.color_amount), (ColorReaction::FollowLoudness, 0.7));
+    }
+
+    #[test]
+    fn old_looks_load_with_the_reaction_off_and_new_looks_keep_all_fields() {
+        let folder = TestFolder::new();
+        let path = folder.0.join("music_looks.json");
+        let old_look = serde_json::json!({
+            "version": 1,
+            "looks": [{ "id": "old", "name": "Old", "settings": {
+                "style": "pulse", "colors": "disco", "sensitivity": 0.5, "strength": 0.7
+            } }]
+        });
+        fs::write(&path, serde_json::to_vec(&old_look).unwrap()).unwrap();
+        let looks = library(&folder);
+        let old = looks.list(&[]).looks.into_iter().find(|look| look.id == "old").unwrap();
+        assert_eq!(old.settings.color_reaction, ColorReaction::Off);
+        assert_eq!((old.settings.beats_per_color, old.settings.color_amount), (1, 0.7));
+
+        let new_settings = MusicSettings {
+            color_reaction: ColorReaction::FollowTone,
+            beats_per_color: 4,
+            color_amount: 0.25,
+            ..settings("vivid")
+        };
+        looks.save("New", new_settings.clone()).unwrap();
+        let saved = library(&folder).list(&[]).looks.into_iter().find(|look| look.name == "New").unwrap();
+        assert_eq!(saved.settings, MusicSettings { strength: 1.0, ..new_settings });
+        let content: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let stored = content["looks"].as_array().unwrap().iter().find(|look| look["name"] == "New").unwrap();
+        assert_eq!(stored["settings"]["color_reaction"], "follow_tone");
+        assert_eq!(stored["settings"]["beats_per_color"], 4);
+        assert_eq!(stored["settings"]["color_amount"], 0.25);
+    }
+
+    #[test]
+    fn invalid_reaction_values_are_corrected_when_saving_and_reading() {
+        let folder = TestFolder::new();
+        let looks = library(&folder);
+        let invalid = MusicSettings {
+            color_reaction: ColorReaction::FollowLoudness,
+            beats_per_color: 3,
+            color_amount: 7.0,
+            ..settings("jazz")
+        };
+        looks.save("Odd", invalid).unwrap();
+        let saved = library(&folder).list(&[]).looks.into_iter().find(|look| look.name == "Odd").unwrap();
+        assert_eq!((saved.settings.beats_per_color, saved.settings.color_amount), (1, 1.0));
+
+        let path = folder.0.join("music_looks.json");
+        let mut content: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        content["looks"][0]["settings"]["beats_per_color"] = serde_json::json!(9);
+        content["looks"][0]["settings"]["color_amount"] = serde_json::json!(-2.0);
+        fs::write(&path, serde_json::to_vec(&content).unwrap()).unwrap();
+        let read = library(&folder).list(&[]).looks.into_iter().find(|look| look.name == "Odd").unwrap();
+        assert_eq!((read.settings.beats_per_color, read.settings.color_amount), (1, 0.0));
     }
 
     #[test]

@@ -22,6 +22,9 @@ pub struct BeatClock {
     beats: VecDeque<Instant>,
     /// Beats far enough apart to pulse on their own, the newest last.
     direct_pulses: VecDeque<Instant>,
+    /// The start of the newest pulse that was counted, and how many pulses were seen.
+    last_counted_pulse: Option<Instant>,
+    pulses_seen: u64,
 }
 
 impl BeatClock {
@@ -80,6 +83,41 @@ impl BeatClock {
         // The newest pulse that has started at this moment
         self.direct_pulses.iter().rev().find(|&&pulse| pulse <= moment)
             .map_or(0.0, |&pulse| (-(moment - pulse).as_secs_f32() / DIRECT_FADE_SECONDS).exp())
+    }
+
+    /// When the pulse that is showing at this moment started, if there is one.
+    fn current_pulse_start(&self, moment: Instant, tempo: Option<Tempo>) -> Option<Instant> {
+        if let Some((anchor, pulse_length)) = self.prediction(tempo) {
+            let since_anchor = moment.saturating_duration_since(anchor);
+            if moment >= anchor && since_anchor < pulse_length * PREDICTED_PULSES_WITHOUT_BEAT {
+                let pulse_seconds = pulse_length.as_secs_f64();
+                let number = (since_anchor.as_secs_f64() / pulse_seconds).floor();
+                return Some(anchor + Duration::from_secs_f64(number * pulse_seconds));
+            }
+        }
+        self.direct_pulses.iter().rev().find(|&&pulse| pulse <= moment).copied()
+    }
+
+    /// Counts every visible pulse once, also when the clock switches between predicted and heard
+    /// beats, and never goes back.
+    pub fn pulse_and_count(&mut self, moment: Instant, tempo: Option<Tempo>) -> (f32, u64) {
+        let pulse = self.pulse(moment, tempo);
+        if let Some(start) = self.current_pulse_start(moment, tempo) {
+            let shortest_gap = Duration::from_secs_f32(60.0 / FASTEST_PULSED_TEMPO);
+            let same_pulse_window = shortest_gap / 2;
+            match self.last_counted_pulse {
+                None => {
+                    self.last_counted_pulse = Some(start);
+                    self.pulses_seen = 1;
+                }
+                Some(last) if start > last + same_pulse_window => {
+                    self.last_counted_pulse = Some(start);
+                    self.pulses_seen += 1;
+                }
+                Some(_) => {}
+            }
+        }
+        (pulse, self.pulses_seen)
     }
 }
 
@@ -149,5 +187,55 @@ mod tests {
         let clock = clock_with_beats(start, 0.5, 8);
         let pulses_late = (0..100).map(|step| clock.pulse(start + seconds(10.0 + step as f64 * 0.01), steady(120.0)));
         assert!(pulses_late.fold(0.0, f32::max) < 0.01);
+    }
+
+    #[test]
+    fn pulse_count_counts_each_visible_pulse_once_through_prediction_direct_and_switching() {
+        let start = Instant::now();
+        let mut clock = BeatClock::default();
+        let beat_seconds = 0.5;
+        let wobble = [0.0, 0.004, -0.004, 0.002];
+        let mut beats_added = 0usize;
+        let mut next_beat_seconds = 0.1;
+        let mut last_count = 0u64;
+        for step in 0..(10_000 / 20) {
+            let now_seconds = step as f64 * 0.02;
+            while next_beat_seconds <= now_seconds {
+                let beat_time = next_beat_seconds + wobble[beats_added % wobble.len()];
+                clock.add_beat(start + seconds(beat_time));
+                beats_added += 1;
+                next_beat_seconds += beat_seconds;
+            }
+            let tempo = (2.0..4.5).contains(&now_seconds).then(|| Tempo { beats_per_minute: 120.0, steady: true });
+            let (_, count) = clock.pulse_and_count(start + seconds(now_seconds), tempo);
+            assert!(count >= last_count, "the pulse count went back");
+            assert!(count <= last_count + 1, "more than one pulse counted at once");
+            last_count = count;
+        }
+        // 10 seconds at 120 BPM: beats at 0.1, 0.6, ..., 9.6
+        assert_eq!(last_count, 20, "{last_count} pulses");
+    }
+
+    #[test]
+    fn pulse_count_does_not_count_the_same_pulse_again_when_the_prediction_moves_or_switches() {
+        let start = Instant::now();
+        let mut clock = BeatClock::default();
+        for number in 0..8 {
+            clock.add_beat(start + seconds(number as f64 * 0.5 + 0.02));
+        }
+        let predicted_at = start + seconds(4.02);
+        let (_, before) = clock.pulse_and_count(predicted_at, steady(120.0));
+        assert_eq!(before, 1);
+        // The estimate moves a few milliseconds later
+        clock.add_beat(predicted_at + Duration::from_millis(5));
+        let (_, moved) = clock.pulse_and_count(predicted_at + Duration::from_millis(5), steady(120.0));
+        assert_eq!(moved, before, "moving the estimate counted the same pulse again");
+        // Switching to heard beats right after counts the same pulse only once
+        let (_, switched) = clock.pulse_and_count(predicted_at + Duration::from_millis(10), None);
+        assert_eq!(switched, before);
+        // The next pulse, half a second later, counts once
+        clock.add_beat(predicted_at + Duration::from_millis(500));
+        let (_, next) = clock.pulse_and_count(predicted_at + Duration::from_millis(510), None);
+        assert_eq!(next, before + 1);
     }
 }

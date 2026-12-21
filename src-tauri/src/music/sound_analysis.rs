@@ -20,6 +20,73 @@ const NOISE_GROWTH_PER_SECOND: f32 = 1.01;
 const LOUDEST_SECONDS: f64 = 0.5;
 /// How long the loudest recent level takes to halve, so that quiet and loud music both fill the meter.
 const PEAK_HALVING_SECONDS: f32 = 8.0;
+/// How far back the quiet and loud recent levels reach, for stretching the volume and tone.
+const RECENT_RANGE_SECONDS: f64 = 4.0;
+/// The volume is not stretched further than this share of its recent loudest level, so that a steady
+/// sound does not become a big change.
+const MINIMUM_VOLUME_RANGE_SHARE: f32 = 0.3;
+/// The tone is not stretched when its recent range is narrower than this, so that a steady sound
+/// keeps its own pitch instead of jumping between the ends.
+const MINIMUM_TONE_RANGE: f32 = 0.08;
+/// The ends of the logarithmic frequency scale of the tone.
+const LOWEST_TONE_FREQUENCY: f32 = 20.0;
+/// The recent quiet and loud values of one measure.
+struct RecentRange {
+    values: VecDeque<f32>,
+    longest_seconds: f64,
+    step_seconds: f64,
+}
+
+impl RecentRange {
+    fn new(step_seconds: f64, longest_seconds: f64) -> Self {
+        Self { values: VecDeque::new(), longest_seconds, step_seconds }
+    }
+
+    fn push(&mut self, value: f32) {
+        self.values.push_back(value);
+        let keep = (self.longest_seconds / self.step_seconds).round().max(1.0) as usize;
+        while self.values.len() > keep {
+            self.values.pop_front();
+        }
+    }
+
+    fn bounds(&self) -> (f32, f32) {
+        self.values.iter().copied().fold((f32::MAX, f32::MIN), |(lowest, highest), value| {
+            (lowest.min(value), highest.max(value))
+        })
+    }
+
+    /// Between the recent quiet and loud values, with a minimum range below which the value is
+    /// left close to what it was instead of being blown up.
+    fn stretched(&mut self, value: f32, minimum_range: f32) -> f32 {
+        self.push(value);
+        let (lowest, highest) = self.bounds();
+        let range = highest - lowest;
+        if range >= minimum_range {
+            ((value - lowest) / range).clamp(0.0, 1.0)
+        } else {
+            value.clamp(0.0, 1.0)
+        }
+    }
+
+    /// Stretches a volume between the recent quiet and loud levels. A steady sound stays near 1
+    /// instead of jumping, and silence stays 0.
+    fn stretched_volume(&mut self, value: f32) -> f32 {
+        self.push(value);
+        if value < SILENCE {
+            return 0.0;
+        }
+        let (lowest, highest) = self.bounds();
+        let peak = highest.max(SILENCE);
+        let range = highest - lowest;
+        if range >= peak * MINIMUM_VOLUME_RANGE_SHARE {
+            ((value - lowest) / range).clamp(0.0, 1.0)
+        } else {
+            (value / peak).clamp(0.0, 1.0)
+        }
+    }
+}
+
 /// Upper ends of the bass and middle in Hz. The high sounds end at the upper end of hearing.
 const BASS_END: f32 = 250.0;
 const MIDDLE_END: f32 = 2000.0;
@@ -44,6 +111,8 @@ pub struct AnalysisStep {
     pub above_noise: f32,
     /// The levels before scaling, as the average amplitude of the sound.
     pub loudness: SoundLevels,
+    /// The stretched spectral centroid, low for deep sounds and high for bright ones.
+    pub tone: f32,
     /// How suddenly the sound grew.
     pub onset: f32,
 }
@@ -75,7 +144,10 @@ pub struct SoundAnalyzer {
     samples: Vec<f32>,
     analyzed_sample_count: u64,
     last_magnitudes: Vec<f32>,
-    scales: [LevelScale; 4],
+    scales: [LevelScale; 3],
+    volume_range: RecentRange,
+    tone_range: RecentRange,
+    last_tone: f32,
     beats: BeatDetector,
     silent_seconds: f64,
     /// The unscaled volume of each step, the newest last.
@@ -101,6 +173,9 @@ impl SoundAnalyzer {
             analyzed_sample_count: 0,
             last_magnitudes: vec![0.0; WINDOW_LENGTH / 2],
             scales: std::array::from_fn(|_| LevelScale::new(step_seconds)),
+            volume_range: RecentRange::new(f64::from(step_seconds), RECENT_RANGE_SECONDS),
+            tone_range: RecentRange::new(f64::from(step_seconds), RECENT_RANGE_SECONDS),
+            last_tone: 0.0,
             beats: BeatDetector::new(f64::from(step_seconds)),
             silent_seconds: 0.0,
             recent_volumes: VecDeque::new(),
@@ -141,9 +216,32 @@ impl SoundAnalyzer {
                 .sum();
             (power * self.power_scale).sqrt()
         };
-        let volume = band_level(bin_width, HIGH_END);
-        let unscaled = [volume, band_level(bin_width, BASS_END), band_level(BASS_END, MIDDLE_END), band_level(MIDDLE_END, HIGH_END)];
-        let [volume, bass, middle, high] = std::array::from_fn(|index| self.scales[index].scale(unscaled[index]));
+        let volume_raw = band_level(bin_width, HIGH_END);
+        let unscaled = [volume_raw, band_level(bin_width, BASS_END), band_level(BASS_END, MIDDLE_END), band_level(MIDDLE_END, HIGH_END)];
+        let silent = unscaled[0] < SILENCE;
+        let volume = self.volume_range.stretched_volume(if silent { 0.0 } else { unscaled[0] });
+        let bass = self.scales[0].scale(unscaled[1]);
+        let middle = self.scales[1].scale(unscaled[2]);
+        let high = self.scales[2].scale(unscaled[3]);
+
+        let (tone_weight, tone_weight_total) = magnitudes.iter().enumerate().skip(1)
+            .fold((0.0f32, 0.0f32), |(weight, total), (bin, magnitude)| {
+                let frequency = bin as f32 * bin_width;
+                (weight + magnitude * frequency.log2(), total + magnitude)
+            });
+        let raw_tone = if tone_weight_total > f32::EPSILON {
+            let mean_log_frequency = tone_weight / tone_weight_total;
+            ((mean_log_frequency - LOWEST_TONE_FREQUENCY.log2())
+                / (HIGH_END.log2() - LOWEST_TONE_FREQUENCY.log2())).clamp(0.0, 1.0)
+        } else {
+            self.last_tone
+        };
+        let tone = if silent || tone_weight_total <= f32::EPSILON {
+            self.last_tone
+        } else {
+            self.last_tone = self.tone_range.stretched(raw_tone, MINIMUM_TONE_RANGE);
+            self.last_tone
+        };
 
         let onset: f32 = magnitudes.iter().zip(&self.last_magnitudes)
             .map(|(magnitude, last)| (magnitude - last).max(0.0))
@@ -151,7 +249,6 @@ impl SoundAnalyzer {
         self.last_magnitudes = magnitudes;
 
         let seconds = (self.analyzed_sample_count + WINDOW_LENGTH as u64) as f64 / f64::from(self.sample_rate);
-        let silent = unscaled[0] < SILENCE;
         let is_beat = self.beats.add(if silent { 0.0 } else { onset }, seconds);
         let step_seconds = STEP_LENGTH as f64 / f64::from(self.sample_rate);
         self.silent_seconds = if silent { self.silent_seconds + step_seconds } else { 0.0 };
@@ -168,6 +265,7 @@ impl SoundAnalyzer {
             tempo: self.beats.tempo(),
             above_noise,
             loudness: SoundLevels { volume: unscaled[0], bass: unscaled[1], middle: unscaled[2], high: unscaled[3] },
+            tone,
             onset: if silent { 0.0 } else { onset },
         }
     }
@@ -283,6 +381,69 @@ mod tests {
             let music = analyze(&clicks(120.0, loudness, noise_loudness, 20.0));
             assert!(music.last_above_noise > 4.0, "{} at loudness {loudness}", music.last_above_noise);
         }
+    }
+
+    fn percentile(values: &mut [f32], share: f32) -> f32 {
+        values.sort_by(f32::total_cmp);
+        values.get(((values.len() as f32 - 1.0) * share).round() as usize).copied().unwrap_or(0.0)
+    }
+
+    fn sine_wave(frequency: f32, seconds: f32, amplitude_at: impl Fn(f32) -> f32) -> Vec<f32> {
+        let sample_count = (seconds * SAMPLE_RATE as f32) as usize;
+        (0..sample_count)
+            .map(|position| {
+                let seconds = position as f32 / SAMPLE_RATE as f32;
+                (seconds * frequency * std::f32::consts::TAU).sin() * amplitude_at(seconds)
+            })
+            .collect()
+    }
+
+    fn tones_and_volumes(sound: &[f32]) -> Vec<(f32, f32)> {
+        let mut analyzer = SoundAnalyzer::new(SAMPLE_RATE);
+        let mut measured = Vec::new();
+        for piece in sound.chunks(441) {
+            analyzer.push(piece, |step| {
+                if !step.silent {
+                    measured.push((step.tone, step.levels.volume));
+                }
+            });
+        }
+        measured
+    }
+
+    #[test]
+    fn tone_is_low_for_a_deep_sound_and_high_for_a_bright_one() {
+        let deep = tones_and_volumes(&sine_wave(100.0, 0.5, |_| 0.5));
+        let bright = tones_and_volumes(&sine_wave(5000.0, 0.5, |_| 0.5));
+        let deep_tone = deep.last().unwrap().0;
+        let bright_tone = bright.last().unwrap().0;
+        assert!(deep_tone < 0.4, "deep tone {deep_tone}");
+        assert!(bright_tone > 0.6, "bright tone {bright_tone}");
+        assert!(deep_tone + 0.3 < bright_tone);
+    }
+
+    #[test]
+    fn varied_music_uses_most_of_the_volume_range() {
+        let varied = sine_wave(440.0, 12.0, |seconds| if (seconds % 1.0) < 0.5 { 0.85 } else { 0.05 });
+        let measured = tones_and_volumes(&varied);
+        let mut volumes: Vec<f32> = measured.iter().skip(measured.len() / 3).map(|&(_, volume)| volume).collect();
+        let low = percentile(&mut volumes, 0.1);
+        let high = percentile(&mut volumes, 0.9);
+        assert!(high - low > 0.6, "10% to 90% range is only {low} to {high}");
+    }
+
+    #[test]
+    fn a_steady_tone_or_steady_noise_does_not_jump_around() {
+        let steady_tone = tones_and_volumes(&sine_wave(440.0, 8.0, |_| 0.5));
+        let volumes: Vec<f32> = steady_tone.iter().skip(steady_tone.len() / 4).map(|&(_, volume)| volume).collect();
+        let range = volumes.iter().copied().fold(f32::MIN, f32::max) - volumes.iter().copied().fold(f32::MAX, f32::min);
+        assert!(range < 0.15, "steady tone volume moved over {range}");
+
+        let steady_noise = clicks(120.0, 0.0, 0.2, 8.0);
+        let measured = tones_and_volumes(&steady_noise);
+        let volumes: Vec<f32> = measured.iter().skip(measured.len() / 4).map(|&(_, volume)| volume).collect();
+        let range = volumes.iter().copied().fold(f32::MIN, f32::max) - volumes.iter().copied().fold(f32::MAX, f32::min);
+        assert!(range < 0.2, "steady noise volume moved over {range}");
     }
 
     #[test]

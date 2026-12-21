@@ -7,7 +7,7 @@ import type { Scene } from '../useSceneLibrary';
 import { SegmentColor } from '../segmentAnimation';
 import { LightDelayCalibration } from './LightDelayCalibration';
 import { stopMusic, useLiveOutput } from './liveOutput';
-import { loadChoices, MusicChoices, musicSettings, rememberChoices, soundSource, STYLE_LABELS } from './musicChoices';
+import { COLOR_REACTION_LABELS, loadChoices, MusicChoices, musicSettings, rememberChoices, soundSource, STYLE_LABELS } from './musicChoices';
 import { SaveMusicLook } from './SaveMusicLook';
 import { SoundMeter } from './SoundMeter';
 
@@ -36,13 +36,21 @@ function Choice({ label, pressed, onClick, children }: { label: string; pressed:
   );
 }
 
-function Slider({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) {
+function Slider({ label, value, onChange, disabled, note }: {
+  label: string;
+  value: number;
+  onChange: (value: number) => void;
+  disabled?: boolean;
+  note?: string;
+}) {
   return (
-    <label className="block flex-1 min-w-[140px]">
-      <span className="flex items-center justify-between mb-2 text-sm text-zinc-400">
-        {label} <span className="font-medium text-violet-400">{value}%</span>
+    <label className={`block flex-1 min-w-[140px] ${disabled ? 'opacity-50' : ''}`}>
+      <span className="flex items-center justify-between gap-2 mb-2 text-sm text-zinc-400">
+        <span>{label}{note && <span className="ml-1 text-xs text-zinc-500">({note})</span>}</span>
+        <span className="font-medium text-violet-400">{value}%</span>
       </span>
-      <input type="range" min="0" max="100" value={value} onChange={event => onChange(Number(event.target.value))} className="w-full" />
+      <input type="range" min="0" max="100" value={value} disabled={disabled} onChange={event => onChange(Number(event.target.value))}
+        className="w-full disabled:cursor-not-allowed" />
     </label>
   );
 }
@@ -73,12 +81,15 @@ export function MusicTab({ ip, savedScenes, scenes }: {
     invoke<Microphone[]>('microphones').then(setMicrophones).catch(() => {});
   }, []);
 
-  // A saved scene that was chosen and then deleted gives way to the first built-in set
+  // A saved scene that was chosen and then deleted gives way to Disco
   useEffect(() => {
-    if (colorSets.length > 0 && scenes.length > 0 && !colorSets.some(set => set.key === choices.colors)) choose({ colors: colorSets[0].key });
+    if (colorSets.length > 0 && scenes.length > 0 && !colorSets.some(set => set.key === choices.colors)) {
+      choose({ colors: (colorSets.find(set => set.key === 'disco') ?? colorSets[0]).key });
+    }
   }, [colorSets, scenes]);
 
   const musicPlays = live.activity === 'music';
+  const chosenSet = colorSets.find(set => set.key === choices.colors);
   const choose = (changed: Partial<MusicChoices>, command: 'update_music' | 'change_music_look' = 'update_music') => {
     const newChoices = { ...choices, ...changed };
     setChoices(newChoices);
@@ -166,8 +177,42 @@ export function MusicTab({ ip, savedScenes, scenes }: {
           </div>
         </div>
 
+        <div className={rowClassName}>
+          <span className={labelClassName} id="music-color-change">Color change</span>
+          <div role="group" aria-labelledby="music-color-change" className="flex flex-wrap gap-1">
+            {Object.entries(COLOR_REACTION_LABELS).map(([reaction, label]) => (
+              <Choice key={reaction} label={label} pressed={choices.color_reaction === reaction}
+                onClick={() => choose({ color_reaction: reaction as MusicChoices['color_reaction'] })} />
+            ))}
+          </div>
+        </div>
+
+        {choices.color_reaction === 'next_color_on_beat' && (
+          <div className={rowClassName}>
+            <span className={labelClassName}>Every</span>
+            <div role="group" aria-label="Beats per color change" className="flex flex-wrap gap-1">
+              {([1, 2, 4] as const).map(beats => (
+                <Choice key={beats} label={`${beats} ${beats === 1 ? 'beat' : 'beats'}`} pressed={choices.beats_per_color === beats}
+                  onClick={() => choose({ beats_per_color: beats })} />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {(choices.color_reaction === 'follow_tone' || choices.color_reaction === 'follow_loudness') && (
+          <div className="flex flex-wrap gap-4">
+            <Slider label="Amount" value={choices.color_amount} onChange={color_amount => choose({ color_amount })} />
+          </div>
+        )}
+
+        {chosenSet && chosenSet.key !== STRIP_COLORS.key && chosenSet.colors.length === 1 && (
+          <p className="text-xs text-zinc-500">This set has only one color, so the colors cannot change.</p>
+        )}
+
         <div className="flex flex-wrap gap-4">
-          <Slider label="Sensitivity" value={choices.sensitivity} onChange={sensitivity => choose({ sensitivity })} />
+          <Slider label="Sensitivity" value={choices.sensitivity} onChange={sensitivity => choose({ sensitivity })}
+            disabled={choices.sourceKind === 'this_computer'}
+            note={choices.sourceKind === 'this_computer' ? 'for the microphone' : undefined} />
           <Slider label="Strength" value={choices.strength} onChange={strength => choose({ strength })} />
         </div>
 

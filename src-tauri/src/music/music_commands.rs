@@ -7,7 +7,7 @@ use tokio::time::Instant;
 
 use super::beat_detection::Tempo;
 use super::click_player::ClickPlayer;
-use super::color_sets::{color_sets, palette, ColorSet};
+use super::color_sets::{all_color_sets, palette, ColorSet};
 use super::light_delay::{ClickFlashes, LightDelays, MAXIMUM_LIGHT_DELAY_MILLISECONDS};
 use super::live_music::{MusicChoices, MusicSettings, MusicSource};
 use super::live_output::{LiveOutputReport, OutputLabel};
@@ -101,7 +101,7 @@ fn playing_choices(current: &CurrentMusic) -> Option<(Arc<Mutex<MusicChoices>>, 
 
 #[tauri::command]
 pub fn music_color_sets() -> Vec<ColorSet> {
-    color_sets()
+    all_color_sets()
 }
 
 #[tauri::command]

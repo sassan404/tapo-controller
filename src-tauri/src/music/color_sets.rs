@@ -8,6 +8,11 @@ use crate::segments::{build_segment_view, white_as_hue_saturation, SegmentColor,
 /// The key for the colors of the earlier lights, each in its place.
 pub const STRIP_COLORS: &str = "on_the_strip_now";
 const SCENE_KEYS: [&str; 6] = ["disco", "rock", "jazz", "dancing", "electro_dance", "lyric"];
+/// Color sets that are not scenes, after the scenes in the list.
+const EXTRA_COLOR_SETS: [(&str, &str, [u16; 4]); 2] = [
+    ("vivid", "Vivid", [0, 240, 120, 300]),
+    ("neon", "Neon", [180, 330, 90, 270]),
+];
 
 #[derive(Debug, Serialize)]
 pub struct ColorSet {
@@ -16,7 +21,7 @@ pub struct ColorSet {
     pub colors: Vec<SegmentColor>,
 }
 
-/// The built-in scenes that suit music.
+/// The built-in scenes that suit music, which automatic shows also choose from.
 pub fn color_sets() -> Vec<ColorSet> {
     let all_scenes = scenes();
     SCENE_KEYS.iter()
@@ -25,9 +30,30 @@ pub fn color_sets() -> Vec<ColorSet> {
         .collect()
 }
 
+/// All color sets for music, including the ones that are not scenes.
+pub fn all_color_sets() -> Vec<ColorSet> {
+    let mut sets = color_sets();
+    sets.extend(EXTRA_COLOR_SETS.iter().map(|&(key, name, hues)| ColorSet {
+        key: key.to_string(),
+        name: name.to_string(),
+        colors: hues.iter().map(|&hue| SegmentColor::Color { hue, saturation: 100, brightness: 100 }).collect(),
+    }));
+    sets
+}
+
 /// The colors of any listed scene, by its key.
 pub fn scene_colors(key: &str) -> Option<Vec<SegmentColor>> {
     scenes().into_iter().find(|scene| scene.key == key && !scene.colors.is_empty()).map(|scene| scene.colors)
+}
+
+/// The colors of a scene or one of the extra color sets that are not scenes.
+pub fn color_set_colors(key: &str) -> Option<Vec<SegmentColor>> {
+    if let Some(colors) = scene_colors(key) {
+        return Some(colors);
+    }
+    EXTRA_COLOR_SETS.iter()
+        .find(|&&(set_key, _, _)| set_key == key)
+        .map(|&(_, _, hues)| hues.iter().map(|&hue| SegmentColor::Color { hue, saturation: 100, brightness: 100 }).collect())
 }
 
 /// The unscaled state of a color, with a white as a hue and saturation.
@@ -71,7 +97,7 @@ pub fn palette(key: &str, segment_count: usize, earlier: &RawSegmentData, saved_
             None => palette(SCENE_KEYS[0], segment_count, earlier, saved_scenes),
         };
     }
-    let scene_colors = scene_colors(key).ok_or_else(|| format!("Unknown colors: {key}"))?;
+    let scene_colors = color_set_colors(key).ok_or_else(|| format!("Unknown colors: {key}"))?;
     let colors: Vec<SegmentState> = scene_colors.iter().map(color_state).collect();
     Ok((0..segment_count).map(|position| colors[position * colors.len() / segment_count]).collect())
 }
@@ -145,6 +171,22 @@ mod tests {
                 .collect();
             assert_eq!(palette(key, 50, &solid, &[]), Ok(expected), "{key}");
         }
+    }
+
+    #[test]
+    fn vivid_and_neon_resolve_without_being_scenes() {
+        let sets = all_color_sets();
+        let keys: Vec<&str> = sets.iter().map(|set| set.key.as_str()).collect();
+        assert_eq!(&keys[6..], &["vivid", "neon"]);
+        assert!(!color_sets().iter().any(|set| set.key == "vivid" || set.key == "neon"));
+        assert!(scene_colors("vivid").is_none() && scene_colors("neon").is_none());
+        assert!(!scenes().iter().any(|scene| scene.key == "vivid" || scene.key == "neon"));
+
+        let solid = strip_data(true, 0, Value::Null, Value::Null);
+        let vivid = palette("vivid", 50, &solid, &[]).unwrap();
+        assert_eq!((vivid[0], vivid[13], vivid[25], vivid[49]), ([0, 100, 100, 0], [240, 100, 100, 0], [120, 100, 100, 0], [300, 100, 100, 0]));
+        let neon = palette("neon", 50, &solid, &[]).unwrap();
+        assert_eq!((neon[0], neon[13], neon[25], neon[49]), ([180, 100, 100, 0], [330, 100, 100, 0], [90, 100, 100, 0], [270, 100, 100, 0]));
     }
 
     #[test]

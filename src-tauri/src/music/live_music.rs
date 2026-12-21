@@ -4,11 +4,13 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use super::beat_clock::BeatClock;
+use super::color_reaction::{apply as apply_reaction, corrected_beats_per_color, ColorReaction, ReactionMoment};
 use super::frame::{keep_short_flashes, Frame};
 use super::frame_writer::FrameSource;
 use super::live_activity::{ActivityReader, LiveActivity, LiveSource};
 use super::music_styles::{render, MusicStyle, StyleMoment};
-use super::sound_input::{LiveSound, SoundInput};
+use super::sound_analysis::SoundLevels;
+use super::sound_input::{LiveSound, SoundInput, SoundSource};
 use crate::segments::SegmentState;
 
 /// How fast the lights settle in silence and wake up with music.
@@ -21,6 +23,14 @@ const MOST_SENSITIVE_RATIO: f32 = 1.3;
 /// How fast Flow drifts in silence, and how much faster with loud music, in segments per second.
 const CALM_DRIFT_SPEED: f32 = 0.5;
 const LIVELY_DRIFT_SPEED: f32 = 6.0;
+/// Quiet moments shorter than this on this computer do not dim the lights or lose a beat.
+const SILENCE_TOLERANCE_SECONDS: f32 = 0.5;
+/// How long the tone and the loudness take to follow the sound for the color reactions.
+const TONE_SECONDS: f32 = 0.3;
+const LOUDNESS_SECONDS: f32 = 0.5;
+
+fn default_beats_per_color() -> u8 { 1 }
+fn default_color_amount() -> f32 { 0.7 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct MusicSettings {
@@ -31,6 +41,29 @@ pub struct MusicSettings {
     pub sensitivity: f32,
     /// From 0 to 1. Higher makes the lights change more.
     pub strength: f32,
+    /// How the colors react to the music.
+    #[serde(default)]
+    pub color_reaction: ColorReaction,
+    /// 1, 2 or 4 pulses between color changes.
+    #[serde(default = "default_beats_per_color")]
+    pub beats_per_color: u8,
+    /// From 0 to 1. Higher makes the colors follow the tone or loudness more.
+    #[serde(default = "default_color_amount")]
+    pub color_amount: f32,
+}
+
+impl MusicSettings {
+    /// Limits values that a file changed by hand or an older interface could have.
+    pub fn corrected(self) -> Self {
+        let finite = |value: f32, fallback: f32| if value.is_finite() { value.clamp(0.0, 1.0) } else { fallback };
+        Self {
+            sensitivity: finite(self.sensitivity, 0.5),
+            strength: finite(self.strength, 0.7),
+            beats_per_color: corrected_beats_per_color(self.beats_per_color),
+            color_amount: finite(self.color_amount, 0.7),
+            ..self
+        }
+    }
 }
 
 /// What the interface can change while the music plays.
@@ -48,22 +81,49 @@ pub struct MusicSource {
     presence: f32,
     drift: f32,
     last_moment: Option<Instant>,
+    silence_seconds: f32,
+    last_levels: SoundLevels,
+    tone_target: f32,
+    loudness_target: f32,
 }
 
 impl MusicSource {
     pub fn new(choices: Arc<Mutex<MusicChoices>>) -> Self {
-        Self { choices, clock: BeatClock::default(), last_beat_count: 0, presence: 0.0, drift: 0.0, last_moment: None }
+        Self {
+            choices,
+            clock: BeatClock::default(),
+            last_beat_count: 0,
+            presence: 0.0,
+            drift: 0.0,
+            last_moment: None,
+            silence_seconds: 0.0,
+            last_levels: SoundLevels::default(),
+            tone_target: 0.0,
+            loudness_target: 0.0,
+        }
     }
 
     /// The next frame from what was heard, for tests without a sound device.
-    pub fn frame_from(&mut self, sound: &LiveSound, settings: &MusicSettings, palette: &[SegmentState], from: Instant, until: Instant) -> Frame {
+    pub fn frame_from(&mut self, sound: &LiveSound, settings: &MusicSettings, palette: &[SegmentState], source: &SoundSource, from: Instant, until: Instant) -> Frame {
+        let settings = settings.clone().corrected();
         let elapsed = self.last_moment.map_or(Duration::ZERO, |last| until.saturating_duration_since(last))
             .min(Duration::from_millis(500)).as_secs_f32();
         self.last_moment = Some(until);
 
         let sensitivity = settings.sensitivity.clamp(0.0, 1.0);
         let needed_ratio = LEAST_SENSITIVE_RATIO * (MOST_SENSITIVE_RATIO / LEAST_SENSITIVE_RATIO).powf(sensitivity);
-        let hears_music = !sound.silent && sound.above_noise >= needed_ratio;
+        if !sound.silent {
+            self.last_levels = sound.levels;
+        }
+        let (hears_music, levels) = match source {
+            SoundSource::ThisComputer => {
+                self.silence_seconds = if sound.silent { self.silence_seconds + elapsed } else { 0.0 };
+                let keeps_awake = self.silence_seconds < SILENCE_TOLERANCE_SECONDS;
+                let levels = if sound.silent && keeps_awake { self.last_levels } else { sound.levels };
+                (keeps_awake, levels)
+            }
+            SoundSource::Room { .. } => (!sound.silent && sound.above_noise >= needed_ratio, sound.levels),
+        };
         let (target, seconds) = if hears_music { (1.0, WAKING_SECONDS) } else { (0.0, SETTLING_SECONDS) };
         self.presence += (target - self.presence) * (1.0 - (-elapsed / seconds).exp());
         if !hears_music && self.presence < 0.5 {
@@ -77,16 +137,38 @@ impl MusicSource {
             }
         }
 
-        let drift_speed = CALM_DRIFT_SPEED + LIVELY_DRIFT_SPEED * sound.levels.volume * self.presence;
+        if !sound.silent {
+            let follow = |shown: f32, heard: f32, follow_seconds: f32| {
+                shown + (heard.clamp(0.0, 1.0) - shown) * (1.0 - (-elapsed / follow_seconds).exp())
+            };
+            self.tone_target = follow(self.tone_target, sound.tone, TONE_SECONDS);
+            self.loudness_target = follow(self.loudness_target, levels.volume, LOUDNESS_SECONDS);
+        }
+
+        let drift_speed = CALM_DRIFT_SPEED + LIVELY_DRIFT_SPEED * levels.volume * self.presence;
         let (drift_at_until, presence) = (self.drift + drift_speed * elapsed, self.presence);
         let tempo = sound.tempo;
-        let clock = &self.clock;
+        let reaction = settings.color_reaction;
+        let beats_per_color = u64::from(settings.beats_per_color.max(1));
+        let color_amount = settings.color_amount;
+        let reaction_target = match reaction {
+            ColorReaction::FollowTone => self.tone_target,
+            ColorReaction::FollowLoudness => self.loudness_target,
+            ColorReaction::Off | ColorReaction::NextColorOnBeat => 0.0,
+        };
+        let clock = &mut self.clock;
         let colors = keep_short_flashes(from, until, |moment| {
+            let (pulse, pulse_count) = clock.pulse_and_count(moment, tempo);
+            let reacted = apply_reaction(reaction, palette, &ReactionMoment {
+                pulse_steps: pulse_count / beats_per_color,
+                target: reaction_target,
+                amount: color_amount * presence,
+            });
             let seconds_before_until = until.saturating_duration_since(moment).as_secs_f32();
             render(settings.style, &StyleMoment {
-                palette,
-                levels: sound.levels,
-                pulse: clock.pulse(moment, tempo),
+                palette: &reacted,
+                levels,
+                pulse,
                 presence,
                 strength: settings.strength,
                 drift: drift_at_until - drift_speed * seconds_before_until,
@@ -99,12 +181,12 @@ impl MusicSource {
 
 impl FrameSource for MusicSource {
     fn next_frame(&mut self, from: Instant, until: Instant) -> Option<Frame> {
-        let (sound, settings, palette) = {
+        let (sound, settings, palette, source) = {
             let choices = self.choices.lock().unwrap();
             let sound = choices.input.sound.lock().unwrap().clone();
-            (sound, choices.settings.clone(), choices.palette.clone())
+            (sound, choices.settings.clone(), choices.palette.clone(), choices.input.source.clone())
         };
-        Some(self.frame_from(&sound, &settings, &palette, from, until))
+        Some(self.frame_from(&sound, &settings, &palette, &source, from, until))
     }
 }
 
@@ -124,41 +206,82 @@ impl LiveSource for MusicSource {
 mod tests {
     use super::*;
     use crate::music::beat_detection::Tempo;
+    use crate::music::color_sets::palette as color_palette;
+    use crate::music::fake_strip::strip_data;
+    use crate::music::flash_limit::FlashLimiter;
     use crate::music::sound_analysis::SoundLevels;
+    use serde_json::Value;
 
     const FRAME: Duration = Duration::from_millis(130);
 
     fn settings(style: MusicStyle) -> MusicSettings {
-        MusicSettings { style, colors: "disco".to_string(), sensitivity: 0.5, strength: 0.8 }
+        MusicSettings {
+            style,
+            colors: "disco".to_string(),
+            sensitivity: 0.5,
+            strength: 0.8,
+            color_reaction: ColorReaction::Off,
+            beats_per_color: 1,
+            color_amount: 0.7,
+        }
     }
 
     fn palette() -> Vec<SegmentState> {
         (0..50).map(|position| [(position * 7) as u16, 100, 100, 0]).collect()
     }
 
-    /// Plays 20 seconds of sound and returns the frames.
-    fn frames(style: MusicStyle, sound_at: impl Fn(f64, std::time::Instant) -> LiveSound) -> Vec<Frame> {
+    fn blocks() -> Vec<SegmentState> {
+        (0..50).map(|position| if position < 25 { [0, 100, 100, 0] } else { [240, 100, 100, 0] }).collect()
+    }
+
+    fn microphone() -> SoundSource {
+        SoundSource::Room { microphone_id: None }
+    }
+
+    fn frames_for(
+        settings: MusicSettings,
+        palette: &[SegmentState],
+        source: &SoundSource,
+        frame_count: usize,
+        sound_at: impl Fn(f64, std::time::Instant) -> LiveSound,
+    ) -> Vec<Frame> {
         let (start, standard_start) = (Instant::now(), std::time::Instant::now());
-        let mut source = MusicSource::new_for_test();
+        let mut music_source = MusicSource::new_for_test();
         let mut from = start;
-        (1..=(20_000 / FRAME.as_millis() as u32))
+        (1..=frame_count)
             .map(|number| {
-                let until = start + FRAME * number;
+                let until = start + FRAME * number as u32;
                 let sound = sound_at((until - start).as_secs_f64(), standard_start);
-                let frame = source.frame_from(&sound, &settings(style), &palette(), from, until);
+                let frame = music_source.frame_from(&sound, &settings, palette, source, from, until);
                 from = until;
                 frame
             })
             .collect()
     }
 
+    /// Plays 20 seconds of sound and returns the frames.
+    fn frames(style: MusicStyle, sound_at: impl Fn(f64, std::time::Instant) -> LiveSound) -> Vec<Frame> {
+        frames_for(settings(style), &palette(), &SoundSource::ThisComputer, 20_000 / FRAME.as_millis() as usize, sound_at)
+    }
+
     impl MusicSource {
         fn new_for_test() -> Self {
-            Self { choices: Arc::new(Mutex::new(MusicChoices {
-                settings: settings(MusicStyle::Pulse),
-                palette: palette(),
-                input: Arc::new(SoundInput::start_for_test()),
-            })), clock: BeatClock::default(), last_beat_count: 0, presence: 0.0, drift: 0.0, last_moment: None }
+            Self {
+                choices: Arc::new(Mutex::new(MusicChoices {
+                    settings: settings(MusicStyle::Pulse),
+                    palette: palette(),
+                    input: Arc::new(SoundInput::start_for_test()),
+                })),
+                clock: BeatClock::default(),
+                last_beat_count: 0,
+                presence: 0.0,
+                drift: 0.0,
+                last_moment: None,
+                silence_seconds: 0.0,
+                last_levels: SoundLevels::default(),
+                tone_target: 0.0,
+                loudness_target: 0.0,
+            }
         }
     }
 
@@ -176,13 +299,17 @@ mod tests {
 
     /// Music at 120 BPM, with the beats heard 50 milliseconds late.
     fn music(seconds: f64, start: std::time::Instant) -> LiveSound {
+        music_with_tempo(seconds, start, |seconds| seconds > 4.0)
+    }
+
+    fn music_with_tempo(seconds: f64, start: std::time::Instant, steady_at: impl Fn(f64) -> bool) -> LiveSound {
         let beat_count = (seconds * 2.0 - 0.1).max(0.0) as u64;
         LiveSound {
             levels: SoundLevels { volume: 0.8, bass: 0.9, middle: 0.5, high: 0.3 },
             above_noise: 8.0,
             beat_count,
             last_beat_at: Some(start + Duration::from_secs_f64(beat_count as f64 / 2.0)),
-            tempo: (seconds > 4.0).then_some(Tempo { beats_per_minute: 120.0, steady: true }),
+            tempo: steady_at(seconds).then_some(Tempo { beats_per_minute: 120.0, steady: true }),
             ..Default::default()
         }
     }
@@ -190,13 +317,50 @@ mod tests {
     #[test]
     fn noise_settles_into_calm_dim_colors_without_flicker() {
         for style in [MusicStyle::Pulse, MusicStyle::Level, MusicStyle::Spectrum] {
-            let frames = frames(style, noise);
+            let frames = frames_for(settings(style), &palette(), &microphone(), 20_000 / FRAME.as_millis() as usize, noise);
             let calm = &frames[frames.len() / 2..];
             assert!(calm.windows(2).all(|pair| pair[0] == pair[1]), "{style:?} flickers on noise");
             assert!(calm[0].segments.iter().all(|segment| segment[2] == 15), "{style:?}");
         }
         let silence = frames(MusicStyle::Pulse, |_, _| LiveSound { silent: true, ..Default::default() });
         assert!(silence.last().unwrap().segments.iter().all(|segment| segment[2] == 15));
+    }
+
+    #[test]
+    fn steady_loud_computer_sound_keeps_the_lights_awake_but_microphone_noise_does_not() {
+        let frame_count = 20_000 / FRAME.as_millis() as usize;
+        let music_settings = settings(MusicStyle::Level);
+        let computer = frames_for(music_settings.clone(), &palette(), &SoundSource::ThisComputer, frame_count, noise);
+        let room = frames_for(music_settings, &palette(), &microphone(), frame_count, noise);
+        assert!(computer.last().unwrap().segments[25][2] > 50, "steady computer sound should light up");
+        assert!(room.last().unwrap().segments.iter().all(|segment| segment[2] == 15), "the microphone still checks for noise");
+    }
+
+    #[test]
+    fn short_silence_on_this_computer_does_not_dim_the_lights_but_a_long_one_does() {
+        let start = Instant::now();
+        let mut source = MusicSource::new_for_test();
+        let frame_count = 8_000 / FRAME.as_millis() as u32;
+        let mut brightness = Vec::new();
+        for number in 1..=frame_count {
+            let until = start + FRAME * number;
+            let seconds = (until - start).as_secs_f64();
+            let sound = if (2.0..2.4).contains(&seconds) || seconds >= 5.0 {
+                LiveSound { silent: true, ..Default::default() }
+            } else {
+                LiveSound {
+                    levels: SoundLevels { volume: 0.9, bass: 0.5, middle: 0.5, high: 0.5 },
+                    ..Default::default()
+                }
+            };
+            let from = until - FRAME;
+            let frame = source.frame_from(&sound, &settings(MusicStyle::Level), &palette(), &SoundSource::ThisComputer, from, until);
+            brightness.push((seconds, frame.segments[25][2]));
+        }
+        let after_short_silence = brightness.iter().rev().find(|(seconds, _)| *seconds < 2.4).unwrap().1;
+        assert!(after_short_silence > 50, "short silence dimmed the lights to {after_short_silence}");
+        let after_long_silence = brightness.last().unwrap().1;
+        assert!(after_long_silence < 25, "long silence settles the lights, not {after_long_silence}");
     }
 
     #[test]
@@ -222,10 +386,149 @@ mod tests {
 
     #[test]
     fn flow_drifts_slowly_in_silence_and_faster_with_music() {
-        let moved = |sound_at: fn(f64, std::time::Instant) -> LiveSound| {
-            let frames = frames(MusicStyle::Flow, sound_at);
+        let moved = |sound_at: fn(f64, std::time::Instant) -> LiveSound, source: SoundSource| {
+            let frames = frames_for(settings(MusicStyle::Flow), &palette(), &source, 20_000 / FRAME.as_millis() as usize, sound_at);
             frames.windows(2).filter(|pair| pair[0] != pair[1]).count()
         };
-        assert!(moved(music) > 2 * moved(noise));
+        assert!(moved(music, SoundSource::ThisComputer) > 2 * moved(noise, microphone()));
+    }
+
+    fn hue_transitions(frames: &[Frame]) -> usize {
+        frames.windows(2).filter(|pair| pair[0].segments[0][0] != pair[1].segments[0][0]).count()
+    }
+
+    #[test]
+    fn next_color_steps_once_per_beat_for_1_2_and_4_beats_with_heard_predicted_and_switching_beats() {
+        let modes: [(&str, fn(f64) -> bool); 3] = [
+            ("heard", |_| false),
+            ("predicted", |_| true),
+            ("switching", |seconds| (2.0..6.0).contains(&seconds) || (10.0..14.0).contains(&seconds)),
+        ];
+        for (mode, steady_at) in modes {
+            for (beats_per_color, expected) in [(1, 20), (2, 10), (4, 5)] {
+                let mut with_reaction = settings(MusicStyle::Pulse);
+                with_reaction.color_reaction = ColorReaction::NextColorOnBeat;
+                with_reaction.beats_per_color = beats_per_color;
+                let frames = frames_for(
+                    with_reaction,
+                    &blocks(),
+                    &SoundSource::ThisComputer,
+                    20_000 / FRAME.as_millis() as usize,
+                    |seconds, start| music_with_tempo(seconds, start, steady_at),
+                );
+                let transitions = hue_transitions(&frames[frames.len() / 2..]);
+                assert!(
+                    transitions.abs_diff(expected) <= 2,
+                    "{mode}, every {beats_per_color}: {transitions} steps instead of {expected}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn follow_tone_and_loudness_amounts_and_silence() {
+        let steady_loud = |_seconds: f64, _: std::time::Instant| LiveSound {
+            levels: SoundLevels { volume: 0.8, bass: 0.4, middle: 0.6, high: 0.7 },
+            tone: 0.9,
+            above_noise: 8.0,
+            ..Default::default()
+        };
+        for reaction in [ColorReaction::FollowTone, ColorReaction::FollowLoudness] {
+            let mut whole = settings(MusicStyle::Pulse);
+            whole.color_reaction = reaction;
+            whole.color_amount = 1.0;
+            let frames = frames_for(whole.clone(), &blocks(), &SoundSource::ThisComputer, 10_000 / FRAME.as_millis() as usize, steady_loud);
+            let last = frames.last().unwrap();
+            assert_eq!(last.segments[0][0], 240, "{reaction:?} should show the last color");
+            assert_eq!(last.segments[49][0], 240, "{reaction:?} should show one color");
+            let calm = &frames[frames.len() / 2..];
+            assert!(calm.windows(2).all(|pair| pair[0].segments[0][0] == pair[1].segments[0][0]), "{reaction:?} flickers on a steady sound");
+
+            let mut none = settings(MusicStyle::Pulse);
+            none.color_reaction = reaction;
+            none.color_amount = 0.0;
+            let unchanged = frames_for(none, &blocks(), &SoundSource::ThisComputer, 4_000 / FRAME.as_millis() as usize, steady_loud);
+            assert_eq!(unchanged.last().unwrap().segments[0][0], 0, "{reaction:?} at amount 0 keeps colors");
+            assert_eq!(unchanged.last().unwrap().segments[49][0], 240, "{reaction:?} at amount 0 keeps colors");
+
+            let silence = |_: f64, _: std::time::Instant| LiveSound { silent: true, ..Default::default() };
+            let mut back = settings(MusicStyle::Pulse);
+            back.color_reaction = reaction;
+            back.color_amount = 1.0;
+            let start = Instant::now();
+            let mut source = MusicSource::new_for_test();
+            let mut from = start;
+            let mut color = 0;
+            for number in 1..=(12_000 / FRAME.as_millis() as u32) {
+                let until = start + FRAME * number;
+                let sound = if number < 20 { steady_loud(0.0, std::time::Instant::now()) } else { silence(0.0, std::time::Instant::now()) };
+                color = source.frame_from(&sound, &back, &blocks(), &SoundSource::ThisComputer, from, until).segments[0][0];
+                from = until;
+            }
+            assert_eq!(color, 0, "{reaction:?} returns to its places in silence");
+        }
+    }
+
+    fn large_flashes_per_second(frames: &[(Instant, Vec<SegmentState>)]) -> f32 {
+        let mut extremes: Vec<(f32, f32, i8)> = frames[0].1.iter()
+            .map(|&segment| (f32::from(segment[2]) / 100.0, f32::from(segment[2]) / 100.0, 0))
+            .collect();
+        let mut turns = Vec::new();
+        for (time, segments) in frames {
+            let mut turned_count = 0;
+            for ((lowest, highest, direction), &segment) in extremes.iter_mut().zip(segments) {
+                let level = f32::from(segment[2]) / 100.0;
+                if *direction <= 0 && level - *lowest >= 0.2 {
+                    (*lowest, *highest, *direction) = (level, level, 1);
+                    turned_count += 1;
+                } else if *direction >= 0 && *highest - level >= 0.2 {
+                    (*lowest, *highest, *direction) = (level, level, -1);
+                    turned_count += 1;
+                }
+                *lowest = lowest.min(level);
+                *highest = highest.max(level);
+            }
+            if turned_count * 4 >= segments.len() {
+                turns.push(*time);
+            }
+        }
+        turns.iter()
+            .map(|&start| turns.iter().filter(|&&turn| turn >= start && turn - start < Duration::from_secs(1)).count())
+            .max().unwrap_or(0) as f32 / 2.0
+    }
+
+    #[test]
+    fn at_160_bpm_pulse_vivid_and_full_strength_stay_within_three_flashes_per_second() {
+        let solid = strip_data(true, 0, Value::Null, Value::Null);
+        let vivid = color_palette("vivid", 50, &solid, &[]).unwrap();
+        let mut strong = settings(MusicStyle::Pulse);
+        strong.colors = "vivid".to_string();
+        strong.strength = 1.0;
+        strong.color_reaction = ColorReaction::NextColorOnBeat;
+        strong.color_amount = 1.0;
+        let frame_count = 20_000 / FRAME.as_millis() as usize;
+        let frames = frames_for(strong, &vivid, &SoundSource::ThisComputer, frame_count, |seconds, start| {
+            let beat_count = (seconds * (160.0 / 60.0) - 0.1).max(0.0) as u64;
+            LiveSound {
+                levels: SoundLevels { volume: 0.8, bass: 0.8, middle: 0.7, high: 0.6 },
+                above_noise: 8.0,
+                beat_count,
+                last_beat_at: Some(start + Duration::from_secs_f64(beat_count as f64 * 60.0 / 160.0)),
+                tempo: (seconds > 2.0).then_some(Tempo { beats_per_minute: 160.0, steady: true }),
+                ..Default::default()
+            }
+        });
+        let start = Instant::now();
+        let mut limiter = FlashLimiter::default();
+        let limited: Vec<(Instant, Vec<SegmentState>)> = frames.into_iter().enumerate()
+            .map(|(number, frame)| {
+                let time = start + FRAME * (number + 1) as u32;
+                let mut segments = frame.segments;
+                limiter.limit(&mut segments, time);
+                (time, segments)
+            })
+            .collect();
+        let flashes = large_flashes_per_second(&limited);
+        assert!(flashes <= 3.0, "{flashes} large flashes per second");
     }
 }

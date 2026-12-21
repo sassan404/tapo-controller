@@ -43,6 +43,8 @@ pub struct LiveSound {
     pub tempo: Option<Tempo>,
     /// How many times louder than the background noise the sound is.
     pub above_noise: f32,
+    /// From 0 to 1, low for deep sounds and high for bright ones.
+    pub tone: f32,
     /// Why nothing can be heard, if so.
     pub problem: String,
 }
@@ -186,6 +188,7 @@ fn open_stream(host: &Host, source: &SoundSource, output_id: Option<String>, sou
                     high: smooth(shown.high, step.levels.high, step_seconds),
                 };
                 sound.above_noise = step.above_noise;
+                sound.tone = step.tone;
                 sound.silent = step.silent;
                 sound.tempo = step.tempo;
                 if let Some(beat_seconds) = step.beat_seconds {

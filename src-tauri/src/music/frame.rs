@@ -72,20 +72,24 @@ impl Frame {
 pub fn keep_short_flashes(
     from: Instant,
     until: Instant,
-    colors_at: impl Fn(Instant) -> Vec<SegmentState>,
+    mut colors_at: impl FnMut(Instant) -> Vec<SegmentState>,
 ) -> Vec<SegmentState> {
     let first_colors = colors_at(from);
-    let last_colors = colors_at(until);
-    let mut colors = last_colors.clone();
+    let mut samples = Vec::new();
     let mut moment = from + SAMPLE_INTERVAL;
     while moment < until {
-        for (position, sample) in colors_at(moment).into_iter().enumerate() {
+        samples.push(colors_at(moment));
+        moment += SAMPLE_INTERVAL;
+    }
+    let last_colors = colors_at(until);
+    let mut colors = last_colors.clone();
+    for sample in samples {
+        for (position, sample_color) in sample.into_iter().enumerate() {
             let neighbor_brightness = first_colors[position][2].max(last_colors[position][2]);
-            if sample[2] >= neighbor_brightness + SHORT_FLASH_BRIGHTNESS && sample[2] > colors[position][2] {
-                colors[position] = sample;
+            if sample_color[2] >= neighbor_brightness + SHORT_FLASH_BRIGHTNESS && sample_color[2] > colors[position][2] {
+                colors[position] = sample_color;
             }
         }
-        moment += SAMPLE_INTERVAL;
     }
     colors
 }

@@ -1,6 +1,7 @@
 pub mod beat_clock;
 pub mod beat_detection;
 pub mod click_player;
+pub mod color_reaction;
 pub mod color_sets;
 pub mod earlier_lights;
 #[cfg(test)]

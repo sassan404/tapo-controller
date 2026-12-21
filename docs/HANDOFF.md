@@ -1,8 +1,9 @@
 # Handoff
 
-Where the work stands, for whoever continues it. Written on 2026-12-21 at commit `1f9ba0a`.
-Rules for working in this repository are in [`AGENTS.md`](../AGENTS.md). What the app does, and
-where the code is, are in [`README.md`](../README.md). This file only has what those two don't.
+Where the work stands, for whoever continues it. Written on 2026-12-21 at commit `1f9ba0a`,
+with the music reaction improvements uncommitted on top. Rules for working in this repository are
+in [`AGENTS.md`](../AGENTS.md). What the app does, and where the code is, are in
+[`README.md`](../README.md). This file only has what those two don't.
 
 Update or delete this file when it no longer matches the code. The code is right, not this file.
 
@@ -30,23 +31,36 @@ Update or delete this file when it no longer matches the code. The code is right
 - The last two commits, `bab9fe7` (logs) and `1f9ba0a` (Gallery filters, search, card menus, Back),
   passed the checks above, but **nobody has reviewed `1f9ba0a` in full** and the user hasn't reported
   trying it.
+- **Uncommitted: step 1 of 4 music improvements.** Colour reactions (`off`, `next_color_on_beat`,
+  `follow_tone`, `follow_loudness`, with beats per colour and amount) in
+  `music/color_reaction.rs`, applied before all styles; beat pulse counting in `beat_clock.rs`;
+  stretched live volume and tone in `sound_analysis.rs`; `This computer` ignores the noise check
+  and tolerates about 0.5 s of silence, while `Room` keeps both; Vivid and Neon colour sets for
+  music only (automatic shows still use the old six); new UI in `MusicTab.tsx`; built-in looks
+  updated. All four checks pass with 314 Rust tests. Steps 2 to 4 (live graph with draggable beat
+  threshold, more frequency bands and effects, rule editor) are **not** built.
+- Nothing from this music work has been tried on the real strip yet.
 
 ## Next steps
 
 In this order, unless the user says otherwise:
 
-1. **Have the user try what is untested** (list below), and fix what fails.
-2. **Review `1f9ba0a`:** `look_history.rs`, `surprise_generator.rs`, `music/color_sets.rs`,
+1. **Try the new music options on the strip** (checklist in the handoff prompt: Pulse + Vivid
+   colour changes on the beat, all four colour options while playing, Level/Flow movement on a
+   loud song, pause calms down, quiet-room microphone stays calm, older saved look loads), fix what
+   fails, then commit steps by name.
+2. **Have the user try what is untested** (list below), and fix what fails.
+3. **Review `1f9ba0a`:** `look_history.rs`, `surprise_generator.rs`, `music/color_sets.rs`,
    `GallerySurprise.tsx`, `LookCard.tsx` and `Gallery.tsx`.
-3. **Ask about schedules.** 13 commands have no caller in the interface: `last_ip`, `device_info`,
+4. **Ask about schedules.** 13 commands have no caller in the interface: `last_ip`, `device_info`,
    `device_effect`, `available_effects`, `list_presets`, `create_preset`, `delete_preset_cmd`,
    `apply_preset`, `list_schedules`, `create_schedule`, `update_schedule`, `delete_schedule_cmd` and
    `toggle_schedule`. The README still lists schedules and presets as features.
    The proposal was to build a schedules screen that starts scenes, such as Sunrise at 7:00, and to
    remove the old single-colour presets. The user hasn't decided.
-4. **A real build:** `npm run build` has not been tried recently, and there is no installed app yet.
+5. **A real build:** `npm run build` has not been tried recently, and there is no installed app yet.
    The AppImage step may need extra packages.
-5. **The screenshot** in `docs/` shows the old layout.
+6. **The screenshot** in `docs/` shows the old layout.
 
 Ideas for later, none agreed: moods as a Gallery filter, colour cycles, following a prepared song that
 plays elsewhere, several strips at once, finding a strip whose IP address changed, and offering the
@@ -57,7 +71,8 @@ plays elsewhere, several strips at once, finding a strip whose IP address change
 The app's log up to 2026-12-21 21:39 shows only Sunrise, Sunset, Twinkle, Waves, Candle and Aurora
 starting. It shows no music, no show and no lost strip. So these need a try:
 
-- [ ] Music from this computer and from the microphone, with each style, and a music look
+- [ ] Music from this computer and from the microphone, with each style, and a music look,
+      including the new colour change options and Vivid/Neon sets
 - [ ] A Beat Saber map, an automatic show, and playing a saved show from the Gallery
 - [ ] Unplugging the strip: the panel and the log say so once, and it recovers by itself
 - [ ] Gallery: each filter, search by colour, Edit, Use with music, and Surprise me with each filter
@@ -108,6 +123,11 @@ An L930 with 50 segments on firmware 1.4.3. L900 and L920 are untested.
 - **The microphone never starts by itself.** A music look does not say what to listen to, and Surprise me
   never changes it.
 - **At most 3 large flashes per second,** applied to the final frames in `music/flash_limit.rs`.
+- **Music colour reactions** apply to the palette before the style renders it, in
+  `music/color_reaction.rs`. Beat colour steps use the visible pulses counted once in
+  `beat_clock.rs`, never going back across prediction switches. Dark segments stay dark. Vivid and
+  Neon are music colour sets only, not scenes; `color_sets()` stays the six old scenes for
+  automatic shows.
 - **What stops when:** ever-changing and over-time scenes stop when the window closes, and the strip keeps
   the last frame. Music and shows go on in the tray, and stopping them brings the earlier lights back.
 - **Words in the interface:** Still, Moving, Ever-changing, Over time. In code and files they are

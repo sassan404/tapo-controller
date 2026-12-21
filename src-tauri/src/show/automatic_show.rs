@@ -272,6 +272,19 @@ mod tests {
     }
 
     #[test]
+    fn automatic_shows_still_use_only_the_six_old_color_sets() {
+        let old_sets = crate::music::color_sets::color_sets();
+        let old_keys: Vec<&str> = old_sets.iter().map(|set| set.key.as_str()).collect();
+        assert_eq!(old_keys, ["disco", "rock", "jazz", "dancing", "electro_dance", "lyric"]);
+        let old_colors: Vec<SegmentState> = old_sets.iter().flat_map(|set| set.colors.iter().map(state)).collect();
+        let analysis = analysis();
+        for variation in 0..4 {
+            let show = show(&analysis, variation);
+            assert!(show.colors.iter().all(|color| old_colors.contains(color)), "variation {variation}");
+        }
+    }
+
+    #[test]
     fn the_show_lasts_the_whole_song_and_follows_the_beats() {
         let analysis = analysis();
         let show = show(&analysis, 1);
