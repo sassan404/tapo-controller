@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use super::beat_clock::BeatClock;
+pub use super::beat_clock::FlashShape;
+pub use super::beat_detection::BeatLine;
 use super::color_reaction::{apply as apply_reaction, corrected_beats_per_color, ColorReaction, ReactionMoment};
 use super::frame::{keep_short_flashes, Frame};
 use super::frame_writer::FrameSource;
@@ -12,6 +14,7 @@ use super::music_styles::{render, MusicStyle, StyleMoment};
 use super::sound_analysis::SoundLevels;
 use super::sound_input::{LiveSound, SoundInput, SoundSource};
 use crate::segments::SegmentState;
+
 
 /// How fast the lights settle in silence and wake up with music.
 const WAKING_SECONDS: f32 = 0.3;
@@ -31,6 +34,7 @@ const LOUDNESS_SECONDS: f32 = 0.5;
 
 fn default_beats_per_color() -> u8 { 1 }
 fn default_color_amount() -> f32 { 0.7 }
+fn default_beats_per_flash() -> u8 { 1 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct MusicSettings {
@@ -50,6 +54,15 @@ pub struct MusicSettings {
     /// From 0 to 1. Higher makes the colors follow the tone or loudness more.
     #[serde(default = "default_color_amount")]
     pub color_amount: f32,
+    /// `None` finds and predicts the beats automatically.
+    #[serde(default)]
+    pub beat_line: Option<BeatLine>,
+    /// `None` keeps the ordinary pulse fade.
+    #[serde(default)]
+    pub flash_shape: Option<FlashShape>,
+    /// 1, 2 or 4 beats between flashes, for Pulse.
+    #[serde(default = "default_beats_per_flash")]
+    pub beats_per_flash: u8,
 }
 
 impl MusicSettings {
@@ -61,8 +74,22 @@ impl MusicSettings {
             strength: finite(self.strength, 0.7),
             beats_per_color: corrected_beats_per_color(self.beats_per_color),
             color_amount: finite(self.color_amount, 0.7),
+            beat_line: self.beat_line.map(BeatLine::corrected),
+            flash_shape: self.flash_shape.map(FlashShape::corrected),
+            beats_per_flash: match self.beats_per_flash {
+                1 | 2 | 4 => self.beats_per_flash,
+                _ => 1,
+            },
             ..self
         }
+    }
+}
+
+
+fn corrected_beats_per_flash(beats_per_flash: u8) -> u8 {
+    match beats_per_flash {
+        1 | 2 | 4 => beats_per_flash,
+        _ => 1,
     }
 }
 
@@ -96,7 +123,7 @@ impl MusicSource {
             presence: 0.0,
             drift: 0.0,
             last_moment: None,
-            silence_seconds: 0.0,
+            silence_seconds: SILENCE_TOLERANCE_SECONDS,
             last_levels: SoundLevels::default(),
             tone_target: 0.0,
             loudness_target: 0.0,
@@ -147,20 +174,28 @@ impl MusicSource {
 
         let drift_speed = CALM_DRIFT_SPEED + LIVELY_DRIFT_SPEED * levels.volume * self.presence;
         let (drift_at_until, presence) = (self.drift + drift_speed * elapsed, self.presence);
-        let tempo = sound.tempo;
+        let tempo = if settings.beat_line.is_some() { None } else { sound.tempo };
         let reaction = settings.color_reaction;
-        let beats_per_color = u64::from(settings.beats_per_color.max(1));
+        let beats_per_color = u64::from(corrected_beats_per_color(settings.beats_per_color));
+        let beats_per_flash = if settings.style == MusicStyle::Pulse {
+            u64::from(corrected_beats_per_flash(settings.beats_per_flash))
+        } else {
+            1
+        };
+        let color_beats = if settings.style == MusicStyle::Pulse { beats_per_color.max(beats_per_flash) } else { beats_per_color };
+        let flash_shape = if settings.style == MusicStyle::Pulse { settings.flash_shape.map(FlashShape::corrected) } else { None };
         let color_amount = settings.color_amount;
         let reaction_target = match reaction {
             ColorReaction::FollowTone => self.tone_target,
             ColorReaction::FollowLoudness => self.loudness_target,
             ColorReaction::Off | ColorReaction::NextColorOnBeat => 0.0,
         };
+        self.clock.start_frame(until);
         let clock = &mut self.clock;
         let colors = keep_short_flashes(from, until, |moment| {
-            let (pulse, pulse_count) = clock.pulse_and_count(moment, tempo);
+            let (pulse, beat_count) = clock.flash_and_count(moment, tempo, beats_per_flash as u32, flash_shape);
             let reacted = apply_reaction(reaction, palette, &ReactionMoment {
-                pulse_steps: pulse_count / beats_per_color,
+                pulse_steps: beat_count / color_beats,
                 target: reaction_target,
                 amount: color_amount * presence,
             });
@@ -210,6 +245,7 @@ mod tests {
     use crate::music::fake_strip::strip_data;
     use crate::music::flash_limit::FlashLimiter;
     use crate::music::sound_analysis::SoundLevels;
+    use crate::music::beat_detection::BeatSounds;
     use serde_json::Value;
 
     const FRAME: Duration = Duration::from_millis(130);
@@ -223,6 +259,9 @@ mod tests {
             color_reaction: ColorReaction::Off,
             beats_per_color: 1,
             color_amount: 0.7,
+            beat_line: None,
+            flash_shape: None,
+            beats_per_flash: 1,
         }
     }
 
@@ -277,7 +316,7 @@ mod tests {
                 presence: 0.0,
                 drift: 0.0,
                 last_moment: None,
-                silence_seconds: 0.0,
+                silence_seconds: SILENCE_TOLERANCE_SECONDS,
                 last_levels: SoundLevels::default(),
                 tone_target: 0.0,
                 loudness_target: 0.0,
@@ -290,6 +329,7 @@ mod tests {
         let beat_count = (seconds * 1.7) as u64;
         LiveSound {
             levels: SoundLevels { volume: 0.7 + 0.3 * (seconds * 13.0).sin() as f32, bass: 0.5, middle: 0.8, high: 0.9 },
+            silent: false,
             above_noise: 1.2,
             beat_count,
             last_beat_at: Some(start + Duration::from_secs_f64(beat_count as f64 / 1.7)),
@@ -306,6 +346,7 @@ mod tests {
         let beat_count = (seconds * 2.0 - 0.1).max(0.0) as u64;
         LiveSound {
             levels: SoundLevels { volume: 0.8, bass: 0.9, middle: 0.5, high: 0.3 },
+            silent: false,
             above_noise: 8.0,
             beat_count,
             last_beat_at: Some(start + Duration::from_secs_f64(beat_count as f64 / 2.0)),
@@ -350,6 +391,7 @@ mod tests {
             } else {
                 LiveSound {
                     levels: SoundLevels { volume: 0.9, bass: 0.5, middle: 0.5, high: 0.5 },
+                    silent: false,
                     ..Default::default()
                 }
             };
@@ -429,6 +471,7 @@ mod tests {
     fn follow_tone_and_loudness_amounts_and_silence() {
         let steady_loud = |_seconds: f64, _: std::time::Instant| LiveSound {
             levels: SoundLevels { volume: 0.8, bass: 0.4, middle: 0.6, high: 0.7 },
+            silent: false,
             tone: 0.9,
             above_noise: 8.0,
             ..Default::default()
@@ -511,10 +554,204 @@ mod tests {
             let beat_count = (seconds * (160.0 / 60.0) - 0.1).max(0.0) as u64;
             LiveSound {
                 levels: SoundLevels { volume: 0.8, bass: 0.8, middle: 0.7, high: 0.6 },
+                silent: false,
                 above_noise: 8.0,
                 beat_count,
                 last_beat_at: Some(start + Duration::from_secs_f64(beat_count as f64 * 60.0 / 160.0)),
                 tempo: (seconds > 2.0).then_some(Tempo { beats_per_minute: 160.0, steady: true }),
+                ..Default::default()
+            }
+        });
+        let start = Instant::now();
+        let mut limiter = FlashLimiter::default();
+        let limited: Vec<(Instant, Vec<SegmentState>)> = frames.into_iter().enumerate()
+            .map(|(number, frame)| {
+                let time = start + FRAME * (number + 1) as u32;
+                let mut segments = frame.segments;
+                limiter.limit(&mut segments, time);
+                (time, segments)
+            })
+            .collect();
+        let flashes = large_flashes_per_second(&limited);
+        assert!(flashes <= 3.0, "{flashes} large flashes per second");
+    }
+
+    fn pulse_settings() -> MusicSettings {
+        let mut pulse = settings(MusicStyle::Pulse);
+        pulse.strength = 0.8;
+        pulse
+    }
+
+    #[test]
+    fn no_sound_before_it_is_heard_or_when_it_cannot_be_opened_keeps_the_lights_calm() {
+        assert!(LiveSound::default().silent);
+        let frame_count = 3_000 / FRAME.as_millis() as usize;
+        let silent = frames_for(pulse_settings(), &palette(), &SoundSource::ThisComputer, frame_count, |_, _| LiveSound::default());
+        assert!(silent.iter().all(|frame| frame.segments.iter().all(|segment| segment[2] == 15)), "it lit up before any sound");
+        let failed = |_, _: std::time::Instant| LiveSound {
+            problem: "The sound input could not be opened".to_string(),
+            ..Default::default()
+        };
+        let microphone_failed = frames_for(pulse_settings(), &palette(), &microphone(), frame_count, failed);
+        assert!(microphone_failed.iter().all(|frame| frame.segments.iter().all(|segment| segment[2] == 15)), "it lit up while unavailable");
+    }
+
+    #[test]
+    fn a_heard_flash_reaches_full_strength_at_any_light_delay() {
+        for delay_milliseconds in [0u64, 100, 200, 500] {
+            let standard_heard_at = std::time::Instant::now() + Duration::from_secs(1);
+            let heard_at = Instant::from_std(standard_heard_at);
+            let until = heard_at + Duration::from_millis(delay_milliseconds);
+            let mut source = MusicSource::new_for_test();
+            let mut whole = pulse_settings();
+            whole.strength = 1.0;
+            let quiet_sound = LiveSound {
+                levels: SoundLevels { volume: 0.8, bass: 0.6, middle: 0.6, high: 0.6 },
+                silent: false,
+                ..Default::default()
+            };
+            let warm_start = heard_at - 11 * FRAME;
+            let mut from = warm_start;
+            for number in 1..=10 {
+                let warm_until = warm_start + FRAME * number;
+                source.frame_from(&quiet_sound, &whole, &palette(), &SoundSource::ThisComputer, from, warm_until);
+                from = warm_until;
+            }
+            let sound = LiveSound {
+                levels: SoundLevels { volume: 0.8, bass: 0.6, middle: 0.6, high: 0.6 },
+                silent: false,
+                beat_count: 1,
+                last_beat_at: Some(standard_heard_at),
+                ..Default::default()
+            };
+            let frame = source.frame_from(&sound, &whole, &palette(), &SoundSource::ThisComputer, from, until);
+            let brightness = frame.segments[0][2];
+            assert!(brightness >= 90, "at {delay_milliseconds} ms delay the flash showed at {brightness}");
+        }
+    }
+
+    #[test]
+    fn my_line_never_uses_the_prediction_even_with_a_steady_tempo() {
+        let mut automatic = pulse_settings();
+        automatic.beat_line = None;
+        let mut manual = pulse_settings();
+        manual.beat_line = Some(BeatLine {
+            threshold: 1.5, shortest_gap_milliseconds: 400, sounds: BeatSounds::All,
+        });
+        let sound_at = |seconds: f64, start: std::time::Instant| {
+            music_with_tempo(seconds.min(2.5), start, |_| true)
+        };
+        let frame_count = 8_000 / FRAME.as_millis() as usize;
+        let count_flashes = |settings: MusicSettings| {
+            let frames = frames_for(settings, &palette(), &SoundSource::ThisComputer, frame_count, sound_at);
+            frames[20..31].windows(2).filter(|pair| pair[1].segments[0][2] >= pair[0].segments[0][2] + 30).count()
+        };
+        let predicted = count_flashes(automatic);
+        let heard_only = count_flashes(manual);
+        assert!(predicted > 0, "automatic did not predict the steady tempo");
+        assert_eq!(heard_only, 0, "My line still flashed {heard_only} predicted beats");
+    }
+
+    #[test]
+    fn pulse_flashes_every_one_two_or_four_beats_for_pulse_only() {
+        for (beats_per_flash, expected_flashes) in [(1u8, 20usize), (2, 10), (4, 5)] {
+            let mut pulse = settings(MusicStyle::Pulse);
+            pulse.beats_per_flash = beats_per_flash;
+            let frames = frames_for(pulse, &palette(), &SoundSource::ThisComputer, 20_000 / FRAME.as_millis() as usize, music);
+            let brightness: Vec<u16> = frames.iter().map(|frame| frame.segments[0][2]).collect();
+            let flashes = brightness[frames.len() / 2..].windows(2).filter(|pair| pair[1] >= pair[0] + 30).count();
+            assert!(flashes.abs_diff(expected_flashes) <= 2, "every {beats_per_flash} beats gave {flashes} flashes instead of {expected_flashes}");
+        }
+
+        let mut one = settings(MusicStyle::Level);
+        one.beats_per_flash = 1;
+        let mut four = one.clone();
+        four.beats_per_flash = 4;
+        let frame_count = 6_000 / FRAME.as_millis() as usize;
+        let plain = frames_for(one, &blocks(), &SoundSource::ThisComputer, frame_count, music);
+        let every_four = frames_for(four, &blocks(), &SoundSource::ThisComputer, frame_count, music);
+        assert_eq!(plain, every_four, "a style other than Pulse should ignore beats per flash");
+    }
+
+    #[test]
+    fn pulse_colors_change_together_with_every_second_or_fourth_beat() {
+        for beats_per_flash in [2u8, 4] {
+            for beats_per_color in [1u8, 2, 4] {
+                let mut pulse = settings(MusicStyle::Pulse);
+                pulse.color_reaction = ColorReaction::NextColorOnBeat;
+                pulse.beats_per_color = beats_per_color;
+                pulse.beats_per_flash = beats_per_flash;
+                pulse.flash_shape = Some(FlashShape { rise_milliseconds: 0, hold_milliseconds: 300, fade_milliseconds: 1000 });
+                let frames = frames_for(pulse, &blocks(), &SoundSource::ThisComputer, 20_000 / FRAME.as_millis() as usize, music);
+                let from = frames.len() / 2;
+                let mut changes: usize = 0;
+                for number in (from + 1)..frames.len() {
+                    if frames[number].segments[0][0] != frames[number - 1].segments[0][0] {
+                        changes += 1;
+                        assert!(frames[number].segments[0][2] > 60, "a color changed without a flash at frame {number}");
+                    }
+                }
+                let expected = 20 / usize::from(beats_per_color.max(beats_per_flash));
+                assert!(changes.abs_diff(expected) <= 2, "every {beats_per_color} colors and {beats_per_flash} flashes changed {changes} instead of {expected}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_custom_flash_shape_rises_holds_and_fades_in_pulse() {
+        let mut shaped = pulse_settings();
+        shaped.strength = 1.0;
+        shaped.flash_shape = Some(FlashShape { rise_milliseconds: 200, hold_milliseconds: 200, fade_milliseconds: 500 });
+        let standard_heard_at = std::time::Instant::now() + Duration::from_secs(1);
+        let heard_at = Instant::from_std(standard_heard_at);
+        let mut source = MusicSource::new_for_test();
+        let quiet_sound = LiveSound {
+            levels: SoundLevels { volume: 0.8, bass: 0.6, middle: 0.6, high: 0.6 },
+            silent: false,
+            ..Default::default()
+        };
+        let sound = LiveSound { beat_count: 1, last_beat_at: Some(standard_heard_at), ..quiet_sound.clone() };
+        let warm_start = heard_at - 11 * FRAME;
+        let mut from = warm_start;
+        for number in 1..=10 {
+            let warm_until = warm_start + FRAME * number;
+            source.frame_from(&quiet_sound, &shaped, &palette(), &SoundSource::ThisComputer, from, warm_until);
+            from = warm_until;
+        }
+        let mut brightness_at = |milliseconds: u64| {
+            let until = heard_at + Duration::from_millis(milliseconds);
+            let brightness = source.frame_from(&sound, &shaped, &palette(), &SoundSource::ThisComputer, from, until).segments[0][2];
+            from = until;
+            brightness
+        };
+        let calm = brightness_at(0);
+        let holding = brightness_at(300);
+        let fading = brightness_at(600);
+        let late = brightness_at(1200);
+        assert!(calm < holding && holding > fading && fading > late, "shape brightness calm {calm}, hold {holding}, fade {fading}, late {late}");
+        assert!(holding > 95 && late < 30, "hold {holding}, late {late}");
+    }
+
+    #[test]
+    fn the_flash_limit_holds_with_my_line_at_full_strength_and_vivid() {
+        let solid = strip_data(true, 0, Value::Null, Value::Null);
+        let vivid = color_palette("vivid", 50, &solid, &[]).unwrap();
+        let mut strong = settings(MusicStyle::Pulse);
+        strong.colors = "vivid".to_string();
+        strong.strength = 1.0;
+        strong.beat_line = Some(BeatLine { threshold: 1.5, shortest_gap_milliseconds: 400, sounds: BeatSounds::All });
+        strong.color_reaction = ColorReaction::NextColorOnBeat;
+        strong.color_amount = 1.0;
+        let frame_count = 20_000 / FRAME.as_millis() as usize;
+        let frames = frames_for(strong, &vivid, &SoundSource::ThisComputer, frame_count, |seconds, start| {
+            let beat_count = (seconds / 0.4 + 0.05) as u64;
+            LiveSound {
+                levels: SoundLevels { volume: 0.8, bass: 0.8, middle: 0.7, high: 0.6 },
+                silent: false,
+                above_noise: 8.0,
+                beat_count,
+                last_beat_at: Some(start + Duration::from_secs_f64(beat_count as f64 * 0.4)),
+                tempo: None,
                 ..Default::default()
             }
         });

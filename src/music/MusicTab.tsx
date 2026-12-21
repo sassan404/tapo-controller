@@ -5,9 +5,13 @@ import { ViewLogsLink } from '../components/ViewLogsLink';
 import { segmentStyle } from '../segmentStyle';
 import type { Scene } from '../useSceneLibrary';
 import { SegmentColor } from '../segmentAnimation';
+import { BeatGraph } from './BeatGraph';
 import { LightDelayCalibration } from './LightDelayCalibration';
 import { stopMusic, useLiveOutput } from './liveOutput';
-import { COLOR_REACTION_LABELS, loadChoices, MusicChoices, musicSettings, rememberChoices, soundSource, STYLE_LABELS } from './musicChoices';
+import {
+  BEAT_SOUND_LABELS, BeatLine, COLOR_REACTION_LABELS, DEFAULT_BEAT_LINE, DEFAULT_FLASH_SHAPE,
+  FlashShape, loadChoices, MusicChoices, musicSettings, rememberChoices, soundSource, STYLE_LABELS,
+} from './musicChoices';
 import { SaveMusicLook } from './SaveMusicLook';
 import { SoundMeter } from './SoundMeter';
 
@@ -36,20 +40,25 @@ function Choice({ label, pressed, onClick, children }: { label: string; pressed:
   );
 }
 
-function Slider({ label, value, onChange, disabled, note }: {
+function Slider({ label, value, onChange, disabled, note, lowest = 0, highest = 100, step = 1, format = number => `${number}%` }: {
   label: string;
   value: number;
   onChange: (value: number) => void;
   disabled?: boolean;
   note?: string;
+  lowest?: number;
+  highest?: number;
+  step?: number;
+  format?: (value: number) => string;
 }) {
   return (
     <label className={`block flex-1 min-w-[140px] ${disabled ? 'opacity-50' : ''}`}>
       <span className="flex items-center justify-between gap-2 mb-2 text-sm text-zinc-400">
         <span>{label}{note && <span className="ml-1 text-xs text-zinc-500">({note})</span>}</span>
-        <span className="font-medium text-violet-400">{value}%</span>
+        <span className="font-medium text-violet-400">{format(value)}</span>
       </span>
-      <input type="range" min="0" max="100" value={value} disabled={disabled} onChange={event => onChange(Number(event.target.value))}
+      <input type="range" min={lowest} max={highest} step={step} value={value} disabled={disabled}
+        onChange={event => onChange(Number(event.target.value))}
         className="w-full disabled:cursor-not-allowed" />
     </label>
   );
@@ -74,6 +83,7 @@ export function MusicTab({ ip, savedScenes, scenes }: {
   }, [builtInSets, savedScenes, scenes, choices.colors]);
   const [microphones, setMicrophones] = useState<Microphone[]>([]);
   const [starting, setStarting] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -101,6 +111,28 @@ export function MusicTab({ ip, savedScenes, scenes }: {
     } else {
       invoke(command, { settings: musicSettings(newChoices) }).catch(report);
     }
+  };
+
+  const setBeatLine = (changed: Partial<BeatLine>) => {
+    const current = choices.beat_line ?? DEFAULT_BEAT_LINE;
+    choose({
+      beat_line: {
+        threshold: changed.threshold ?? current.threshold,
+        shortest_gap_milliseconds: changed.shortest_gap_milliseconds ?? current.shortest_gap_milliseconds,
+        sounds: changed.sounds ?? current.sounds,
+      },
+    });
+  };
+
+  const setFlashShape = (changed: Partial<FlashShape>) => {
+    const current = choices.flash_shape ?? DEFAULT_FLASH_SHAPE;
+    choose({
+      flash_shape: {
+        rise_milliseconds: changed.rise_milliseconds ?? current.rise_milliseconds,
+        hold_milliseconds: changed.hold_milliseconds ?? current.hold_milliseconds,
+        fade_milliseconds: changed.fade_milliseconds ?? current.fade_milliseconds,
+      },
+    });
   };
 
   const start = async (chosen: MusicChoices) => {
@@ -237,6 +269,97 @@ export function MusicTab({ ip, savedScenes, scenes }: {
         {error && <p role="alert" className="text-xs text-red-400 break-words">{error} <ViewLogsLink /></p>}
         {live.activity !== 'music' && live.musicMessage && <p role="status" className="text-xs text-amber-400">{live.musicMessage}</p>}
       </section>
+
+      <details className="bg-zinc-900/50 rounded-xl p-4" onToggle={event => setAdvancedOpen(event.currentTarget.open)}>
+        <summary className="text-sm text-zinc-400 cursor-pointer">Advanced: beats and flashes</summary>
+        <div className="mt-3 space-y-4">
+          {musicPlays ? (
+            <BeatGraph open={advancedOpen} beatLine={choices.beat_line}
+              onThresholdChange={threshold => setBeatLine({ threshold })} />
+          ) : (
+            <p className="text-xs text-zinc-500">The graph appears when the music plays.</p>
+          )}
+
+          <div className={rowClassName}>
+            <span className={labelClassName} id="beat-mode">Beats</span>
+            <div role="group" aria-labelledby="beat-mode" className="flex flex-wrap gap-1">
+              <Choice label="Automatic" pressed={choices.beat_line === null}
+                onClick={() => choose({ beat_line: null })} />
+              <Choice label="My line" pressed={choices.beat_line !== null}
+                onClick={() => choose({ beat_line: choices.beat_line ?? { ...DEFAULT_BEAT_LINE } })} />
+            </div>
+          </div>
+
+          {choices.beat_line && (
+            <>
+              <div className={rowClassName}>
+                <span className={labelClassName} id="beat-listen">Listen for</span>
+                <div role="group" aria-labelledby="beat-listen" className="flex flex-wrap gap-1">
+                  {Object.entries(BEAT_SOUND_LABELS).map(([sounds, label]) => (
+                    <Choice key={sounds} label={label} pressed={choices.beat_line?.sounds === sounds}
+                      onClick={() => setBeatLine({ sounds: sounds as BeatLine['sounds'] })} />
+                  ))}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-4">
+                <Slider label="Shortest gap" value={choices.beat_line.shortest_gap_milliseconds}
+                  lowest={400} highest={2000} step={50} format={value => `${value} ms`}
+                  onChange={shortest_gap_milliseconds => setBeatLine({ shortest_gap_milliseconds })} />
+              </div>
+            </>
+          )}
+
+          <p className="text-xs text-zinc-500">
+            {choices.beat_line === null
+              ? 'The app finds the beats and predicts them when the tempo is steady.'
+              : 'Only hits above your line count. The lights can follow slightly later.'}
+          </p>
+
+          {choices.style === 'pulse' && (
+            <>
+              <div className={rowClassName}>
+                <span className={labelClassName} id="flash-every">Flash</span>
+                <div role="group" aria-labelledby="flash-every" className="flex flex-wrap gap-1">
+                  {([1, 2, 4] as const).map(beats => (
+                    <Choice key={beats} label={`${beats} ${beats === 1 ? 'beat' : 'beats'}`}
+                      pressed={choices.beats_per_flash === beats}
+                      onClick={() => choose({ beats_per_flash: beats })} />
+                  ))}
+                </div>
+              </div>
+              <div className={rowClassName}>
+                <span className={labelClassName} id="flash-shape">Flash shape</span>
+                <div role="group" aria-labelledby="flash-shape" className="flex flex-wrap gap-1">
+                  <Choice label="Automatic" pressed={choices.flash_shape === null}
+                    onClick={() => choose({ flash_shape: null })} />
+                  <Choice label="Custom" pressed={choices.flash_shape !== null}
+                    onClick={() => choose({ flash_shape: choices.flash_shape ?? { ...DEFAULT_FLASH_SHAPE } })} />
+                </div>
+              </div>
+              {choices.flash_shape && (
+                <div className="flex flex-wrap gap-4">
+                  <Slider label="Rise" value={choices.flash_shape.rise_milliseconds}
+                    lowest={0} highest={500} step={50} format={value => `${value} ms`}
+                    onChange={rise_milliseconds => setFlashShape({ rise_milliseconds })} />
+                  <Slider label="Hold" value={choices.flash_shape.hold_milliseconds}
+                    lowest={0} highest={500} step={50} format={value => `${value} ms`}
+                    onChange={hold_milliseconds => setFlashShape({ hold_milliseconds })} />
+                  <Slider label="Fade" value={choices.flash_shape.fade_milliseconds}
+                    lowest={100} highest={2000} step={50} format={value => `${value} ms`}
+                    onChange={fade_milliseconds => setFlashShape({ fade_milliseconds })} />
+                </div>
+              )}
+            </>
+          )}
+
+          {choices.style !== 'pulse' && choices.color_reaction !== 'next_color_on_beat' && (
+            <p className="text-xs text-zinc-500">Beats do not change the lights with this style and color change.</p>
+          )}
+          {choices.sourceKind === 'room' && (
+            <p className="text-xs text-zinc-500">Sensitivity also decides whether the music is heard.</p>
+          )}
+        </div>
+      </details>
 
       <details className="bg-zinc-900/50 rounded-xl p-4">
         <summary className="text-sm text-zinc-400 cursor-pointer">More: light delay, microphone</summary>

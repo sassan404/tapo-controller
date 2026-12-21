@@ -4,7 +4,7 @@ use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 use serde::Serialize;
 
-use super::beat_detection::{BeatDetector, Tempo};
+use super::beat_detection::{BeatDetector, BeatLine, GraphStep, Tempo};
 
 const WINDOW_LENGTH: usize = 1024;
 pub const STEP_LENGTH: usize = 512;
@@ -30,6 +30,15 @@ const MINIMUM_VOLUME_RANGE_SHARE: f32 = 0.3;
 const MINIMUM_TONE_RANGE: f32 = 0.08;
 /// The ends of the logarithmic frequency scale of the tone.
 const LOWEST_TONE_FREQUENCY: f32 = 20.0;
+/// How fast the volume follows louder and quieter sound, before its range is stretched.
+const RISING_VOLUME_SECONDS: f32 = 0.03;
+const FALLING_VOLUME_SECONDS: f32 = 0.25;
+
+/// Smooths one sound level, rising faster than it falls.
+pub fn smooth_level(shown: f32, heard: f32, step_seconds: f32) -> f32 {
+    let seconds = if heard > shown { RISING_VOLUME_SECONDS } else { FALLING_VOLUME_SECONDS };
+    shown + (heard - shown) * (1.0 - (-step_seconds / seconds).exp())
+}
 /// The recent quiet and loud values of one measure.
 struct RecentRange {
     values: VecDeque<f32>,
@@ -70,7 +79,8 @@ impl RecentRange {
     }
 
     /// Stretches a volume between the recent quiet and loud levels. A steady sound stays near 1
-    /// instead of jumping, and silence stays 0.
+    /// instead of jumping, and silence stays 0. The range never shrinks below a share of the
+    /// highest level, measured down from it, so there is no jump where that minimum begins.
     fn stretched_volume(&mut self, value: f32) -> f32 {
         self.push(value);
         if value < SILENCE {
@@ -78,12 +88,8 @@ impl RecentRange {
         }
         let (lowest, highest) = self.bounds();
         let peak = highest.max(SILENCE);
-        let range = highest - lowest;
-        if range >= peak * MINIMUM_VOLUME_RANGE_SHARE {
-            ((value - lowest) / range).clamp(0.0, 1.0)
-        } else {
-            (value / peak).clamp(0.0, 1.0)
-        }
+        let range = (highest - lowest).max(peak * MINIMUM_VOLUME_RANGE_SHARE);
+        ((value - (highest - range)) / range).clamp(0.0, 1.0)
     }
 }
 
@@ -115,6 +121,15 @@ pub struct AnalysisStep {
     pub tone: f32,
     /// How suddenly the sound grew.
     pub onset: f32,
+    /// The growth in the bass, middle and high ranges.
+    #[allow(dead_code)] // for callers that analyze the ranges themselves
+    pub bass_onset: f32,
+    #[allow(dead_code)]
+    pub middle_onset: f32,
+    #[allow(dead_code)]
+    pub high_onset: f32,
+    /// How the graph shows the step one before this one, which is known now.
+    pub graph: GraphStep,
 }
 
 /// Scales a level by the loudest recent one.
@@ -148,7 +163,9 @@ pub struct SoundAnalyzer {
     volume_range: RecentRange,
     tone_range: RecentRange,
     last_tone: f32,
+    smoothed_volume: f32,
     beats: BeatDetector,
+    beat_line: Option<BeatLine>,
     silent_seconds: f64,
     /// The unscaled volume of each step, the newest last.
     recent_volumes: VecDeque<f32>,
@@ -176,13 +193,19 @@ impl SoundAnalyzer {
             volume_range: RecentRange::new(f64::from(step_seconds), RECENT_RANGE_SECONDS),
             tone_range: RecentRange::new(f64::from(step_seconds), RECENT_RANGE_SECONDS),
             last_tone: 0.0,
+            smoothed_volume: 0.0,
             beats: BeatDetector::new(f64::from(step_seconds)),
+            beat_line: None,
             silent_seconds: 0.0,
             recent_volumes: VecDeque::new(),
             noise: f32::MAX,
             noise_growth: NOISE_GROWTH_PER_SECOND.powf(step_seconds),
             recent_above_noise: VecDeque::new(),
         }
+    }
+
+    pub fn set_beat_line(&mut self, beat_line: Option<BeatLine>) {
+        self.beat_line = beat_line;
     }
 
     /// Returns how many samples have been taken, so that the caller can tell their time.
@@ -219,7 +242,10 @@ impl SoundAnalyzer {
         let volume_raw = band_level(bin_width, HIGH_END);
         let unscaled = [volume_raw, band_level(bin_width, BASS_END), band_level(BASS_END, MIDDLE_END), band_level(MIDDLE_END, HIGH_END)];
         let silent = unscaled[0] < SILENCE;
-        let volume = self.volume_range.stretched_volume(if silent { 0.0 } else { unscaled[0] });
+        let step_seconds_f32 = STEP_LENGTH as f32 / self.sample_rate;
+        let raw_volume = if silent { 0.0 } else { unscaled[0] };
+        self.smoothed_volume = smooth_level(self.smoothed_volume, raw_volume, step_seconds_f32);
+        let volume = self.volume_range.stretched_volume(self.smoothed_volume);
         let bass = self.scales[0].scale(unscaled[1]);
         let middle = self.scales[1].scale(unscaled[2]);
         let high = self.scales[2].scale(unscaled[3]);
@@ -246,10 +272,30 @@ impl SoundAnalyzer {
         let onset: f32 = magnitudes.iter().zip(&self.last_magnitudes)
             .map(|(magnitude, last)| (magnitude - last).max(0.0))
             .sum();
+        let mut bass_growth = 0.0f32;
+        let mut middle_growth = 0.0f32;
+        let mut high_growth = 0.0f32;
+        for (bin, (magnitude, last)) in magnitudes.iter().zip(&self.last_magnitudes).enumerate() {
+            let frequency = bin as f32 * bin_width;
+            let growth = (magnitude - last).max(0.0);
+            if (bin_width..BASS_END).contains(&frequency) {
+                bass_growth += growth;
+            } else if (BASS_END..MIDDLE_END).contains(&frequency) {
+                middle_growth += growth;
+            } else if (MIDDLE_END..HIGH_END).contains(&frequency) {
+                high_growth += growth;
+            }
+        }
         self.last_magnitudes = magnitudes;
 
         let seconds = (self.analyzed_sample_count + WINDOW_LENGTH as u64) as f64 / f64::from(self.sample_rate);
-        let is_beat = self.beats.add(if silent { 0.0 } else { onset }, seconds);
+        let growth = if silent {
+            [0.0; 4]
+        } else {
+            [onset, bass_growth, middle_growth, high_growth]
+        };
+        let beat_step = self.beats.add(growth, seconds, self.beat_line);
+        let is_beat = beat_step.is_beat;
         let step_seconds = STEP_LENGTH as f64 / f64::from(self.sample_rate);
         self.silent_seconds = if silent { self.silent_seconds + step_seconds } else { 0.0 };
         if self.silent_seconds >= TEMPO_SILENCE_SECONDS {
@@ -267,6 +313,10 @@ impl SoundAnalyzer {
             loudness: SoundLevels { volume: unscaled[0], bass: unscaled[1], middle: unscaled[2], high: unscaled[3] },
             tone,
             onset: if silent { 0.0 } else { onset },
+            bass_onset: growth[1],
+            middle_onset: growth[2],
+            high_onset: growth[3],
+            graph: beat_step.graph,
         }
     }
 
@@ -288,6 +338,7 @@ impl SoundAnalyzer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::music::beat_detection::BeatSounds;
 
     const SAMPLE_RATE: u32 = 48000;
 
@@ -444,6 +495,72 @@ mod tests {
         let volumes: Vec<f32> = measured.iter().skip(measured.len() / 4).map(|&(_, volume)| volume).collect();
         let range = volumes.iter().copied().fold(f32::MIN, f32::max) - volumes.iter().copied().fold(f32::MAX, f32::min);
         assert!(range < 0.2, "steady noise volume moved over {range}");
+    }
+
+
+    #[test]
+    fn smoothed_and_stretched_volume_uses_most_of_its_range_and_stays_steady() {
+        let varied = sine_wave(440.0, 12.0, |seconds| if (seconds % 1.0) < 0.5 { 0.85 } else { 0.05 });
+        let measured = tones_and_volumes(&varied);
+        let mut volumes: Vec<f32> = measured.iter().skip(measured.len() / 3).map(|&(_, volume)| volume).collect();
+        let low = percentile(&mut volumes, 0.1);
+        let high = percentile(&mut volumes, 0.9);
+        assert!(high > 0.85, "the louder half only reaches {high}");
+        assert!(low < 0.25, "the quieter half only falls to {low}");
+        assert!(high - low > 0.7, "10% to 90% range is only {low} to {high}");
+
+        for steady in [sine_wave(440.0, 8.0, |_| 0.5), clicks(120.0, 0.0, 0.2, 8.0)] {
+            let measured = tones_and_volumes(&steady);
+            let volumes: Vec<f32> = measured.iter().skip(measured.len() / 4).map(|&(_, volume)| volume).collect();
+            let range = volumes.iter().copied().fold(f32::MIN, f32::max) - volumes.iter().copied().fold(f32::MAX, f32::min);
+            assert!(range < 0.15, "a steady sound stayed over {range}");
+        }
+    }
+
+    #[test]
+    fn the_volume_range_has_no_jump_where_the_minimum_begins() {
+        let mut just_below = RecentRange::new(0.01, RECENT_RANGE_SECONDS);
+        just_below.values.extend([1.0, 0.701]);
+        let mut just_above = RecentRange::new(0.01, RECENT_RANGE_SECONDS);
+        just_above.values.extend([1.0, 0.699]);
+        let at_below = just_below.stretched_volume(0.705);
+        let at_above = just_above.stretched_volume(0.705);
+        assert!((at_below - at_above).abs() < 0.02, "{at_below} against {at_above} across the minimum range");
+        // A steady high sound stays near the top instead of jumping between the ends
+        let mut steady = RecentRange::new(0.01, RECENT_RANGE_SECONDS);
+        assert!(steady.stretched_volume(0.98) > 0.9);
+        assert!(steady.stretched_volume(0.99) > 0.9);
+    }
+
+    #[test]
+    fn a_set_beat_line_takes_effect_while_the_analyzer_runs() {
+        let sound = clicks(120.0, 0.6, 0.0, 14.0);
+        let mut analyzer = SoundAnalyzer::new(SAMPLE_RATE);
+        let mut beat_times = Vec::new();
+        let custom = |threshold, shortest_gap_milliseconds| Some(BeatLine {
+            threshold, shortest_gap_milliseconds, sounds: BeatSounds::All,
+        });
+        for (number, piece) in sound.chunks(441).enumerate() {
+            let seconds = (number * 441) as f64 / f64::from(SAMPLE_RATE);
+            if (5.1..5.2).contains(&seconds) {
+                analyzer.set_beat_line(custom(12.0, 2000));
+            }
+            if (9.1..9.2).contains(&seconds) {
+                analyzer.set_beat_line(custom(1.5, 400));
+            }
+            analyzer.push(piece, |step| {
+                if let Some(beat_seconds) = step.beat_seconds {
+                    beat_times.push(beat_seconds);
+                }
+            });
+        }
+        let before = beat_times.iter().filter(|&&time| time < 5.1).count();
+        let during = beat_times.iter().filter(|&&time| time >= 5.2 && time < 9.1).count();
+        let after = beat_times.iter().filter(|&&time| time >= 9.2).count();
+        assert!(before >= 6, "automatic heard {before} beats before the change");
+        assert!(during <= 1, "the high line still heard {during} beats");
+        assert!(during * 3 < before, "the high line did not cut the beats");
+        assert!(after >= 5, "the lower line heard {after} beats after the change");
     }
 
     #[test]

@@ -10,8 +10,41 @@ export const COLOR_REACTION_LABELS = {
   off: 'Off',
 };
 
+export const BEAT_SOUND_LABELS = { all: 'All', bass: 'Bass', middle: 'Middle', high: 'High' };
+
 export type ColorReaction = keyof typeof COLOR_REACTION_LABELS;
+export type BeatSounds = keyof typeof BEAT_SOUND_LABELS;
 export type BeatsPerColor = 1 | 2 | 4;
+export type BeatsPerFlash = 1 | 2 | 4;
+
+export interface BeatLine {
+  /** 1.5 to 12, in steps of 0.1. */
+  threshold: number;
+  /** 400 to 2000 milliseconds. */
+  shortest_gap_milliseconds: number;
+  sounds: BeatSounds;
+}
+
+export interface FlashShape {
+  /** 0 to 500 milliseconds. */
+  rise_milliseconds: number;
+  /** 0 to 500 milliseconds. */
+  hold_milliseconds: number;
+  /** 100 to 2000 milliseconds. */
+  fade_milliseconds: number;
+}
+
+export const DEFAULT_BEAT_LINE: BeatLine = {
+  threshold: 2.0,
+  shortest_gap_milliseconds: 400,
+  sounds: 'all',
+};
+
+export const DEFAULT_FLASH_SHAPE: FlashShape = {
+  rise_milliseconds: 0,
+  hold_milliseconds: 100,
+  fade_milliseconds: 300,
+};
 
 export interface MusicChoices {
   sourceKind: SoundSource['kind'];
@@ -26,6 +59,11 @@ export interface MusicChoices {
   beats_per_color: BeatsPerColor;
   /** 0 to 100. */
   color_amount: number;
+  /** Null finds and predicts the beats automatically. */
+  beat_line: BeatLine | null;
+  /** Null keeps the ordinary pulse fade. */
+  flash_shape: FlashShape | null;
+  beats_per_flash: BeatsPerFlash;
 }
 
 /** As live_music.rs reads them, with sliders from 0 to 1. */
@@ -37,6 +75,9 @@ export interface MusicSettings {
   color_reaction: ColorReaction;
   beats_per_color: number;
   color_amount: number;
+  beat_line: BeatLine | null;
+  flash_shape: FlashShape | null;
+  beats_per_flash: number;
 }
 
 /** Made by music_looks.rs. It leaves out what the app listens to. */
@@ -55,6 +96,7 @@ const CHOICES_KEY = 'music-choices';
 const DEFAULT_CHOICES: MusicChoices = {
   sourceKind: 'this_computer', microphoneId: '', style: 'pulse', colors: 'vivid', sensitivity: 50, strength: 70,
   color_reaction: 'next_color_on_beat', beats_per_color: 1, color_amount: 70,
+  beat_line: null, flash_shape: null, beats_per_flash: 1,
 };
 
 function correctedReaction(reaction: unknown): ColorReaction {
@@ -67,8 +109,47 @@ function correctedBeats(beats: unknown): BeatsPerColor {
   return beats === 1 || beats === 2 || beats === 4 ? beats : 1;
 }
 
+function correctedBeatsPerFlash(beats: unknown): BeatsPerFlash {
+  return beats === 1 || beats === 2 || beats === 4 ? beats : 1;
+}
+
 function correctedAmount(amount: unknown): number {
   return typeof amount === 'number' && Number.isFinite(amount) ? Math.min(100, Math.max(0, Math.round(amount))) : 70;
+}
+
+function correctedMilliseconds(value: unknown, lowest: number, highest: number, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(highest, Math.max(lowest, Math.round(value)))
+    : fallback;
+}
+
+/** Keeps the key order that live_music.rs and JSON text comparisons expect. */
+export function correctedBeatLine(line: unknown): BeatLine | null {
+  if (line === null || line === undefined) return null;
+  if (typeof line !== 'object' || Array.isArray(line)) return null;
+  const fields = line as Record<string, unknown>;
+  const threshold = typeof fields.threshold === 'number' && Number.isFinite(fields.threshold)
+    ? Math.round(Math.min(12, Math.max(1.5, fields.threshold)) * 10) / 10
+    : DEFAULT_BEAT_LINE.threshold;
+  const shortest_gap_milliseconds = correctedMilliseconds(
+    fields.shortest_gap_milliseconds, 400, 2000, DEFAULT_BEAT_LINE.shortest_gap_milliseconds,
+  );
+  const sounds = typeof fields.sounds === 'string' && Object.prototype.hasOwnProperty.call(BEAT_SOUND_LABELS, fields.sounds)
+    ? fields.sounds as BeatSounds
+    : DEFAULT_BEAT_LINE.sounds;
+  return { threshold, shortest_gap_milliseconds, sounds };
+}
+
+/** Keeps the key order that live_music.rs and JSON text comparisons expect. */
+export function correctedFlashShape(shape: unknown): FlashShape | null {
+  if (shape === null || shape === undefined) return null;
+  if (typeof shape !== 'object' || Array.isArray(shape)) return null;
+  const fields = shape as Record<string, unknown>;
+  return {
+    rise_milliseconds: correctedMilliseconds(fields.rise_milliseconds, 0, 500, DEFAULT_FLASH_SHAPE.rise_milliseconds),
+    hold_milliseconds: correctedMilliseconds(fields.hold_milliseconds, 0, 500, DEFAULT_FLASH_SHAPE.hold_milliseconds),
+    fade_milliseconds: correctedMilliseconds(fields.fade_milliseconds, 100, 2000, DEFAULT_FLASH_SHAPE.fade_milliseconds),
+  };
 }
 
 /** What was chosen last, in the Studio or with a look. */
@@ -77,13 +158,21 @@ export function loadChoices(): MusicChoices {
     const stored = JSON.parse(localStorage.getItem(CHOICES_KEY) ?? '{}');
     const merged = { ...DEFAULT_CHOICES, ...stored };
     return {
-      ...merged,
+      sourceKind: merged.sourceKind,
+      microphoneId: merged.microphoneId,
+      style: merged.style,
+      colors: merged.colors,
+      sensitivity: merged.sensitivity,
+      strength: merged.strength,
       color_reaction: correctedReaction(merged.color_reaction),
       beats_per_color: correctedBeats(merged.beats_per_color),
       color_amount: correctedAmount(merged.color_amount),
+      beat_line: correctedBeatLine(merged.beat_line),
+      flash_shape: correctedFlashShape(merged.flash_shape),
+      beats_per_flash: correctedBeatsPerFlash(merged.beats_per_flash),
     };
   } catch {
-    return DEFAULT_CHOICES;
+    return { ...DEFAULT_CHOICES, beat_line: null, flash_shape: null, beats_per_flash: 1 };
   }
 }
 
@@ -95,7 +184,10 @@ export function soundSource({ sourceKind, microphoneId }: MusicChoices): SoundSo
   return sourceKind === 'room' ? { kind: 'room', microphone_id: microphoneId || null } : { kind: 'this_computer' };
 }
 
-export function musicSettings({ style, colors, sensitivity, strength, color_reaction, beats_per_color, color_amount }: MusicChoices): MusicSettings {
+export function musicSettings({
+  style, colors, sensitivity, strength, color_reaction, beats_per_color, color_amount,
+  beat_line, flash_shape, beats_per_flash,
+}: MusicChoices): MusicSettings {
   return {
     style,
     colors,
@@ -104,6 +196,9 @@ export function musicSettings({ style, colors, sensitivity, strength, color_reac
     color_reaction,
     beats_per_color,
     color_amount: color_amount / 100,
+    beat_line: correctedBeatLine(beat_line),
+    flash_shape: correctedFlashShape(flash_shape),
+    beats_per_flash: correctedBeatsPerFlash(beats_per_flash),
   };
 }
 
@@ -118,5 +213,8 @@ export function withLook(choices: MusicChoices, { settings }: MusicLook): MusicC
     color_reaction: correctedReaction(settings.color_reaction),
     beats_per_color: correctedBeats(settings.beats_per_color),
     color_amount: correctedAmount(Math.round(settings.color_amount * 100)),
+    beat_line: correctedBeatLine(settings.beat_line),
+    flash_shape: correctedFlashShape(settings.flash_shape),
+    beats_per_flash: correctedBeatsPerFlash(settings.beats_per_flash),
   };
 }

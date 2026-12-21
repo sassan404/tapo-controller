@@ -76,6 +76,9 @@ fn built_in_looks() -> Vec<SavedMusicLook> {
                 color_reaction,
                 beats_per_color,
                 color_amount,
+                beat_line: None,
+                flash_shape: None,
+                beats_per_flash: 1,
             },
         })
         .collect()
@@ -217,6 +220,8 @@ pub fn delete_music_look(id: String, library: State<'_, MusicLookLibraryState>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::music::beat_clock::FlashShape;
+    use crate::music::beat_detection::{BeatLine, BeatSounds};
     use crate::saved_scenes::tests::TestFolder;
     use crate::scene_settings::SceneSettings;
 
@@ -229,6 +234,9 @@ mod tests {
             color_reaction: ColorReaction::Off,
             beats_per_color: 1,
             color_amount: 0.7,
+            beat_line: None,
+            flash_shape: None,
+            beats_per_flash: 1,
         }
     }
 
@@ -311,6 +319,10 @@ mod tests {
         assert_eq!((smooth_jazz.color_reaction, smooth_jazz.color_amount), (ColorReaction::FollowTone, 0.7));
         let slow_song = by_name("Slow Song");
         assert_eq!((slow_song.color_reaction, slow_song.color_amount), (ColorReaction::FollowLoudness, 0.7));
+        for name in ["Disco Beat", "Dance Floor", "Rock Concert", "Equalizer", "Smooth Jazz", "Slow Song"] {
+            let settings = by_name(name);
+            assert_eq!((settings.beat_line, settings.flash_shape, settings.beats_per_flash), (None, None, 1), "{name}");
+        }
     }
 
     #[test]
@@ -328,11 +340,17 @@ mod tests {
         let old = looks.list(&[]).looks.into_iter().find(|look| look.id == "old").unwrap();
         assert_eq!(old.settings.color_reaction, ColorReaction::Off);
         assert_eq!((old.settings.beats_per_color, old.settings.color_amount), (1, 0.7));
+        assert_eq!((old.settings.beat_line, old.settings.flash_shape, old.settings.beats_per_flash), (None, None, 1));
 
+        let beat_line = BeatLine { threshold: 3.2, shortest_gap_milliseconds: 700, sounds: BeatSounds::Middle };
+        let flash_shape = FlashShape { rise_milliseconds: 120, hold_milliseconds: 250, fade_milliseconds: 650 };
         let new_settings = MusicSettings {
             color_reaction: ColorReaction::FollowTone,
             beats_per_color: 4,
             color_amount: 0.25,
+            beat_line: Some(beat_line),
+            flash_shape: Some(flash_shape),
+            beats_per_flash: 4,
             ..settings("vivid")
         };
         looks.save("New", new_settings.clone()).unwrap();
@@ -343,6 +361,15 @@ mod tests {
         assert_eq!(stored["settings"]["color_reaction"], "follow_tone");
         assert_eq!(stored["settings"]["beats_per_color"], 4);
         assert_eq!(stored["settings"]["color_amount"], 0.25);
+        assert_eq!(stored["settings"]["beat_line"]["threshold"], 3.2);
+        assert_eq!(stored["settings"]["beat_line"]["shortest_gap_milliseconds"], 700);
+        assert_eq!(stored["settings"]["beat_line"]["sounds"], "middle");
+        assert_eq!(stored["settings"]["flash_shape"]["rise_milliseconds"], 120);
+        assert_eq!(stored["settings"]["flash_shape"]["hold_milliseconds"], 250);
+        assert_eq!(stored["settings"]["flash_shape"]["fade_milliseconds"], 650);
+        assert_eq!(stored["settings"]["beats_per_flash"], 4);
+        assert_eq!((saved.settings.beat_line, saved.settings.flash_shape, saved.settings.beats_per_flash),
+            (Some(beat_line), Some(flash_shape), 4));
     }
 
     #[test]
@@ -353,19 +380,36 @@ mod tests {
             color_reaction: ColorReaction::FollowLoudness,
             beats_per_color: 3,
             color_amount: 7.0,
+            beat_line: Some(BeatLine { threshold: 99.0, shortest_gap_milliseconds: 10, sounds: BeatSounds::High }),
+            flash_shape: Some(FlashShape { rise_milliseconds: 999, hold_milliseconds: 999, fade_milliseconds: 50 }),
+            beats_per_flash: 3,
             ..settings("jazz")
         };
         looks.save("Odd", invalid).unwrap();
         let saved = library(&folder).list(&[]).looks.into_iter().find(|look| look.name == "Odd").unwrap();
         assert_eq!((saved.settings.beats_per_color, saved.settings.color_amount), (1, 1.0));
+        assert_eq!(saved.settings.beat_line, Some(BeatLine { threshold: 12.0, shortest_gap_milliseconds: 400, sounds: BeatSounds::High }));
+        assert_eq!(saved.settings.flash_shape, Some(FlashShape { rise_milliseconds: 500, hold_milliseconds: 500, fade_milliseconds: 100 }));
+        assert_eq!(saved.settings.beats_per_flash, 1);
 
         let path = folder.0.join("music_looks.json");
         let mut content: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         content["looks"][0]["settings"]["beats_per_color"] = serde_json::json!(9);
         content["looks"][0]["settings"]["color_amount"] = serde_json::json!(-2.0);
+        content["looks"][0]["settings"]["beats_per_flash"] = serde_json::json!(8);
+        content["looks"][0]["settings"]["beat_line"]["threshold"] = serde_json::json!(-5.0);
+        content["looks"][0]["settings"]["beat_line"]["shortest_gap_milliseconds"] = serde_json::json!(9999);
+        content["looks"][0]["settings"]["beat_line"]["sounds"] = serde_json::json!("bass");
+        content["looks"][0]["settings"]["flash_shape"]["rise_milliseconds"] = serde_json::json!(9999);
+        content["looks"][0]["settings"]["flash_shape"]["hold_milliseconds"] = serde_json::json!(9999);
+        content["looks"][0]["settings"]["flash_shape"]["fade_milliseconds"] = serde_json::json!(5);
         fs::write(&path, serde_json::to_vec(&content).unwrap()).unwrap();
         let read = library(&folder).list(&[]).looks.into_iter().find(|look| look.name == "Odd").unwrap();
         assert_eq!((read.settings.beats_per_color, read.settings.color_amount), (1, 0.0));
+        assert_eq!(read.settings.beat_line, Some(BeatLine { threshold: 1.5, shortest_gap_milliseconds: 2000, sounds: BeatSounds::Bass }));
+        assert_eq!(read.settings.flash_shape, Some(FlashShape { rise_milliseconds: 500, hold_milliseconds: 500, fade_milliseconds: 100 }));
+        assert_eq!(read.settings.beats_per_flash, 1);
+        assert_eq!(BeatLine { threshold: 2.449, shortest_gap_milliseconds: 400, sounds: BeatSounds::All }.corrected().threshold, 2.4);
     }
 
     #[test]

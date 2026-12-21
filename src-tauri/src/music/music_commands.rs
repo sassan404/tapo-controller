@@ -5,7 +5,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri::async_runtime::spawn_blocking;
 use tokio::time::Instant;
 
-use super::beat_detection::Tempo;
+use super::beat_detection::{BeatLine, GraphStep, Tempo};
 use super::click_player::ClickPlayer;
 use super::color_sets::{all_color_sets, palette, ColorSet};
 use super::light_delay::{ClickFlashes, LightDelays, MAXIMUM_LIGHT_DELAY_MILLISECONDS};
@@ -41,6 +41,9 @@ struct SoundEvent {
     beat_count: u64,
     tempo: Option<Tempo>,
     problem: String,
+    /// Every analysis step since the last event.
+    steps: Vec<GraphStep>,
+    step_milliseconds: f32,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +69,7 @@ fn report_sound(app: AppHandle, input: Weak<SoundInput>) {
     tauri::async_runtime::spawn(async move {
         while let Some(input) = input.upgrade() {
             let sound = input.sound.lock().unwrap().clone();
+            let (steps, step_milliseconds) = input.take_steps();
             app.emit("sound-levels", SoundEvent {
                 source: input.source.clone(),
                 levels: sound.levels,
@@ -73,6 +77,8 @@ fn report_sound(app: AppHandle, input: Weak<SoundInput>) {
                 beat_count: sound.beat_count,
                 tempo: sound.tempo,
                 problem: sound.problem,
+                steps,
+                step_milliseconds,
             }).ok();
             drop(input);
             tokio::time::sleep(SOUND_EVENT_INTERVAL).await;
@@ -81,8 +87,8 @@ fn report_sound(app: AppHandle, input: Weak<SoundInput>) {
     });
 }
 
-fn start_input(app: &AppHandle, source: SoundSource) -> Arc<SoundInput> {
-    let input = Arc::new(SoundInput::start(source));
+fn start_input(app: &AppHandle, source: SoundSource, beat_line: Option<BeatLine>) -> Arc<SoundInput> {
+    let input = Arc::new(SoundInput::start_with_beat_line(source, beat_line));
     report_sound(app.clone(), Arc::downgrade(&input));
     input
 }
@@ -123,15 +129,17 @@ pub async fn start_music(
     }
 
     let ip = req.ip.clone();
+    let settings = req.settings.corrected();
     let before = crate::look_history::read_look_of(app.state::<DeviceManager>().inner(), &ip).await;
     let (source_app, session_ip) = (app.clone(), ip.clone());
     let result = start_live_session(&app, &session_ip, OutputLabel::music(), move |started| {
         let saved_scenes = source_app.state::<SceneLibraryState>().0.list().unwrap_or_default();
-        let palette = palette(&req.settings.colors, started.segment_count, &started.earlier_lights, &saved_scenes)?;
+        let palette = palette(&settings.colors, started.segment_count, &started.earlier_lights, &saved_scenes)?;
+        let beat_line = settings.beat_line;
         let choices = Arc::new(Mutex::new(MusicChoices {
-            settings: req.settings,
+            settings,
             palette,
-            input: start_input(&source_app, req.source),
+            input: start_input(&source_app, req.source, beat_line),
         }));
         *source_app.state::<CurrentMusic>().0.lock().unwrap() = Some(PlayingMusic {
             ip: req.ip,
@@ -177,13 +185,16 @@ pub async fn change_music_look(
 }
 
 fn change_playing_music(settings: MusicSettings, current: &CurrentMusic, library: &SceneLibraryState) -> Result<(), String> {
+    let settings = settings.corrected();
     let Some((choices, earlier_lights, segment_count)) = playing_choices(current) else { return Ok(()) };
     let mut choices = choices.lock().unwrap();
     if settings.colors != choices.settings.colors {
         let saved_scenes = library.0.list().unwrap_or_default();
         choices.palette = palette(&settings.colors, segment_count, &earlier_lights, &saved_scenes)?;
     }
+    let beat_line = settings.beat_line;
     choices.settings = settings;
+    choices.input.set_beat_line(beat_line);
     Ok(())
 }
 
@@ -191,7 +202,8 @@ fn change_playing_music(settings: MusicSettings, current: &CurrentMusic, library
 #[tauri::command]
 pub fn change_music_source(source: SoundSource, app: AppHandle, current: State<'_, CurrentMusic>) {
     if let Some((choices, _, _)) = playing_choices(&current) {
-        let input = start_input(&app, source);
+        let beat_line = choices.lock().unwrap().settings.beat_line;
+        let input = start_input(&app, source, beat_line);
         choices.lock().unwrap().input = input;
     }
 }

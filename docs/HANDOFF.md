@@ -1,7 +1,7 @@
 # Handoff
 
-Where the work stands, for whoever continues it. Written on 2026-12-21 at commit `1f9ba0a`,
-with the music reaction improvements uncommitted on top. Rules for working in this repository are
+Where the work stands, for whoever continues it. Written on 2026-12-21 after commit `c7aa199`,
+with step 2 of the music improvements uncommitted on top. Rules for working in this repository are
 in [`AGENTS.md`](../AGENTS.md). What the app does, and where the code is, are in
 [`README.md`](../README.md). This file only has what those two don't.
 
@@ -21,7 +21,7 @@ Update or delete this file when it no longer matches the code. The code is right
    npm run build:frontend
    ```
 
-   At `1f9ba0a` all of these pass, with 293 Rust tests. There are no frontend tests.
+   With step 2 uncommitted all of these pass, with 335 Rust tests. There are no frontend tests.
 
 ## State
 
@@ -31,24 +31,42 @@ Update or delete this file when it no longer matches the code. The code is right
 - The last two commits, `bab9fe7` (logs) and `1f9ba0a` (Gallery filters, search, card menus, Back),
   passed the checks above, but **nobody has reviewed `1f9ba0a` in full** and the user hasn't reported
   trying it.
-- **Uncommitted: step 1 of 4 music improvements.** Colour reactions (`off`, `next_color_on_beat`,
-  `follow_tone`, `follow_loudness`, with beats per colour and amount) in
+- **Committed `c7aa199`: step 1 of 4 music improvements.** Colour reactions (`off`,
+  `next_color_on_beat`, `follow_tone`, `follow_loudness`, with beats per colour and amount) in
   `music/color_reaction.rs`, applied before all styles; beat pulse counting in `beat_clock.rs`;
   stretched live volume and tone in `sound_analysis.rs`; `This computer` ignores the noise check
   and tolerates about 0.5 s of silence, while `Room` keeps both; Vivid and Neon colour sets for
   music only (automatic shows still use the old six); new UI in `MusicTab.tsx`; built-in looks
-  updated. All four checks pass with 314 Rust tests. Steps 2 to 4 (live graph with draggable beat
-  threshold, more frequency bands and effects, rule editor) are **not** built.
-- Nothing from this music work has been tried on the real strip yet.
+  updated. The user tried step 1 on the real strip and reported: **all fine**.
+- **Uncommitted: step 2 of 4 music improvements.** Heard flashes now start at full strength in
+  the first frame that can show them at any light delay, including 500 ms, and still count once
+  when switching between heard and predicted beats in `beat_clock.rs`. Volume is smoothed before
+  being stretched with a minimum 30% range measured from the highest value in
+  `sound_analysis.rs`; `LiveSound::default()` is silent, so the lights stay calm before any sound
+  and when the input cannot be opened. `MusicSettings` and `musicChoices.ts` gained `beat_line`,
+  `flash_shape` and `beats_per_flash`, kept in built-in and saved looks and remembered choices,
+  with old looks loading as automatic/null/null/1. My line detection, per-range growth history
+  for all/bass/middle/high and the shared `SoundInput` beat line live in `beat_detection.rs`,
+  `sound_analysis.rs`, `sound_input.rs` and `music_commands.rs`; predicted beats stay automatic
+  only. Pulse can flash every 1, 2 or 4 beats and use a rise/hold/fade shape with overlapping
+  flashes taking the brighter one, while colours change with pulses; other styles ignore those
+  settings. Live graph steps are buffered beside `LiveSound` and sent every 50 ms with the step
+  length; the new `src/music/BeatGraph.tsx` and the closed "Advanced: beats and flashes" section
+  in `MusicTab.tsx` draw the last 6 seconds, show the automatic dashed line or a draggable solid My
+  line with keyboard/slider support, and remember every setting through looks and Surprise me.
+  All four checks pass with 335 Rust tests. Steps 3 and 4 (16 bands, ripples and other effects, a
+  rule editor) are **not** built.
+- Step 2 has not been tried on the real strip yet.
 
 ## Next steps
 
 In this order, unless the user says otherwise:
 
-1. **Try the new music options on the strip** (checklist in the handoff prompt: Pulse + Vivid
-   colour changes on the beat, all four colour options while playing, Level/Flow movement on a
-   loud song, pause calms down, quiet-room microphone stays calm, older saved look loads), fix what
-   fails, then commit steps by name.
+1. **Have the user try step 2 on the strip**: Automatic with Pulse as before; a song without a
+   steady beat brighter than before; drag the line up/down; Listen for Bass then High; flash
+   every 2 beats with a long fade; quiet and loud songs both move; save a look with My line and
+   start it again; switch This computer -> Room -> This computer and keep the line. Fix what
+   fails, then commit step 2 by name.
 2. **Have the user try what is untested** (list below), and fix what fails.
 3. **Review `1f9ba0a`:** `look_history.rs`, `surprise_generator.rs`, `music/color_sets.rs`,
    `GallerySurprise.tsx`, `LookCard.tsx` and `Gallery.tsx`.
@@ -72,7 +90,8 @@ The app's log up to 2026-12-21 21:39 shows only Sunrise, Sunset, Twinkle, Waves,
 starting. It shows no music, no show and no lost strip. So these need a try:
 
 - [ ] Music from this computer and from the microphone, with each style, and a music look,
-      including the new colour change options and Vivid/Neon sets
+      including the colour change options, Vivid/Neon sets, the live graph and My line, Flash
+      every 2 or 4 beats and custom flash shapes (step 2 is untested on the strip)
 - [ ] A Beat Saber map, an automatic show, and playing a saved show from the Gallery
 - [ ] Unplugging the strip: the panel and the log say so once, and it recovers by itself
 - [ ] Gallery: each filter, search by colour, Edit, Use with music, and Surprise me with each filter
