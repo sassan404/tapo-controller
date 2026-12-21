@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../invoke';
+import { ViewLogsLink } from '../components/ViewLogsLink';
 
 const MAXIMUM_LIGHT_DELAY_MILLISECONDS = 500;
 
@@ -60,7 +61,7 @@ export function LightDelayCalibration({ ip, running, onStart }: {
             onChange={event => change(Number(event.target.value))} className="w-full" />
         </label>
       )}
-      {error && <p role="alert" className="text-xs text-red-400 break-words">{error}</p>}
+      {error && <p role="alert" className="text-xs text-red-400 break-words">{error} <ViewLogsLink /></p>}
     </div>
   );
 }

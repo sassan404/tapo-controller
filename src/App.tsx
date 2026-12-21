@@ -5,9 +5,11 @@ import { MusicTab } from './music/MusicTab';
 import { ShowPlayer } from './music/ShowPlayer';
 import { ChangeError, SegmentStrip, segmentStyle } from './components/SegmentStrip';
 import { TitleBar } from './components/TitleBar';
+import { LogsScreen } from './components/LogsScreen';
+import { ViewLogsLink } from './components/ViewLogsLink';
 import { getStripChanges } from './stripChanges';
 import { Power, Sun, Wifi, Lock, Mail, Loader2, LogOut, Thermometer, Sparkles, Search, Plus, Trash2, RefreshCw, ChevronLeft, Settings } from 'lucide-react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from './invoke';
 import { listen } from '@tauri-apps/api/event';
 import { isEnabled, enable, disable } from '@tauri-apps/plugin-autostart';
 
@@ -44,6 +46,8 @@ export default function App() {
   const [view, setView] = useState<'devices' | 'display' | 'edit' | 'scenes' | 'music' | 'show'>('devices');
   const [showAddDevice, setShowAddDevice] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showLogs, setShowLogs] = useState(false);
+  const [hasUnreadErrors, setHasUnreadErrors] = useState(false);
   const [autoStart, setAutoStart] = useState(false);
 
   // Control state for selected device
@@ -110,6 +114,25 @@ export default function App() {
     // Saved devices connect in the background
     const listening = listen('devices-reconnected', loadDevices);
     return () => { listening.then(stopListening => stopListening()); };
+  }, []);
+
+  // Poll for new errors, and open the Logs screen on the "open-logs" event.
+  useEffect(() => {
+    let stopped = false;
+    const checkErrors = () => {
+      invoke<boolean>('has_unread_errors')
+        .then(has => { if (!stopped) setHasUnreadErrors(has); })
+        .catch(() => {});
+    };
+    checkErrors();
+    const timer = setInterval(checkErrors, 2000);
+    const onOpenLogs = () => setShowLogs(true);
+    window.addEventListener('open-logs', onOpenLogs);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      window.removeEventListener('open-logs', onOpenLogs);
+    };
   }, []);
 
   // Load device info when selected device changes
@@ -283,7 +306,7 @@ export default function App() {
         </p>
       )}
       {reconnects[device.ip]?.error && (
-        <p role="alert" className="mt-2 text-xs text-red-400 break-words">{reconnects[device.ip].error}</p>
+        <p role="alert" className="mt-2 text-xs text-red-400 break-words">{reconnects[device.ip].error} <ViewLogsLink /></p>
       )}
     </>
   );
@@ -352,6 +375,11 @@ export default function App() {
     );
   }
 
+  // Logs screen, reachable from Settings and from any error message.
+  if (showLogs) {
+    return <LogsScreen onBack={() => setShowLogs(false)} />;
+  }
+
   // Login screen
   if (!loggedIn) {
     return (
@@ -381,7 +409,7 @@ export default function App() {
               <span className="text-sm text-zinc-400">Remember me</span>
             </label>
             {warning && <p className="text-amber-400 text-xs">{warning}</p>}
-            {error && <p className="text-red-400 text-xs">{error}</p>}
+            {error && <p className="text-red-400 text-xs">{error} <ViewLogsLink /></p>}
             <button type="submit" disabled={connecting}
               className="w-full py-2.5 bg-violet-600 hover:bg-violet-500 rounded-lg text-sm font-medium disabled:opacity-50 flex items-center justify-center gap-2 transition-colors">
               {connecting ? <><Loader2 size={16} className="animate-spin" /> Signing in...</> : 'Sign In'}
@@ -414,6 +442,15 @@ export default function App() {
                 <div className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${autoStart ? 'translate-x-6' : 'translate-x-0.5'}`} />
               </button>
             </div>
+
+            <button onClick={() => setShowLogs(true)}
+              className="w-full flex items-center justify-between p-3 bg-zinc-900/50 rounded-xl text-left hover:bg-zinc-800 transition-colors">
+              <div>
+                <p className="text-sm font-medium">Logs</p>
+                <p className="text-xs text-zinc-500">See what the app has done, and any failures</p>
+              </div>
+              <ChevronLeft size={16} className="rotate-180 text-zinc-500" />
+            </button>
           </div>
         </div>
       </div>
@@ -483,7 +520,7 @@ export default function App() {
             )}
 
             {warning && <p className="text-amber-400 text-xs">{warning}</p>}
-            {error && <p className="text-red-400 text-xs">{error}</p>}
+            {error && <p className="text-red-400 text-xs">{error} <ViewLogsLink /></p>}
             <button type="submit" disabled={connecting || !deviceIp}
               className="w-full py-2.5 bg-violet-600 hover:bg-violet-500 rounded-lg text-sm font-medium disabled:opacity-50 flex items-center justify-center gap-2">
               {connecting ? <><Loader2 size={16} className="animate-spin" /> Connecting...</> : 'Add Device'}
@@ -516,8 +553,11 @@ export default function App() {
                   <Plus size={16} />
                 </button>
                 <button onClick={() => setShowSettings(true)}
-                  className="p-2 text-zinc-400 hover:text-violet-400 hover:bg-zinc-800 rounded-lg transition-colors" title="Settings">
+                  className="relative p-2 text-zinc-400 hover:text-violet-400 hover:bg-zinc-800 rounded-lg transition-colors" title="Settings">
                   <Settings size={16} />
+                  {hasUnreadErrors && (
+                    <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-violet-500" aria-label="New errors in the logs" />
+                  )}
                 </button>
                 <button onClick={handleLogout}
                   className="p-2 text-zinc-400 hover:text-red-400 hover:bg-zinc-800 rounded-lg transition-colors" title="Logout">

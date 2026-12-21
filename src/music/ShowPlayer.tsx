@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../invoke';
+import { ViewLogsLink } from '../components/ViewLogsLink';
 import { listen } from '@tauri-apps/api/event';
 import { FolderOpen, Music, Pause, Play, Shuffle, Square, Volume2 } from 'lucide-react';
 import { segmentStyle } from '../components/SegmentStrip';
@@ -256,7 +257,7 @@ export function ShowPlayer({ ip }: { ip: string }) {
           </>
         )}
 
-        {error && <p role="alert" className="text-xs text-red-400 break-words">{error}</p>}
+        {error && <p role="alert" className="text-xs text-red-400 break-words">{error} <ViewLogsLink /></p>}
         {!live.running && live.musicMessage && <p role="status" className="text-xs text-amber-400">{live.musicMessage}</p>}
       </section>
       {show && (

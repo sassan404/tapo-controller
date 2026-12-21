@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../invoke';
+import { ViewLogsLink } from '../components/ViewLogsLink';
 import { Hand, Minus, Plus, Redo2, Trash2, Undo2 } from 'lucide-react';
 import { MidiImport } from './MidiImport';
 import { ShowSummary } from './ShowLibrary';
@@ -415,7 +416,7 @@ export function ShowEditor({ version, isPlaying, heardSeconds, onSeek, onSummary
       </div>
 
       <MidiImport colors={show.colors} onAdd={added => change([...moments, ...added], null)} />
-      {error && <p role="alert" className="text-xs text-red-400 break-words">{error}</p>}
+      {error && <p role="alert" className="text-xs text-red-400 break-words">{error} <ViewLogsLink /></p>}
     </section>
   );
 }

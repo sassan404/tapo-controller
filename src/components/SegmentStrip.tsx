@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Palette, Undo2 } from 'lucide-react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../invoke';
 import { AnimatedSegment, animateSegments, canAnimate, SegmentAnimation, SegmentColor } from '../segmentAnimation';
 import { Brush, getStripChanges } from '../stripChanges';
 import { MotionControls } from './MotionControls';
 import { useLiveOutput } from '../music/liveOutput';
+import { ViewLogsLink } from './ViewLogsLink';
 
 interface SegmentView {
   segment_count: number;
@@ -215,7 +216,7 @@ export function ChangeError({ ip }: { ip: string }) {
 
   useEffect(() => changes.subscribe(setChangesState), [changes]);
 
-  return changeError && <p role="alert" className="text-xs text-red-400 break-words">{changeError}</p>;
+  return changeError && <p role="alert" className="text-xs text-red-400 break-words">{changeError} <ViewLogsLink /></p>;
 }
 
 /** Shows the strip's segment colors. Render it with the device's ip as key. */

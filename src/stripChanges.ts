@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from './invoke';
 import type { SceneDescription } from './components/SceneExplanation';
 
 /** Not scaled by the strip's overall brightness. */

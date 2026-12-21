@@ -119,6 +119,17 @@ When a strip no longer knows the session, for example after a power cut, the app
 
 A strip locks itself after too many failed logins. If it refuses a login, the app stops trying that strip and says so. The password may have changed, so sign out and sign in again. The Reconnect button makes one new attempt.
 
+### Logs
+
+The app keeps a short history of its logs on disk, so that a failure can be looked at afterwards without starting the app in a special way.
+
+- **Where:** the app's log folder — `~/Library/Logs/com.bartag.tapo-controller` on macOS, `%LOCALAPPDATA%\com.bartag.tapo-controller\logs` on Windows, and `~/.local/share/com.bartag.tapo-controller/logs` on Linux.
+- **How big:** one file holds at most 2 MB, and the five newest files are kept, so the history never grows past about 10 MB.
+- **What is hidden:** MAC addresses, the strip's device, hardware, firmware and OEM IDs, Wi-Fi names, nicknames, email addresses, passwords and session tokens are replaced with `[hidden]` before anything is written. IP addresses, model names and firmware versions are kept, as they help to find problems.
+- **Detailed logging:** open **Settings → Logs** and switch on **Detailed logging**. It writes the strip's replies, with the private values hidden, and turns itself off after an hour or when the app restarts.
+
+The **Logs** screen shows the newest lines first, can filter errors, warnings or information and search, refreshes by itself while open, and can copy the logs, save a copy, or clear the history.
+
 ### Music
 
 Open a strip and choose the **Music** tab. Everything is preselected, so **Start** works at once:
@@ -217,6 +228,8 @@ tapo-controller/
 │   │   ├── commands.rs    # Tauri command handlers (IPC API)
 │   │   ├── device.rs      # Tapo device abstraction (L900/L920/L930)
 │   │   ├── session.rs     # Renews expired sessions, stops after a refused login
+│   │   ├── logging.rs     # Log history: privacy, repeated-message folding, detailed logging, the plugin setup
+│   │   ├── log_commands.rs # The commands behind the Logs screen
 │   │   ├── scenes.rs      # Lists and starts the built-in scenes
 │   │   ├── segments.rs    # Converts segment data, paints and moves segments
 │   │   ├── live_scenes/   # Live scenes drawn by the app, through the frame output of music/

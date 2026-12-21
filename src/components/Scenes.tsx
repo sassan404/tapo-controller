@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../invoke';
 import { Pencil, Save, Sparkles, Trash2 } from 'lucide-react';
 import { SegmentColor } from '../segmentAnimation';
 import { getStripChanges } from '../stripChanges';
 import { SceneOptions, stopMusic, useLiveOutput } from '../music/liveOutput';
 import { segmentStyle } from './SegmentStrip';
+import { ViewLogsLink } from './ViewLogsLink';
 import { ExplainedScene, LiveColorOption, SceneDescription, SceneExplanation } from './SceneExplanation';
 import { loadSurpriseOptions, SurpriseOptionsPanel } from './SurpriseOptionsPanel';
 
@@ -217,7 +218,7 @@ export function Scenes({ ip }: { ip: string }) {
 
   return (
     <>
-      {loadError && <p role="alert" className="text-xs text-red-400 break-words">Loading the scenes failed: {loadError}</p>}
+      {loadError && <p role="alert" className="text-xs text-red-400 break-words">Loading the scenes failed: {loadError} <ViewLogsLink /></p>}
 
       <section aria-label="Surprise and save" className="space-y-2">
         <div className="grid grid-cols-2 gap-2">
@@ -250,9 +251,9 @@ export function Scenes({ ip }: { ip: string }) {
 
       <section aria-label="My scenes">
         <h2 className="mb-2 text-sm text-zinc-400">My scenes</h2>
-        {libraryError && <p role="alert" className="mb-2 text-xs text-red-400 break-words">{libraryError}</p>}
+        {libraryError && <p role="alert" className="mb-2 text-xs text-red-400 break-words">{libraryError} <ViewLogsLink /></p>}
         {savedLoadError ? (
-          <p role="alert" className="text-xs text-red-400 break-words">{savedLoadError}</p>
+          <p role="alert" className="text-xs text-red-400 break-words">{savedLoadError} <ViewLogsLink /></p>
         ) : savedScenes.length === 0 ? (
           <p className="text-xs text-zinc-500">Nothing saved yet. Set up the lights, then press "Save this look".</p>
         ) : (

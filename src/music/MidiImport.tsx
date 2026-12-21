@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../invoke';
+import { ViewLogsLink } from '../components/ViewLogsLink';
 import { Moment, PART_PRESETS, ShowColor, StripPart } from './showTypes';
 
 interface MidiTrack {
@@ -91,7 +92,7 @@ export function MidiImport({ colors, onAdd }: { colors: ShowColor[]; onAdd: (mom
           </>
         )}
         {added && <p role="status" className="text-xs text-emerald-400">{added}</p>}
-        {error && <p role="alert" className="text-xs text-red-400 break-words">{error}</p>}
+        {error && <p role="alert" className="text-xs text-red-400 break-words">{error} <ViewLogsLink /></p>}
       </div>
     </details>
   );

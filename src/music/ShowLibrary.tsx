@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../invoke';
+import { ViewLogsLink } from '../components/ViewLogsLink';
 import { clock } from './showTypes';
 
 export interface ShowSummary {
@@ -149,7 +150,7 @@ export function ShowLibrary({ openShow, onOpened }: {
           </li>
         ))}
       </ul>
-      {error && <p role="alert" className="text-xs text-red-400 break-words">{error}</p>}
+      {error && <p role="alert" className="text-xs text-red-400 break-words">{error} <ViewLogsLink /></p>}
     </section>
   );
 }

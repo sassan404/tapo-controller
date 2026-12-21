@@ -1,5 +1,6 @@
 use std::time::Duration;
 use serde::Serialize;
+use log::{info, warn};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::frame::Frame;
@@ -80,8 +81,10 @@ pub async fn start_live_session<Source: FrameSource + 'static>(
         }
     };
     emit_status(app, ip).await;
+    info!("Started {}", label.name);
 
     let strip = ConnectedStrip { app: app.clone(), ip: ip.to_string(), output_id: started.id };
+    let label_name = label.name.clone();
     tauri::async_runtime::spawn(async move {
         let (app, ip) = (&strip.app, strip.ip.as_str());
         // A scene of the app is not in step with anything that is heard
@@ -98,9 +101,22 @@ pub async fn start_live_session<Source: FrameSource + 'static>(
 
         if let Some(device) = devices.read().await.get(ip) {
             match end {
-                WriterEnd::Finished => device.live_output.finish_source(device, strip.output_id).await,
-                WriterEnd::Stopped => {}
+                WriterEnd::Finished => {
+                    info!("{} finished", label_name);
+                    device.live_output.finish_source(device, strip.output_id).await
+                }
+                WriterEnd::Stopped => {
+                    // The reason is already known when another change stopped it; the Stop
+                    // button and closing the window leave no message.
+                    let reason = device.live_output.status().message;
+                    if reason.is_empty() {
+                        info!("{} stopped", label_name);
+                    } else {
+                        info!("{}: {}", label_name, reason);
+                    }
+                }
                 WriterEnd::Lost(error) => {
+                    warn!("{} stopped, the strip is unreachable: {}", label_name, error);
                     let message = match kind {
                         OutputKind::Music => format!(
                             "Stopped, because the strip could not be reached, so your earlier lights are not back: {error}"

@@ -20,6 +20,8 @@ mod segments;
 mod session;
 mod music;
 mod show;
+mod logging;
+mod log_commands;
 
 use std::sync::Arc;
 use tauri::{
@@ -28,7 +30,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     WindowEvent,
 };
-use log::info;
+use log::{error, info};
 
 use credentials::LoginState;
 use device::{connect_saved_strips, new_device_manager};
@@ -45,9 +47,11 @@ use saved_scenes::SceneLibrary;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    env_logger::init();
+    let log_detail = logging::LogDetail::new();
+    let error_flag = logging::ErrorFlag::new();
 
     tauri::Builder::default()
+        .plugin(logging::log_plugin(log_detail.until_millis(), error_flag.clone_flag()).build())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -56,6 +60,11 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            logging::install_panic_hook();
+            info!("Tapo Controller {} started on {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS);
+            app.manage(log_detail);
+            app.manage(error_flag);
+
             // Initialize storage with app data dir
             let app_data_dir = app.path().app_data_dir()
                 .expect("Failed to get app data dir");
@@ -97,7 +106,7 @@ pub fn run() {
                         info!("Scheduler started");
                     }
                     Err(e) => {
-                        info!("Failed to start scheduler: {}", e);
+                        error!("Failed to start scheduler: {}", e);
                     }
                 }
 
@@ -147,7 +156,9 @@ pub fn run() {
                             tauri::async_runtime::spawn(async move {
                                 let devices = dm.read().await;
                                 if let Some(device) = devices.values().next() {
-                                    device.turn_on().await.ok();
+                                    if let Err(error) = device.turn_on().await {
+                                        error!("Tray: turn on failed: {error}");
+                                    }
                                 }
                             });
                         }
@@ -156,7 +167,9 @@ pub fn run() {
                             tauri::async_runtime::spawn(async move {
                                 let devices = dm.read().await;
                                 if let Some(device) = devices.values().next() {
-                                    device.turn_off().await.ok();
+                                    if let Err(error) = device.turn_off().await {
+                                        error!("Tray: turn off failed: {error}");
+                                    }
                                 }
                             });
                         }
@@ -170,8 +183,12 @@ pub fn run() {
                             tauri::async_runtime::spawn(async move {
                                 let devices = dm.read().await;
                                 if let Some(device) = devices.values().next() {
-                                    device.turn_on().await.ok();
-                                    device.dim(brightness).await.ok();
+                                    if let Err(error) = device.turn_on().await {
+                                        error!("Tray: turn on failed: {error}");
+                                    }
+                                    if let Err(error) = device.dim(brightness).await {
+                                        error!("Tray: set brightness failed: {error}");
+                                    }
                                 }
                             });
                         }
@@ -283,6 +300,11 @@ pub fn run() {
             show::show_editor_commands::song_waveform,
             show::show_editor_commands::open_midi,
             show::show_editor_commands::midi_moments,
+            log_commands::read_logs,
+            log_commands::set_log_detail,
+            log_commands::has_unread_errors,
+            log_commands::clear_logs,
+            log_commands::save_logs_copy,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

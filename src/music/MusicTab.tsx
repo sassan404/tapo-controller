@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../invoke';
+import { ViewLogsLink } from '../components/ViewLogsLink';
 import { segmentStyle } from '../components/SegmentStrip';
 import { SegmentColor } from '../segmentAnimation';
 import { LightDelayCalibration } from './LightDelayCalibration';
@@ -189,7 +190,7 @@ export function MusicTab({ ip }: { ip: string }) {
             Start
           </button>
         )}
-        {error && <p role="alert" className="text-xs text-red-400 break-words">{error}</p>}
+        {error && <p role="alert" className="text-xs text-red-400 break-words">{error} <ViewLogsLink /></p>}
         {!live.running && live.musicMessage && <p role="status" className="text-xs text-amber-400">{live.musicMessage}</p>}
       </section>
 

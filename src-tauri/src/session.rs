@@ -3,7 +3,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use log::info;
+use log::{info, warn};
 use tapo::TapoResponseError;
 use tokio::sync::{Mutex, RwLock};
 
@@ -73,6 +73,9 @@ pub struct StripState {
     /// Renewing a session does not lock it.
     pub connecting: Mutex<()>,
     login_refused: AtomicBool,
+    /// Why the strip last failed to connect, or `None` once it has connected. Used to log a
+    /// repeated failure once per reason, and again after the strip has connected in between.
+    last_failure_reason: std::sync::Mutex<Option<String>>,
     /// What the interface was last told.
     shown_status: std::sync::Mutex<StripStatus>,
 }
@@ -83,6 +86,7 @@ impl StripState {
             ip: ip.to_string(),
             connecting: Mutex::new(()),
             login_refused: AtomicBool::new(false),
+            last_failure_reason: std::sync::Mutex::new(None),
             shown_status: Default::default(),
         }
     }
@@ -101,8 +105,25 @@ impl StripState {
     pub fn note_failed_login(&self, error: &StripError) {
         if error.kind == ErrorKind::Refused {
             self.login_refused.store(true, Ordering::SeqCst);
-            info!("{} refused the login, no further automatic attempt: {}", self.ip, error.message);
+            warn!("{} refused the login, no further automatic attempt: {}", self.ip, error.message);
         }
+    }
+
+    /// Remembers the reason and returns whether it is new, so the caller logs it once per
+    /// distinct reason, and again after the strip has connected in between.
+    pub fn note_connection_failure(&self, reason: &str) -> bool {
+        let mut last = self.last_failure_reason.lock().unwrap();
+        if last.as_deref() == Some(reason) {
+            return false;
+        }
+        *last = Some(reason.to_string());
+        true
+    }
+
+    /// Clears the last failure reason, and returns whether the strip had failed before, so that
+    /// its return is logged once.
+    pub fn note_connected(&self) -> bool {
+        self.last_failure_reason.lock().unwrap().take().is_some()
     }
 
     /// Returns whether the interface showed something else before.
@@ -397,6 +418,24 @@ mod tests {
         assert!(!strip_state.update_shown_status(StripStatus::default()));
         assert!(strip_state.update_shown_status(connected));
         assert!(!strip_state.update_shown_status(connected));
+    }
+
+    #[test]
+    fn a_connection_failure_is_logged_once_per_reason_and_again_after_connecting() {
+        let strip_state = StripStates::default().get("test strip");
+
+        // The first failure with a reason is logged, repeats of the same reason are not.
+        assert!(strip_state.note_connection_failure("timed out"));
+        assert!(!strip_state.note_connection_failure("timed out"));
+        assert!(!strip_state.note_connection_failure("timed out"));
+
+        // A different reason is logged again.
+        assert!(strip_state.note_connection_failure("no route"));
+
+        // Connecting clears the reason, so the next failure is logged, and the return is told once.
+        assert!(strip_state.note_connected());
+        assert!(!strip_state.note_connected(), "connecting again is not a return");
+        assert!(strip_state.note_connection_failure("timed out"));
     }
 
     #[test]

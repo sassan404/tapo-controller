@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 use tokio::sync::RwLock;
 use serde::{Deserialize, Serialize};
-use log::{debug, info};
+use log::{info, trace, warn};
 use tapo::{
     ApiClient, TapoResponseError,
     requests::{LightingEffectPreset, SegmentEffect, SegmentEffectType},
@@ -85,11 +85,11 @@ fn log_segment_reply<Reply: Serialize>(
 ) -> Result<Option<Reply>, StripError> {
     match reply {
         Ok(reply) => {
-            debug!("{}: {}", call, serde_json::to_string(&reply).unwrap_or_default());
+            trace!("{}: {}", call, serde_json::to_string(&reply).unwrap_or_default());
             Ok(Some(reply))
         }
         Err(error) => {
-            debug!("{} failed: {}", call, error);
+            trace!("{} failed: {}", call, error);
             match error {
                 tapo::Error::Tapo(TapoResponseError::DeviceError { kind: "UNKNOWN_METHOD", .. }) => Ok(None),
                 _ => Err(StripError::with_context(&format!("{} failed", call), error)),
@@ -186,7 +186,7 @@ impl DeviceHandle {
                 }
             }
         };
-        debug!("device info: {}", serde_json::to_string(&device).unwrap_or_default());
+        trace!("device info: {}", serde_json::to_string(&device).unwrap_or_default());
 
         match self {
             DeviceHandle::Rgbic(strip) if model_has_segments(&device.model) => {
@@ -340,7 +340,7 @@ impl TapoDevice {
             let read_at = Instant::now();
             let design = paint_segments(&raw, painted_segments)?;
             let result = handle.write_design(design).await;
-            debug!(
+            trace!(
                 "paint timing: {} ms waiting for the lock, {} ms reading, {} ms writing",
                 (locked_at - requested_at).as_millis(), (read_at - started_at).as_millis(), read_at.elapsed().as_millis(),
             );
@@ -561,12 +561,26 @@ pub async fn connect_saved_strips(app: &tauri::AppHandle) {
         if app.state::<LoginState>().read().await.is_none() {
             return;
         }
-        if let Err(error) = &result {
-            debug!("{} is not connected: {}", saved_device.ip, error);
-        }
 
         let strip_state = app.state::<StripStates>().get(&saved_device.ip);
         let status = StripStatus { connected: result.is_ok(), login_refused: strip_state.login_refused() };
+
+        // Connection changes are logged independently of what the interface was shown, so that a
+        // strip that never connects is logged too. A refused login is logged by note_failed_login.
+        match &result {
+            Ok(_) => {
+                if strip_state.note_connected() {
+                    info!("{} is back", saved_device.ip);
+                }
+            }
+            Err(error) if !strip_state.login_refused() => {
+                if strip_state.note_connection_failure(error) {
+                    warn!("{} can't connect: {}", saved_device.ip, error);
+                }
+            }
+            Err(_) => {}
+        }
+
         if strip_state.update_shown_status(status) {
             app.emit("devices-reconnected", ()).ok();
         }
