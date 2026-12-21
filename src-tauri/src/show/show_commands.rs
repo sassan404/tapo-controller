@@ -16,6 +16,8 @@ use super::map_archive::Limits;
 use super::midi_notes::MidiNotes;
 use super::show_playback::{ShowPlayback, ShowSource, ShownShow};
 use super::song_analysis::{analyze_song, AnalysisControl, SongAnalysis};
+use crate::device::DeviceManager;
+use crate::look_history::LookHistory;
 use crate::music::live_output::OutputLabel;
 use crate::music::live_session::{start_live_session, stop_live_session};
 use crate::segments::SegmentColor;
@@ -309,7 +311,12 @@ pub fn open_show(current: State<'_, CurrentShow>) -> Option<ShowSummary> {
 
 /// Plays the open show on this strip, or goes on after a pause.
 #[tauri::command]
-pub async fn play_show(req: StripRequest, app: AppHandle, current: State<'_, CurrentShow>) -> Result<(), String> {
+pub async fn play_show(
+    req: StripRequest,
+    app: AppHandle,
+    current: State<'_, CurrentShow>,
+    history: State<'_, LookHistory>,
+) -> Result<(), String> {
     let (shown, song, song_kind, start_seconds, volume, playing) = {
         let state = current.0.lock().unwrap();
         let open = state.open.as_ref().ok_or("Open a map or a song first")?;
@@ -323,11 +330,15 @@ pub async fn play_show(req: StripRequest, app: AppHandle, current: State<'_, Cur
         stop_live_session(&app, &playing_ip, "another strip started the show").await;
     }
 
+    let before = crate::look_history::read_look_of(app.state::<DeviceManager>().inner(), &req.ip).await;
     let length_seconds = shown.lock().unwrap().length_seconds;
     let playback = Arc::new(spawn_blocking(move || ShowPlayback::start(song, song_kind, start_seconds, volume, length_seconds))
         .await.map_err(|error| error.to_string())??);
     let source_playback = playback.clone();
     start_live_session(&app, &req.ip, OutputLabel::music(), move |started| Ok(ShowSource::new(source_playback, shown, started.segment_count)), |_| {}).await?;
+    if let Some(look) = before {
+        history.remember(&req.ip, look);
+    }
     // Only now, as starting reads the strip first
     playback.resume();
     if let Some(open) = current.0.lock().unwrap().open.as_mut() {

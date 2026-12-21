@@ -9,6 +9,7 @@ use crate::device::{connect_device, connect_saved_strips, ConnectReason, DeviceM
 use crate::saved_scenes::SceneLibrary;
 use crate::scenes::{saved_scene, scenes, Scene};
 use crate::scene_commands::LastSurprises;
+use crate::look_history::LookHistory;
 use crate::segments::{build_segment_view, PaintedSegment};
 use crate::session::{StripStates, StripStatus};
 use crate::strip_looks::{KnownEffects, NowOnStrip};
@@ -552,42 +553,34 @@ pub async fn device_brightness(
 pub async fn device_color(
     req: ColorRequest,
     devices: State<'_, DeviceManager>,
+    history: State<'_, LookHistory>,
 ) -> Result<SuccessResponse, String> {
     let dm = devices.read().await;
-    let device = if let Some(ref ip) = req.ip {
-        dm.get(ip)
-    } else {
-        dm.values().next()
-    };
-
-    match device {
-        Some(d) => {
-            d.set_color(req.hue as u16, req.saturation as u8).await?;
-            Ok(SuccessResponse { success: true })
-        }
-        None => Err("Not connected to device".to_string()),
+    let ip = req.ip.clone().or_else(|| dm.keys().next().cloned()).ok_or("Not connected to device")?;
+    let device = dm.get(&ip).ok_or("Not connected to device")?;
+    let before = crate::look_history::read_look(device).await;
+    device.set_color(req.hue as u16, req.saturation as u8).await?;
+    if let Some(look) = before {
+        history.remember(&ip, look);
     }
+    Ok(SuccessResponse { success: true })
 }
 
 #[tauri::command]
 pub async fn device_temperature(
     req: TemperatureRequest,
     devices: State<'_, DeviceManager>,
+    history: State<'_, LookHistory>,
 ) -> Result<SuccessResponse, String> {
     let dm = devices.read().await;
-    let device = if let Some(ref ip) = req.ip {
-        dm.get(ip)
-    } else {
-        dm.values().next()
-    };
-
-    match device {
-        Some(d) => {
-            d.set_color_temperature(req.kelvin as u16).await?;
-            Ok(SuccessResponse { success: true })
-        }
-        None => Err("Not connected to device".to_string()),
+    let ip = req.ip.clone().or_else(|| dm.keys().next().cloned()).ok_or("Not connected to device")?;
+    let device = dm.get(&ip).ok_or("Not connected to device")?;
+    let before = crate::look_history::read_look(device).await;
+    device.set_color_temperature(req.kelvin as u16).await?;
+    if let Some(look) = before {
+        history.remember(&ip, look);
     }
+    Ok(SuccessResponse { success: true })
 }
 
 #[tauri::command]

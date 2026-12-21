@@ -16,7 +16,8 @@ use super::sound_analysis::SoundLevels;
 use super::sound_devices::{list_microphones, Microphone};
 use super::sound_input::{SoundInput, SoundSource};
 use crate::commands::{SceneLibraryState, StorageState};
-use crate::device::RawSegmentData;
+use crate::device::{DeviceManager, RawSegmentData};
+use crate::look_history::LookHistory;
 
 const SOUND_EVENT_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -86,6 +87,11 @@ fn start_input(app: &AppHandle, source: SoundSource) -> Arc<SoundInput> {
     input
 }
 
+/// The strip that plays music, if any.
+fn playing_ip(current: &CurrentMusic) -> Option<String> {
+    current.0.lock().unwrap().as_ref().filter(|playing| playing.choices.strong_count() > 0).map(|playing| playing.ip.clone())
+}
+
 /// The choices of the music that plays, if any.
 fn playing_choices(current: &CurrentMusic) -> Option<(Arc<Mutex<MusicChoices>>, RawSegmentData, usize)> {
     let current = current.0.lock().unwrap();
@@ -105,17 +111,21 @@ pub async fn microphones() -> Result<Vec<Microphone>, String> {
 
 /// Starts listening and lights the strip with the music, until it is stopped.
 #[tauri::command]
-pub async fn start_music(req: StartMusicRequest, app: AppHandle) -> Result<(), String> {
+pub async fn start_music(
+    req: StartMusicRequest,
+    app: AppHandle,
+    history: State<'_, LookHistory>,
+) -> Result<(), String> {
     // Only one strip plays music
-    let other_ip = app.state::<CurrentMusic>().0.lock().unwrap().as_ref()
-        .filter(|playing| playing.ip != req.ip && playing.choices.strong_count() > 0)
-        .map(|playing| playing.ip.clone());
+    let other_ip = playing_ip(&app.state::<CurrentMusic>()).filter(|ip| *ip != req.ip);
     if let Some(other_ip) = other_ip {
         stop_live_session(&app, &other_ip, "another strip started music").await;
     }
 
-    let (source_app, ip) = (app.clone(), req.ip.clone());
-    start_live_session(&app, &ip, OutputLabel::music(), move |started| {
+    let ip = req.ip.clone();
+    let before = crate::look_history::read_look_of(app.state::<DeviceManager>().inner(), &ip).await;
+    let (source_app, session_ip) = (app.clone(), ip.clone());
+    let result = start_live_session(&app, &session_ip, OutputLabel::music(), move |started| {
         let saved_scenes = source_app.state::<SceneLibraryState>().0.list().unwrap_or_default();
         let palette = palette(&req.settings.colors, started.segment_count, &started.earlier_lights, &saved_scenes)?;
         let choices = Arc::new(Mutex::new(MusicChoices {
@@ -130,13 +140,44 @@ pub async fn start_music(req: StartMusicRequest, app: AppHandle) -> Result<(), S
             segment_count: started.segment_count,
         });
         Ok(MusicSource::new(choices))
-    }, |_| {}).await
+    }, |_| {}).await;
+    if result.is_ok() {
+        if let Some(look) = before {
+            history.remember(&ip, look);
+        }
+    }
+    result
 }
 
-/// Changes the style, colors or sliders of the music that plays.
+/// Changes the style, colors or sliders of the music that plays. Not async, so that the many
+/// changes of a slider keep their order.
 #[tauri::command]
 pub fn update_music(settings: MusicSettings, current: State<'_, CurrentMusic>, library: State<'_, SceneLibraryState>) -> Result<(), String> {
-    let Some((choices, earlier_lights, segment_count)) = playing_choices(&current) else { return Ok(()) };
+    change_playing_music(settings, &current, &library)
+}
+
+/// Gives the music that plays another look or a surprise, which is a step to go back over.
+#[tauri::command]
+pub async fn change_music_look(
+    settings: MusicSettings,
+    current: State<'_, CurrentMusic>,
+    library: State<'_, SceneLibraryState>,
+    devices: State<'_, DeviceManager>,
+    history: State<'_, LookHistory>,
+) -> Result<(), String> {
+    let before = match playing_ip(&current) {
+        Some(ip) => crate::look_history::read_look_of(&devices, &ip).await.map(|look| (ip, look)),
+        None => None,
+    };
+    change_playing_music(settings, &current, &library)?;
+    if let Some((ip, look)) = before {
+        history.remember(&ip, look);
+    }
+    Ok(())
+}
+
+fn change_playing_music(settings: MusicSettings, current: &CurrentMusic, library: &SceneLibraryState) -> Result<(), String> {
+    let Some((choices, earlier_lights, segment_count)) = playing_choices(current) else { return Ok(()) };
     let mut choices = choices.lock().unwrap();
     if settings.colors != choices.settings.colors {
         let saved_scenes = library.0.list().unwrap_or_default();

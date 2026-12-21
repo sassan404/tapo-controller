@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '../invoke';
-import { ViewLogsLink } from '../components/ViewLogsLink';
+import { SavedCard } from '../components/LookCard';
+import { plainButtonClassName } from '../components/NameForm';
 import { clock, ShowSummary } from './showTypes';
 import { useOverwriteQuestion } from './OverwriteQuestion';
 import { rememberedVolume, sendVolume } from './showVolume';
 
-interface SavedShow {
+export interface SavedShow {
   id: string;
   name: string;
   saved_at: string;
@@ -19,22 +20,17 @@ type OpenedSavedShow = { kind: 'show'; summary: ShowSummary } | { kind: 'song_mi
 
 type NextStep = 'play' | 'edit';
 
-const smallButton = 'px-2.5 py-1 text-xs rounded-lg bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700 disabled:opacity-50';
-
-/** Lists the saved shows, and plays, edits, renames and deletes them. */
-export function SavedShows({ ip, onEdit }: {
-  ip: string;
-  /** Called once the chosen show is open. */
-  onEdit: () => void;
-}) {
+/** The saved shows, and what plays, edits, renames and deletes them. `onEdit` is called once the chosen show is open. */
+export function useSavedShows(ip: string, onEdit: () => void) {
   const [shows, setShows] = useState<SavedShow[]>([]);
-  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
-  const [deleting, setDeleting] = useState('');
   const [missingSong, setMissingSong] = useState<{ id: string; songName: string; next: NextStep } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
 
-  const load = () => invoke<SavedShow[]>('list_saved_shows').then(setShows).catch(listError => setError(String(listError)));
+  const load = () => invoke<SavedShow[]>('list_saved_shows')
+    .then(saved => { setShows(saved); setLoadError(''); })
+    .catch(listError => setLoadError(String(listError)));
 
   const { askFirst, question } = useOverwriteQuestion();
   const isShown = useRef(false);
@@ -44,16 +40,19 @@ export function SavedShows({ ip, onEdit }: {
     return () => { isShown.current = false; };
   }, []);
 
-  const run = async (action: () => Promise<void>) => {
+  /** Tells whether it worked. */
+  const run = async (action: () => Promise<unknown>) => {
     setError('');
     setBusy(true);
     try {
       await action();
+      return true;
     } catch (actionError) {
       setError(String(actionError));
+      return false;
     } finally {
+      await load();
       setBusy(false);
-      load();
     }
   };
 
@@ -75,70 +74,45 @@ export function SavedShows({ ip, onEdit }: {
       await invoke('play_show', { req: { ip } });
     }
   });
-  const openSaved = (id: string, next: NextStep) =>
-    askFirst(() => open(id, next, () => invoke<OpenedSavedShow>('open_saved_show', { id })));
 
-  const rename = () => run(async () => {
-    if (!renaming) return;
-    await invoke('rename_saved_show', { id: renaming.id, name: renaming.name });
-    setRenaming(null);
-  });
-
-  const remove = (id: string) => {
-    if (deleting !== id) {
-      setDeleting(id);
-      return;
-    }
-    setDeleting('');
-    run(() => invoke('delete_saved_show', { id }));
+  return {
+    shows,
+    missingSong,
+    busy,
+    error: error || loadError,
+    /** Asks before a show with unsaved changes is replaced, or null. */
+    question,
+    open: (id: string, next: NextStep) => askFirst(() => open(id, next, () => invoke<OpenedSavedShow>('open_saved_show', { id }))),
+    findSong: (id: string, next: NextStep) => askFirst(() => open(id, next, () => invoke<OpenedSavedShow | null>('find_saved_song', { id }))),
+    rename: (id: string, name: string) => run(() => invoke('rename_saved_show', { id, name })),
+    remove: (id: string) => run(() => invoke('delete_saved_show', { id })),
   };
+}
 
+export function SavedShowCard({ show, savedShows }: { show: SavedShow; savedShows: ReturnType<typeof useSavedShows> }) {
+  const { busy, missingSong, open, findSong, rename, remove } = savedShows;
   return (
-    <section aria-label="Saved shows" className="bg-zinc-900/50 rounded-xl p-4 space-y-3">
-      <h2 className="text-sm text-zinc-400">Saved shows</h2>
-      {question}
-      {shows.length === 0 && <p className="text-xs text-zinc-500">No saved shows yet. Make one under Show in the Studio.</p>}
-      <ul className="space-y-2">
-        {shows.map(show => (
-          <li key={show.id} className="p-2 rounded-lg bg-zinc-900 space-y-1">
-            {renaming?.id === show.id ? (
-              <form onSubmit={event => { event.preventDefault(); rename(); }} className="flex flex-wrap gap-2">
-                <label className="flex-1 min-w-[140px]">
-                  <span className="sr-only">New name</span>
-                  <input autoFocus value={renaming.name} maxLength={100} onChange={event => setRenaming({ id: show.id, name: event.target.value })}
-                    onKeyDown={event => { if (event.key === 'Escape') setRenaming(null); }}
-                    className="w-full px-2 py-1 bg-zinc-950 border border-zinc-800 rounded-lg text-sm text-zinc-200" />
-                </label>
-                <button type="submit" disabled={busy || !renaming.name.trim()} className={smallButton}>Rename</button>
-                <button type="button" onClick={() => setRenaming(null)} className={smallButton}>Cancel</button>
-              </form>
-            ) : (
-              <p className="text-sm font-medium break-words">{show.name}</p>
-            )}
-            <p className="text-xs text-zinc-500 break-words">
-              {show.song_name} · {clock(show.length_seconds)} · {show.moment_count} moments
-              {!show.song_found && <span className="text-amber-400"> · the song has moved</span>}
-            </p>
-            <div className="flex flex-wrap gap-1">
-              <button type="button" disabled={busy} aria-label={`Play ${show.name}`} onClick={() => openSaved(show.id, 'play')} className={smallButton}>Play</button>
-              <button type="button" disabled={busy} aria-label={`Edit ${show.name}`} onClick={() => openSaved(show.id, 'edit')} className={smallButton}>Edit</button>
-              <button type="button" disabled={busy} onClick={() => setRenaming({ id: show.id, name: show.name })} className={smallButton}>Rename</button>
-              <button type="button" disabled={busy} onClick={() => remove(show.id)} onBlur={() => setDeleting('')}
-                className={`${smallButton} ${deleting === show.id ? '!bg-red-600 !text-white' : ''}`}>
-                {deleting === show.id ? 'Really delete?' : 'Delete'}
-              </button>
-            </div>
-            {missingSong?.id === show.id && (
-              <div role="alert" className="text-xs text-amber-400 space-y-1">
-                <p>{missingSong.songName} is no longer where it was saved. Show the app where it is now.</p>
-                <button type="button" disabled={busy} className={smallButton}
-                  onClick={() => askFirst(() => open(show.id, missingSong.next, () => invoke<OpenedSavedShow | null>('find_saved_song', { id: show.id })))}>Find the song</button>
-              </div>
-            )}
-          </li>
-        ))}
-      </ul>
-      {error && <p role="alert" className="text-xs text-red-400 break-words">{error} <ViewLogsLink /></p>}
-    </section>
+    <div className="space-y-2">
+      {/* Shows can share a name */}
+      <SavedCard kind="show" id={show.id} name={show.name} savedItems={[]} busy={busy}
+        actions={[{ label: 'Edit', onSelect: () => open(show.id, 'edit'), disabled: busy }]}
+        deletingNote="The song stays where it is."
+        onRename={name => rename(show.id, name)} onDelete={() => remove(show.id)}>
+        <button type="button" disabled={busy} aria-label={`Play ${show.name}`} onClick={() => open(show.id, 'play')}
+          className="w-full p-3 space-y-1 text-left text-sm rounded-lg bg-zinc-900/50 text-zinc-300 transition-colors break-words enabled:hover:bg-zinc-800 disabled:opacity-50">
+          <span className="block pr-7">{show.name}</span>
+          <span className="block text-xs text-zinc-500">
+            Show · {show.song_name} · {clock(show.length_seconds)} · {show.moment_count} moments
+            {!show.song_found && <span className="text-amber-400"> · the song has moved</span>}
+          </span>
+        </button>
+      </SavedCard>
+      {missingSong?.id === show.id && (
+        <div role="alert" className="text-xs text-amber-400 space-y-1 break-words">
+          <p>{missingSong.songName} is no longer where it was saved. Show the app where it is now.</p>
+          <button type="button" disabled={busy} onClick={() => findSong(show.id, missingSong.next)} className={plainButtonClassName}>Find the song</button>
+        </div>
+      )}
+    </div>
   );
 }

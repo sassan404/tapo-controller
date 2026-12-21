@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::commands::SceneLibraryState;
 use crate::device::DeviceManager;
+use crate::look_history::LookHistory;
 use crate::evolving_scenes::evolution::EvolvingSettings;
 use crate::evolving_scenes::evolving_scene_list::{EvolvingScene, EVOLVING_SCENE_KEY_PREFIX};
 use crate::live_scenes::live_scene_list::{LiveScene, LIVE_SCENE_KEY_PREFIX};
@@ -19,7 +20,7 @@ use crate::scenes::{live_scene_colors, saved_scene, Scene, SceneChoice, SURPRISE
 use crate::segments::{read_look, running_segment_effect_rule};
 use crate::segments::SegmentColor;
 use crate::scene_descriptions::colors_of;
-use crate::surprise_generator::{surprise_colors, surprise_scene, SurpriseOptions};
+use crate::surprise_generator::{surprise_colors, surprise_scene_of_kind, SurpriseKind, SurpriseOptions};
 
 /// The last surprise of each strip, by its IP, so that saving keeps how it was made.
 #[derive(Default)]
@@ -40,6 +41,14 @@ pub struct StartSceneRequest {
     options: SceneOptions,
     #[serde(default)]
     surprise: SurpriseOptions,
+    /// For a surprise, the kind that the Gallery filter asks for.
+    #[serde(default)]
+    kind: SurpriseKind,
+    ip: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct GoBackRequest {
     ip: Option<String>,
 }
 
@@ -88,27 +97,56 @@ pub async fn start_scene(
     devices: State<'_, DeviceManager>,
     library: State<'_, SceneLibraryState>,
     last_surprises: State<'_, LastSurprises>,
+    history: State<'_, LookHistory>,
 ) -> Result<(), String> {
     let ip = requested_ip(&devices, req.ip).await?;
-    let start = if req.key == SURPRISE_KEY {
-        let settings = surprise_scene(Uuid::new_v4().as_bytes(), &req.surprise);
+    let before = crate::look_history::read_look_of(&devices, &ip).await;
+    let result = if req.key == SURPRISE_KEY {
+        let settings = surprise_scene_of_kind(Uuid::new_v4().as_bytes(), &req.surprise, req.kind);
         last_surprises.0.lock().unwrap().insert(ip.clone(), settings.clone());
-        SceneStart { key: req.key, id: SURPRISE_ID.to_string(), name: SURPRISE_NAME.to_string(), options: SceneOptions::default(), settings }
+        let start = SceneStart {
+            key: req.key, id: SURPRISE_ID.to_string(), name: SURPRISE_NAME.to_string(),
+            options: SceneOptions::default(), settings,
+        };
+        start_scene_settings(&app, &ip, start).await
     } else if let Some(id) = req.key.strip_prefix(SAVED_SCENE_KEY_PREFIX) {
         let saved = library.0.load(id)?;
-        SceneStart { key: req.key.clone(), id: saved.strip_id(), name: saved.name, options: SceneOptions::default(), settings: saved.settings }
+        let start = SceneStart {
+            key: req.key.clone(), id: saved.strip_id(), name: saved.name,
+            options: SceneOptions::default(), settings: saved.settings,
+        };
+        start_scene_settings(&app, &ip, start).await
     } else if req.key.starts_with(LIVE_SCENE_KEY_PREFIX) {
         let scene = LiveScene::from_key(&req.key).ok_or_else(|| format!("Unknown scene: {}", req.key))?;
-        live_scene_start(scene, &req.options)
+        start_scene_settings(&app, &ip, live_scene_start(scene, &req.options)).await
     } else if req.key.starts_with(EVOLVING_SCENE_KEY_PREFIX) {
         let scene = EvolvingScene::from_key(&req.key).ok_or_else(|| format!("Unknown scene: {}", req.key))?;
-        evolving_scene_start(scene, &req.options)
+        start_scene_settings(&app, &ip, evolving_scene_start(scene, &req.options)).await
     } else {
         let connected_devices = devices.read().await;
         let device = connected_devices.get(&ip).ok_or("Not connected to device")?;
-        return device.start_scene(&SceneChoice::Listed(req.key)).await;
+        device.start_scene(&SceneChoice::Listed(req.key)).await
     };
-    start_scene_settings(&app, &ip, start).await
+    if result.is_ok() {
+        if let Some(look) = before {
+            history.remember(&ip, look);
+        }
+    }
+    result
+}
+
+/// Brings back the look before the last scene, surprise, music look, show, color or white. Returns
+/// what the user should know about it, if anything.
+#[tauri::command]
+pub async fn go_back(
+    req: GoBackRequest,
+    devices: State<'_, DeviceManager>,
+    history: State<'_, LookHistory>,
+) -> Result<Option<String>, String> {
+    let ip = requested_ip(&devices, req.ip).await?;
+    let connected_devices = devices.read().await;
+    let device = connected_devices.get(&ip).ok_or("Not connected to device")?;
+    device.go_back(&history, &ip).await
 }
 
 /// Invents one color for each segment, which the interface paints like a stroke. Changes nothing itself.

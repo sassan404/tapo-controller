@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { ChevronDown, Mic, Power, Save, SlidersHorizontal, Square, Sun } from 'lucide-react';
+import { ChevronDown, Mic, Power, Save, SlidersHorizontal, Square, Sun, Undo2 } from 'lucide-react';
 import { invoke } from '../invoke';
 import { stopMusic } from '../music/liveOutput';
 import { changeWord } from '../sceneDescriptions';
@@ -55,12 +55,13 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTo
   const [openSection, setOpenSection] = useState<'adjust' | 'save' | null>(null);
   const [actionError, setActionError] = useState('');
   const [savedName, setSavedName] = useState('');
+  const [backNote, setBackNote] = useState('');
   const stopMessage = useStopMessage(reading);
   const saveButton = useRef<HTMLButtonElement>(null);
   const bodyId = useId();
   const messageId = useId();
 
-  useEffect(() => { if (changesState.busy) { setActionError(''); setSavedName(''); } }, [changesState.busy]);
+  useEffect(() => { if (changesState.busy) { setActionError(''); setSavedName(''); setBackNote(''); } }, [changesState.busy]);
 
   const isLine = layout === 'line';
   const isOpen = !isLine || isKeptOpen;
@@ -84,6 +85,10 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTo
       setActionError(`Stopping failed: ${error}`);
     }
   };
+  const goBack = async () => {
+    const note = await reading.changes.goBack();
+    setBackNote(note ?? '');
+  };
   const closeSave = () => {
     setOpenSection(null);
     saveButton.current?.focus();
@@ -103,11 +108,11 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTo
   const dimmedClassName = condition ? 'opacity-30' : '';
   const error = changesState.changeError || actionError;
   const isStarting = changesState.busy && changesState.unconfirmedScene !== null;
-  const news = stopMessage || (savedName && `Saved as "${savedName}" in the Gallery.`);
+  const news = backNote || stopMessage || (savedName && `Saved as "${savedName}" in the Gallery.`);
   const hint = isStarting ? 'Starting the scene…' : limitation;
 
   // In place of the strip, as another row would move the segments that are being painted
-  const showsErrorInLine = !isOpen && error !== '';
+  const showsMessageInLine = !isOpen && (error !== '' || backNote !== '');
   const errorText = error && <p role="alert" className="text-red-400 break-words">{error} <ViewLogsLink /></p>;
   const adjustAndSave = (
     <>
@@ -133,15 +138,23 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTo
         </h2>
         {isLine && (
           <button type="button" aria-expanded={isOpen} aria-controls={bodyId} onClick={toggleOpen}
-            className={`flex min-w-0 h-full items-center gap-2 text-left rounded-lg hover:bg-zinc-800/60 ${showsErrorInLine ? 'max-w-[45%]' : 'flex-1'}`}>
+            className={`flex min-w-0 h-full items-center gap-2 text-left rounded-lg hover:bg-zinc-800/60 ${showsMessageInLine ? 'shrink-0' : 'flex-1'}`}>
             <ChevronDown aria-hidden="true" size={16} className={`shrink-0 text-zinc-400 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
-            {!isOpen && !showsErrorInLine && <LiveStrip segments={segments} animation={animation} className={`flex-1 min-w-[60px] h-4 ${dimmedClassName}`} />}
+            {!isOpen && !showsMessageInLine && <LiveStrip segments={segments} animation={animation} className={`flex-1 min-w-[24px] h-4 ${dimmedClassName}`} />}
             {live.uses_microphone && <Mic aria-label="Microphone on" size={14} className="shrink-0 text-red-400" />}
-            <span className={`truncate text-sm font-medium ${showsErrorInLine || isOpen ? 'flex-1' : 'max-w-[45%] shrink-0'}`}>{name}</span>
+            <span className={showsMessageInLine ? 'sr-only' : `truncate text-sm font-medium ${isOpen ? 'flex-1' : 'max-w-[45%] shrink-0'}`}>{name}</span>
           </button>
         )}
-        {showsErrorInLine && <div className="flex-1 min-w-0 max-h-8 overflow-y-auto text-xs leading-4">{errorText}</div>}
+        {showsMessageInLine && (
+          <div className="flex-1 min-w-0 max-h-8 overflow-y-auto text-xs leading-4 text-zinc-400">{errorText || <p role="status">{backNote}</p>}</div>
+        )}
         {layout === 'top' && adjustAndSave}
+        {changesState.hasSegments !== false && (
+          <button type="button" onClick={goBack} disabled={changesState.busy} aria-label="Back to the previous look" title="Back to the previous look"
+            className={`${plainButtonClassName} shrink-0`}>
+            <Undo2 aria-hidden="true" size={14} /> {!isLine && 'Back'}
+          </button>
+        )}
         {live.running && (
           <button type="button" onClick={stop} className={`${plainButtonClassName} shrink-0`}>
             <Square size={14} /> Stop

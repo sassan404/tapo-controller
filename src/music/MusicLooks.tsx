@@ -1,12 +1,10 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '../invoke';
-import { LookButton, SavedCard } from '../components/LookCard';
-import { ViewLogsLink } from '../components/ViewLogsLink';
-import type { StripReading } from '../stripReading';
-import { loadChoices, MusicLook, musicSettings, rememberChoices, soundSource, STYLE_LABELS, withLook } from './musicChoices';
+import { LookButton, MenuCard, SavedCard } from '../components/LookCard';
+import { loadChoices, MusicChoices, MusicLook, musicSettings, rememberChoices, soundSource, STYLE_LABELS, withLook } from './musicChoices';
 
-/** Starts music with a ready-made or saved look, or changes the music that plays. */
-export function MusicLooks({ ip, live }: { ip: string; live: StripReading['live'] }) {
+/** The music looks, and what starts them or changes the music that plays. */
+export function useMusicLooks(ip: string, musicPlays: boolean) {
   const [looks, setLooks] = useState<MusicLook[]>([]);
   const [choices, setChoices] = useState(loadChoices);
   const [busy, setBusy] = useState(false);
@@ -19,14 +17,12 @@ export function MusicLooks({ ip, live }: { ip: string; live: StripReading['live'
 
   useEffect(() => { load(); }, []);
 
-  const musicPlays = live.activity === 'music';
-  const start = async (look: MusicLook) => {
+  const play = async (newChoices: MusicChoices) => {
     setError('');
-    const newChoices = withLook(choices, look);
     const settings = musicSettings(newChoices);
     try {
       // Playing music goes on listening to what it listens to
-      if (musicPlays) await invoke('update_music', { settings });
+      if (musicPlays) await invoke('change_music_look', { settings });
       else await invoke('start_music', { req: { ip, source: soundSource(newChoices), settings } });
       rememberChoices(newChoices);
       setChoices(newChoices);
@@ -35,45 +31,55 @@ export function MusicLooks({ ip, live }: { ip: string; live: StripReading['live'
     }
   };
 
-  const change = async (command: string, request: Record<string, unknown>) => {
-    setError('');
-    setBusy(true);
-    try {
-      await invoke(command, request);
-      return true;
-    } catch (changeError) {
-      setError(String(changeError));
-      return false;
-    } finally {
-      await load();
-      setBusy(false);
-    }
+  return {
+    looks,
+    choices,
+    busy,
+    loadProblem,
+    error,
+    start: (look: MusicLook) => play(withLook(choices, look)),
+    /** Picks another style and the colors of another scene, and keeps the sliders. */
+    surprise: (colorKeys: string[]) => {
+      const pick = <Item,>(items: Item[]) => items[Math.floor(Math.random() * items.length)];
+      const styles = (Object.keys(STYLE_LABELS) as MusicChoices['style'][]).filter(style => style !== choices.style);
+      return play({ ...choices, style: pick(styles), colors: pick(colorKeys.filter(key => key !== choices.colors)) });
+    },
+    isPlaying: (look: MusicLook) => musicPlays && JSON.stringify(withLook(choices, look)) === JSON.stringify(choices),
+    /** Renames or deletes a look, and tells whether it worked. */
+    change: async (command: 'rename_music_look' | 'delete_music_look', request: Record<string, unknown>) => {
+      setError('');
+      setBusy(true);
+      try {
+        await invoke(command, request);
+        return true;
+      } catch (changeError) {
+        setError(String(changeError));
+        return false;
+      } finally {
+        await load();
+        setBusy(false);
+      }
+    },
   };
+}
 
-  const lookButton = (look: MusicLook) => (
-    <LookButton name={look.name} word={STYLE_LABELS[look.settings.style]} colors={look.colors} onStart={() => start(look)}
-      isMarked={musicPlays && JSON.stringify(withLook(choices, look)) === JSON.stringify(choices)} />
+export function MusicLookCard({ look, musicLooks, onEdit }: {
+  look: MusicLook;
+  musicLooks: ReturnType<typeof useMusicLooks>;
+  onEdit: () => void;
+}) {
+  const { looks, busy, start, isPlaying, change } = musicLooks;
+  const actions = [{ label: 'Edit', onSelect: onEdit }];
+  const button = (
+    <LookButton name={look.name} word={STYLE_LABELS[look.settings.style]} colors={look.colors} onStart={() => start(look)} isMarked={isPlaying(look)} />
   );
-
+  if (look.is_built_in) return <MenuCard name={look.name} actions={actions}>{button}</MenuCard>;
   return (
-    <section aria-label="Music looks">
-      <h2 className="mb-1 text-sm text-zinc-400">Music looks</h2>
-      <p className="mb-2 text-xs text-zinc-500">
-        {choices.sourceKind === 'room' ? 'They listen to the room with the microphone.' : 'They follow what this computer plays.'} You can
-        change that, and save your own looks, under Music in the Studio.
-      </p>
-      {loadProblem && <p role="alert" className="mb-2 text-xs text-red-400 break-words">{loadProblem} <ViewLogsLink /></p>}
-      {error && <p role="alert" className="mb-2 text-xs text-red-400 break-words">{error} <ViewLogsLink /></p>}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-        {looks.map(look => (look.is_built_in ? <div key={look.id}>{lookButton(look)}</div> : (
-          <SavedCard key={look.id} kind="music look" id={look.id} name={look.name} savedItems={looks} busy={busy}
-            deletingNote="Playing music goes on."
-            onRename={name => change('rename_music_look', { id: look.id, name })}
-            onDelete={() => change('delete_music_look', { id: look.id })}>
-            {lookButton(look)}
-          </SavedCard>
-        )))}
-      </div>
-    </section>
+    <SavedCard kind="music look" id={look.id} name={look.name} savedItems={looks} busy={busy} actions={actions}
+      deletingNote="Playing music goes on."
+      onRename={name => change('rename_music_look', { id: look.id, name })}
+      onDelete={() => change('delete_music_look', { id: look.id })}>
+      {button}
+    </SavedCard>
   );
 }

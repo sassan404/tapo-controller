@@ -24,6 +24,7 @@ const WHOLE_STRIP_ACTIONS = {
   device_temperature: 'Changing the white',
   start_painting: 'Starting to paint',
   start_scene: 'Starting the scene',
+  go_back: 'Going back',
 };
 
 function isSameColor(first: Brush, second: Brush) {
@@ -164,10 +165,16 @@ class StripChanges {
   }
 
   /** For changes that replace every painted segment. Returns whether the change worked. */
-  async sendWholeStripChange(
-    command: keyof typeof WHOLE_STRIP_ACTIONS,
-    request: Record<string, unknown>,
-  ) {
+  async sendWholeStripChange(command: keyof typeof WHOLE_STRIP_ACTIONS, request: Record<string, unknown>) {
+    return (await this.requestWholeStripChange(command, request)) !== null;
+  }
+
+  /** Brings back the look before the last change. Returns what the user should know about it. */
+  async goBack() {
+    return (await this.requestWholeStripChange<string | null>('go_back', {}))?.reply ?? null;
+  }
+
+  private async requestWholeStripChange<Reply>(command: keyof typeof WHOLE_STRIP_ACTIONS, request: Record<string, unknown>) {
     this.wholeStripRequestCount += 1;
     this.changedSinceRead = true;
     this.readDesign = null;
@@ -175,11 +182,10 @@ class StripChanges {
     try {
       // Setting the brightness turns the strip on, so it must not follow a power off
       if (command === 'device_power') await this.brightnessRequests;
-      await invoke(command, { req: { ...request, ip: this.ip } });
-      return true;
+      return { reply: await invoke<Reply>(command, { req: { ...request, ip: this.ip } }) };
     } catch (error) {
       this.reportFailure(WHOLE_STRIP_ACTIONS[command], error);
-      return false;
+      return null;
     } finally {
       this.wholeStripRequestCount -= 1;
       this.publish();

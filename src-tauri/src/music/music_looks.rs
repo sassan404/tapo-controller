@@ -7,13 +7,13 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
-use super::color_sets::{color_sets, STRIP_COLORS};
+use super::color_sets::{color_sets, scene_colors, STRIP_COLORS};
 use super::live_music::MusicSettings;
 use super::music_styles::MusicStyle;
 use crate::commands::SceneLibraryState;
 use crate::saved_files::{valid_name, write_safely};
 use crate::saved_scenes::{SavedScene, SAVED_SCENE_KEY_PREFIX};
-use crate::scene_descriptions::colors_of;
+use crate::scene_descriptions::{color_names, colors_of};
 use crate::segments::SegmentColor;
 
 const FILE_VERSION: u32 = 1;
@@ -40,6 +40,8 @@ pub struct MusicLook {
     settings: MusicSettings,
     /// Empty for the colors on the strip, which are known only when the music starts.
     colors: Vec<SegmentColor>,
+    /// The names of the colors, for the search in the Gallery.
+    color_names: Vec<String>,
     is_built_in: bool,
 }
 
@@ -80,9 +82,10 @@ fn shown_colors(key: &str, saved_scenes: &[SavedScene]) -> Vec<SegmentColor> {
     if let Some(scene) = saved_scene {
         return colors_of(&scene.settings.main_colors());
     }
-    let mut sets = color_sets();
-    let index = sets.iter().position(|set| set.key == key).unwrap_or(0);
-    sets.swap_remove(index).colors
+    if let Some(colors) = scene_colors(key) {
+        return colors;
+    }
+    color_sets().remove(0).colors
 }
 
 /// The looks that the user saved, in one file of the app's own.
@@ -134,9 +137,12 @@ impl MusicLookLibrary {
             Ok(saved) => (saved, None),
             Err(problem) => (Vec::new(), Some(problem)),
         };
-        let shown = |look: SavedMusicLook, is_built_in| MusicLook {
-            colors: shown_colors(&look.settings.colors, saved_scenes),
-            id: look.id, name: look.name, settings: look.settings, is_built_in,
+        let shown = |look: SavedMusicLook, is_built_in| {
+            let colors = shown_colors(&look.settings.colors, saved_scenes);
+            MusicLook {
+                color_names: color_names(&colors),
+                colors, id: look.id, name: look.name, settings: look.settings, is_built_in,
+            }
         };
         let looks = saved.into_iter().map(|look| shown(look, false))
             .chain(built_in_looks().into_iter().map(|look| shown(look, true)))
@@ -267,7 +273,11 @@ mod tests {
         assert_eq!(shown_colors(&scene.key(), &scenes.list().unwrap()), [SegmentColor::Color { hue: 18, saturation: 100, brightness: 100 }]);
         assert_eq!(shown_colors(&scene.key(), &[]), color_sets().remove(0).colors, "as the music falls back to it");
         assert_eq!(shown_colors("jazz", &[]), color_sets().into_iter().find(|set| set.key == "jazz").unwrap().colors);
+        assert_eq!(shown_colors("new_year", &[]), scene_colors("new_year").unwrap());
         assert!(shown_colors(STRIP_COLORS, &[]).is_empty());
+        let red = SegmentColor::Color { hue: 0, saturation: 100, brightness: 100 };
+        let blue = SegmentColor::Color { hue: 240, saturation: 100, brightness: 100 };
+        assert_eq!(color_names(&[red.clone(), red, blue]), ["red", "blue"]);
     }
 
     #[test]

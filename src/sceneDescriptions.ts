@@ -12,6 +12,8 @@ export interface SceneDescription {
   moves: boolean;
   colors: NamedColor[];
   more_color_count: number;
+  /** The names of all colors. */
+  color_names: string[];
   motion: string;
   speed: string | null;
 }

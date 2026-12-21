@@ -1,8 +1,8 @@
 import { useState } from 'react';
 
-const LONGEST_NAME = 40;
+const LONGEST_NAMES = { scene: 40, 'music look': 40, show: 100 };
 
-export type SavedKind = 'scene' | 'music look';
+export type SavedKind = keyof typeof LONGEST_NAMES;
 interface SavedItem {
   id: string;
   name: string;
@@ -37,7 +37,7 @@ export function NameForm({ kind, label, initialName, savedItems, renamedId, busy
       onKeyDown={event => { if (event.key === 'Escape') onCancel(); }}>
       <label className="block text-xs text-zinc-400">
         {label}
-        <input autoFocus value={name} maxLength={LONGEST_NAME} onChange={event => setName(event.target.value)}
+        <input autoFocus value={name} maxLength={LONGEST_NAMES[kind]} onChange={event => setName(event.target.value)}
           className="mt-1 w-full min-w-0 px-2 py-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-sm text-zinc-200" />
       </label>
       {problem && <p className="text-xs text-amber-400">{problem}</p>}

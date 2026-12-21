@@ -1,12 +1,14 @@
 import { ReactNode, useEffect, useLayoutEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { ChevronLeft } from 'lucide-react';
+import { loadChoices, MusicChoices, rememberChoices, withLook } from '../music/musicChoices';
 import { useStripReading } from '../stripReading';
 import type { ColorChoices } from '../useColorChoices';
 import { usePanelLayout } from '../usePanelLayout';
-import { useSceneLibrary } from '../useSceneLibrary';
+import { Scene, useSceneLibrary } from '../useSceneLibrary';
 import { Gallery } from './Gallery';
 import { NowPanel } from './NowPanel';
+import { paintCopyKind } from './Scenes';
 import { Studio, StudioTool } from './Studio';
 import { TitleBar } from './TitleBar';
 
@@ -43,6 +45,7 @@ export function DeviceView({ ip, nickname, isOn, initialBrightness, tab, studioT
   const layout = usePanelLayout();
   const openToolButton = useRef<HTMLButtonElement>(null);
   const scrolledPage = useRef<HTMLDivElement>(null);
+  const shownTab = useRef<DeviceTab | null>(tab);
   const isSide = layout === 'side';
   const isLost = reading.condition !== null && reading.condition.kind !== 'off';
 
@@ -54,10 +57,27 @@ export function DeviceView({ ip, nickname, isOn, initialBrightness, tab, studioT
   // The Gallery is long, and the next page must not open in its middle
   useLayoutEffect(() => { scrolledPage.current?.scrollTo(0, 0); }, [tab, studioTool]);
 
+  useEffect(() => {
+    shownTab.current = tab;
+    return () => { shownTab.current = null; };
+  }, [tab]);
+
   /** From a button that the new page replaces. The focus shows which tool it opened. */
   const openToolWithFocus = (tool: StudioTool) => {
     flushSync(() => onOpenTool(tool));
     openToolButton.current?.focus();
+  };
+
+  const editMusic = (choices: MusicChoices) => {
+    rememberChoices(choices);
+    openToolWithFocus('music');
+  };
+  /** A scene that cannot be copied exactly is turned into a design of its colors first. */
+  const paintScene = async (scene: Scene) => {
+    const isReady = await reading.changes.sendWholeStripChange('start_scene', { key: scene.key })
+      && (paintCopyKind(scene) !== 'approximate' || await reading.changes.sendWholeStripChange('start_painting', {}));
+    // Another page may be open by now
+    if (isReady && shownTab.current === 'gallery') openToolWithFocus('paint');
   };
 
   return (
@@ -93,7 +113,11 @@ export function DeviceView({ ip, nickname, isOn, initialBrightness, tab, studioT
           <div ref={scrolledPage} className="flex-1 min-h-0 overflow-y-auto -mx-4 px-4 md:-mx-6 md:px-6">
             <div className="max-w-3xl mx-auto py-4 space-y-4">
               {tab === 'gallery' && (
-                <Gallery ip={ip} reading={reading} library={library} onEditShow={() => openToolWithFocus('show')} />
+                <Gallery ip={ip} reading={reading} library={library}
+                  onEditShow={() => openToolWithFocus('show')}
+                  onEditLook={look => editMusic(withLook(loadChoices(), look))}
+                  onUseWithMusic={scene => editMusic({ ...loadChoices(), colors: scene.key })}
+                  onPaint={paintScene} />
               )}
               {tab === 'studio' && (
                 <Studio ip={ip} reading={reading} library={library} tool={studioTool} openToolButton={openToolButton}

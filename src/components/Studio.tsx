@@ -33,7 +33,7 @@ export function Studio({ ip, reading, library, tool, openToolButton, colorChoice
       </nav>
       {tool === 'color' && <ColorTab choices={colorChoices} />}
       {tool === 'paint' && <PaintTab reading={reading} choices={colorChoices} />}
-      {tool === 'music' && <MusicTab ip={ip} savedScenes={library.savedScenes} />}
+      {tool === 'music' && <MusicTab ip={ip} savedScenes={library.savedScenes} scenes={library.scenes} />}
       {tool === 'show' && <ShowPlayer ip={ip} />}
     </>
   );

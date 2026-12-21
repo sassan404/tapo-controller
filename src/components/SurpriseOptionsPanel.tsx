@@ -1,9 +1,7 @@
 import { useState } from 'react';
-import { EVOLVING_WORD, LIVE_WORD } from '../sceneDescriptions';
 
-/** As surprise_generator.rs reads them. */
+/** As surprise_generator.rs reads them. The Gallery filter chooses the kind. */
 export interface SurpriseOptions {
-  kind: 'any' | 'strip' | 'evolving' | 'live';
   colors:
     | { choice: 'any' }
     | { choice: 'scheme'; scheme: Scheme }
@@ -19,9 +17,8 @@ type Scheme = 'neighboring_hues' | 'opposite_hues' | 'evenly_spaced_hues' | 'sha
 
 const OPTIONS_KEY = 'surprise-options';
 export const DEFAULT_SURPRISE_OPTIONS: SurpriseOptions = {
-  kind: 'any', colors: { choice: 'any' }, motion: null, slowest: 1, fastest: 5, mood: 'any',
+  colors: { choice: 'any' }, motion: null, slowest: 1, fastest: 5, mood: 'any',
 };
-const KIND_LABELS = { any: 'Any', strip: 'Still or moving', evolving: EVOLVING_WORD, live: LIVE_WORD };
 const MOOD_LABELS = { any: 'Any', calm: 'Calm', vivid: 'Vivid' };
 const COLOR_LABELS: Record<Scheme | 'any' | 'base_color', string> = {
   any: 'Any way',
@@ -36,7 +33,10 @@ const MOTION_LABELS = { none: 'Still', breathe: 'Breathe', circulating: 'Circula
 
 export function loadSurpriseOptions(): SurpriseOptions {
   try {
-    return { ...DEFAULT_SURPRISE_OPTIONS, ...JSON.parse(localStorage.getItem(OPTIONS_KEY) ?? '{}') };
+    const saved = JSON.parse(localStorage.getItem(OPTIONS_KEY) ?? '{}');
+    // Older versions kept the kind here
+    delete saved.kind;
+    return { ...DEFAULT_SURPRISE_OPTIONS, ...saved };
   } catch {
     return DEFAULT_SURPRISE_OPTIONS;
   }
@@ -87,7 +87,7 @@ const selectClassName = 'min-w-0 flex-1 px-2 py-1 bg-zinc-900 border border-zinc
 /** The options of Surprise me, collapsed until opened. Changes are remembered at once. */
 export function SurpriseOptionsPanel({ options, onlyColors = false, onChange }: {
   options: SurpriseOptions;
-  /** Leaves out the kind, the motion and the speed, for a design to paint on. */
+  /** Leaves out the motion and the speed, for a design to paint on. */
   onlyColors?: boolean;
   onChange: (options: SurpriseOptions) => void;
 }) {
@@ -113,7 +113,6 @@ export function SurpriseOptionsPanel({ options, onlyColors = false, onChange }: 
     <details className="rounded-lg bg-zinc-900/50 px-3 py-2">
       <summary className="text-xs text-zinc-400 cursor-pointer">{onlyColors ? 'Surprise options' : 'Advanced options'}{isDefault ? '' : ' (changed)'}</summary>
       <div className="mt-3 space-y-3">
-        {!onlyColors && <Choices label="Kind" labels={KIND_LABELS} chosen={options.kind} onChoose={kind => change({ kind })} />}
         <Choices label="Colors" labels={MOOD_LABELS} chosen={options.mood} onChoose={mood => change({ mood })} />
 
         <div className="flex flex-wrap items-center gap-2">
@@ -141,7 +140,7 @@ export function SurpriseOptionsPanel({ options, onlyColors = false, onChange }: 
                 {Object.entries(MOTION_LABELS).map(([motion, text]) => <option key={motion} value={motion}>{text}</option>)}
               </select>
             </div>
-            {options.motion && options.kind === 'any' && (
+            {options.motion && (
               <p className="text-xs text-zinc-500">An ever-changing scene has no motion of the strip, so a chosen motion leaves those scenes out.</p>
             )}
 

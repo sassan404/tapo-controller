@@ -376,6 +376,16 @@ impl TapoDevice {
         }).await
     }
 
+    /// Brings back an earlier look, stopping whatever the app runs meanwhile.
+    pub async fn go_back(&self, history: &crate::look_history::LookHistory, ip: &str) -> Result<Option<String>, String> {
+        // Before anything that runs is stopped
+        if history.is_empty(ip) {
+            return Err(crate::look_history::NO_EARLIER_LOOK.to_string());
+        }
+        let _change_guard = self.live_output.begin_change().await;
+        crate::look_history::restore_previous_look(self, history, ip).await
+    }
+
     pub async fn set_color(&self, hue: u16, saturation: u8) -> Result<(), String> {
         let _change_guard = self.live_output.begin_change().await;
         let hue = hue.min(360);

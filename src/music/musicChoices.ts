@@ -29,6 +29,8 @@ export interface MusicLook {
   settings: MusicSettings;
   /** Empty for the colors on the strip. */
   colors: SegmentColor[];
+  /** The names of the colors, for the search in the Gallery. */
+  color_names: string[];
   is_built_in: boolean;
 }
 

@@ -15,7 +15,8 @@ use crate::segments::SegmentState;
 pub enum SurpriseKind {
     #[default]
     Any,
-    Strip,
+    Still,
+    Moving,
     Evolving,
     Live,
 }
@@ -42,7 +43,6 @@ pub enum SurpriseColors {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SurpriseOptions {
-    pub kind: SurpriseKind,
     pub colors: SurpriseColors,
     /// `None` for any calm motion. Flicker counts as `None`, as a surprise never flickers.
     pub motion: Option<SegmentEffectType>,
@@ -54,7 +54,7 @@ pub struct SurpriseOptions {
 
 impl Default for SurpriseOptions {
     fn default() -> Self {
-        Self { kind: SurpriseKind::Any, colors: SurpriseColors::Any, motion: None, slowest: 1, fastest: 5, mood: SurpriseMood::Any }
+        Self { colors: SurpriseColors::Any, motion: None, slowest: 1, fastest: 5, mood: SurpriseMood::Any }
     }
 }
 
@@ -161,10 +161,26 @@ fn speed(draws: &mut Draws, options: &SurpriseOptions) -> u8 {
     draws.between(u16::from(slowest), u16::from(fastest)) as u8
 }
 
-fn design(draws: &mut Draws, options: &SurpriseOptions) -> SceneDesign {
+fn design_with_motion(draws: &mut Draws, options: &SurpriseOptions, motion: SegmentEffectType) -> SceneDesign {
     let (base_hue, scheme) = base_hue_and_scheme(draws, options);
     let colors = palette(draws, options, base_hue, scheme);
-    SceneDesign { colors, layout: Layout::Gradient, motion: motion(draws, options), speed: speed(draws, options), color_choice: Some(scheme) }
+    SceneDesign { colors, layout: Layout::Gradient, motion, speed: speed(draws, options), color_choice: Some(scheme) }
+}
+
+#[cfg(test)]
+fn design(draws: &mut Draws, options: &SurpriseOptions) -> SceneDesign {
+    let motion = motion(draws, options);
+    design_with_motion(draws, options, motion)
+}
+
+/// A motion that moves the colors, as chosen or from the calm ones and sometimes a livelier one.
+fn moving_motion(draws: &mut Draws, options: &SurpriseOptions) -> SegmentEffectType {
+    use SegmentEffectType::*;
+    match &options.motion {
+        Some(motion) if *motion != Flicker && *motion != None => motion.clone(),
+        _ if options.mood == SurpriseMood::Calm => draws.pick(&[Breathe, Circulating]),
+        _ => draws.pick(&[Breathe, Breathe, Circulating, Circulating, Chasing, Bloom, Stacking]),
+    }
 }
 
 /// One color for each segment, blended or in blocks, to paint on. Only the options for colors count.
@@ -184,21 +200,31 @@ pub fn surprise(random_bytes: &[u8; 16]) -> SceneDesign {
 
 /// A scene of the chosen kind, or of any kind that can follow the options: a live scene has no
 /// motion of the strip, so a chosen motion leaves it out.
-pub fn surprise_scene(random_bytes: &[u8; 16], options: &SurpriseOptions) -> SceneSettings {
+pub fn surprise_scene_of_kind(random_bytes: &[u8; 16], options: &SurpriseOptions, requested: SurpriseKind) -> SceneSettings {
     let mut draws = Draws::new(random_bytes);
-    let kind = match options.kind {
-        SurpriseKind::Any if options.motion.as_ref().is_some_and(|motion| *motion != SegmentEffectType::Flicker) =>
-            draws.pick(&[SurpriseKind::Strip, SurpriseKind::Evolving]),
-        SurpriseKind::Any => draws.pick(&[SurpriseKind::Strip, SurpriseKind::Evolving, SurpriseKind::Live]),
+    let kind = match requested {
+        SurpriseKind::Any => match &options.motion {
+            Some(motion) if *motion == SegmentEffectType::Flicker =>
+                draws.pick(&[SurpriseKind::Still, SurpriseKind::Moving, SurpriseKind::Evolving, SurpriseKind::Live]),
+            Some(motion) if *motion == SegmentEffectType::None =>
+                draws.pick(&[SurpriseKind::Still, SurpriseKind::Evolving]),
+            Some(_) => draws.pick(&[SurpriseKind::Moving, SurpriseKind::Evolving]),
+            None => draws.pick(&[SurpriseKind::Still, SurpriseKind::Moving, SurpriseKind::Evolving, SurpriseKind::Live]),
+        },
         kind => kind,
     };
     match kind {
+        SurpriseKind::Still => SceneSettings::Design(design_with_motion(&mut draws, options, SegmentEffectType::None)),
+        SurpriseKind::Moving => {
+            let motion = moving_motion(&mut draws, options);
+            SceneSettings::Design(design_with_motion(&mut draws, options, motion))
+        }
         SurpriseKind::Live => {
             let scene = draws.pick(&LiveScene::ALL);
             let (base_hue, scheme) = base_hue_and_scheme(&mut draws, options);
             SceneSettings::Live { scene: scene.key(), colors: palette(&mut draws, options, base_hue, scheme) }
         }
-        SurpriseKind::Evolving => {
+        SurpriseKind::Evolving | SurpriseKind::Any => {
             // A drift through neighboring palettes, each a little further around the color wheel
             let (base_hue, scheme) = base_hue_and_scheme(&mut draws, options);
             let palette_count = draws.between(4, 6);
@@ -216,8 +242,13 @@ pub fn surprise_scene(random_bytes: &[u8; 16], options: &SurpriseOptions) -> Sce
                 seconds_per_step: u32::from(draws.between(2, 6)) * 30,
             }.into()
         }
-        _ => SceneSettings::Design(design(&mut draws, options)),
     }
+}
+
+/// Like `surprise_scene_of_kind`, with any kind that follows the options.
+#[cfg(test)]
+pub fn surprise_scene(random_bytes: &[u8; 16], options: &SurpriseOptions) -> SceneSettings {
+    surprise_scene_of_kind(random_bytes, options, SurpriseKind::Any)
 }
 
 impl From<EvolvingSettings> for SceneSettings {
@@ -278,7 +309,8 @@ mod tests {
 
     fn kind_of(scene: &SceneSettings) -> SurpriseKind {
         match scene {
-            SceneSettings::Design(_) => SurpriseKind::Strip,
+            SceneSettings::Design(design) if design.motion == SegmentEffectType::None => SurpriseKind::Still,
+            SceneSettings::Design(_) => SurpriseKind::Moving,
             SceneSettings::Live { .. } => SurpriseKind::Live,
             _ => SurpriseKind::Evolving,
         }
@@ -331,7 +363,7 @@ mod tests {
             }
             hues.insert(parts(&scene).0[0][0][0]);
         }
-        assert_eq!(kinds.len(), 3, "{kinds:?}");
+        assert_eq!(kinds.len(), 4, "{kinds:?}");
         assert_eq!(motions.len(), 6, "{motions:?}");
         assert!(hues.len() > 300);
     }
@@ -343,7 +375,7 @@ mod tests {
             SegmentEffectType::Chasing, SegmentEffectType::Bloom, SegmentEffectType::Stacking,
         ];
         let mut option_sets = Vec::new();
-        for kind in [SurpriseKind::Any, SurpriseKind::Strip, SurpriseKind::Evolving, SurpriseKind::Live] {
+        for kind in [SurpriseKind::Any, SurpriseKind::Still, SurpriseKind::Moving, SurpriseKind::Evolving, SurpriseKind::Live] {
             for mood in [SurpriseMood::Any, SurpriseMood::Calm, SurpriseMood::Vivid] {
                 for colors in SCHEMES.map(|scheme| SurpriseColors::Scheme { scheme })
                     .into_iter()
@@ -351,24 +383,33 @@ mod tests {
                 {
                     for motion in motions.iter().cloned().map(Some).chain([None]) {
                         for (slowest, fastest) in [(1, 1), (3, 7), (10, 10), (8, 2)] {
-                            option_sets.push(SurpriseOptions { kind, colors, motion: motion.clone(), slowest, fastest, mood });
+                            option_sets.push((kind, SurpriseOptions { colors, motion: motion.clone(), slowest, fastest, mood }));
                         }
                     }
                 }
             }
         }
-        for options in &option_sets {
+        for (requested, options) in &option_sets {
             for bytes in many_random_bytes(20) {
-                let scene = surprise_scene(&bytes, options);
+                let scene = surprise_scene_of_kind(&bytes, options, *requested);
                 assert_valid(&scene, options);
                 let kind = kind_of(&scene);
-                match options.kind {
-                    SurpriseKind::Any => assert!(options.motion.is_none() || kind != SurpriseKind::Live, "{options:?}"),
-                    chosen => assert_eq!(kind, chosen, "{options:?}"),
+                match requested {
+                    SurpriseKind::Any => {
+                        if options.motion.as_ref().is_some_and(|motion| motion != &SegmentEffectType::Flicker) {
+                            assert_ne!(kind, SurpriseKind::Live, "{options:?}");
+                        }
+                    }
+                    SurpriseKind::Still => assert!(matches!(kind, SurpriseKind::Still | SurpriseKind::Evolving), "{options:?}"),
+                    chosen => assert_eq!(kind, *chosen, "{options:?}"),
                 }
                 let (palettes, motion) = parts(&scene);
                 if let (Some(chosen), Some((motion, _))) = (&options.motion, &motion) {
-                    assert_eq!(motion, chosen, "{options:?}");
+                    match (requested, chosen) {
+                        (SurpriseKind::Moving, SegmentEffectType::None | SegmentEffectType::Flicker) | (_, SegmentEffectType::Flicker) => {}
+                        (SurpriseKind::Still, _) => {}
+                        _ => assert_eq!(motion, chosen, "{requested:?} {options:?}"),
+                    }
                 }
                 for colors in &palettes {
                     match options.colors {
@@ -390,9 +431,12 @@ mod tests {
 
     #[test]
     fn a_chosen_flicker_is_never_used() {
-        let options = SurpriseOptions { kind: SurpriseKind::Strip, motion: Some(SegmentEffectType::Flicker), ..SurpriseOptions::default() };
+        let options = SurpriseOptions { motion: Some(SegmentEffectType::Flicker), ..SurpriseOptions::default() };
         for bytes in many_random_bytes(500) {
-            assert_ne!(parts(&surprise_scene(&bytes, &options)).1.unwrap().0, SegmentEffectType::Flicker);
+            for kind in [SurpriseKind::Any, SurpriseKind::Moving, SurpriseKind::Still, SurpriseKind::Evolving, SurpriseKind::Live] {
+                let scene = surprise_scene_of_kind(&bytes, &options, kind);
+                assert_ne!(parts(&scene).1.map(|(motion, _)| motion), Some(SegmentEffectType::Flicker));
+            }
         }
     }
 
@@ -401,17 +445,20 @@ mod tests {
         let calm_motions = [SegmentEffectType::Breathe, SegmentEffectType::Circulating, SegmentEffectType::None];
         let calm = many_random_bytes(5000).filter(|bytes| calm_motions.contains(&surprise(bytes).motion)).count();
         assert!(calm > 3000, "{calm}");
-        let calm_options = SurpriseOptions { kind: SurpriseKind::Strip, mood: SurpriseMood::Calm, ..SurpriseOptions::default() };
+        let calm_options = SurpriseOptions { mood: SurpriseMood::Calm, ..SurpriseOptions::default() };
         for bytes in many_random_bytes(500) {
-            assert!(calm_motions.contains(&parts(&surprise_scene(&bytes, &calm_options)).1.unwrap().0));
+            for kind in [SurpriseKind::Still, SurpriseKind::Moving, SurpriseKind::Evolving] {
+                let (_, motion) = parts(&surprise_scene_of_kind(&bytes, &calm_options, kind));
+                assert!(calm_motions.contains(&motion.unwrap().0), "{kind:?}");
+            }
         }
     }
 
     #[test]
     fn an_evolving_surprise_drifts_through_neighboring_palettes() {
-        let options = SurpriseOptions { kind: SurpriseKind::Evolving, ..SurpriseOptions::default() };
+        let options = SurpriseOptions::default();
         for bytes in many_random_bytes(200) {
-            let SceneSettings::Evolving(drift) = surprise_scene(&bytes, &options) else { panic!() };
+            let SceneSettings::Evolving(drift) = surprise_scene_of_kind(&bytes, &options, SurpriseKind::Evolving) else { panic!() };
             let EvolvingSettings::Drift { palettes, .. } = &drift else { panic!() };
             assert!((4..=6).contains(&palettes.len()));
             for pair in palettes.windows(2) {
@@ -424,10 +471,10 @@ mod tests {
     #[test]
     fn options_are_read_with_defaults_for_what_is_missing() {
         let options: SurpriseOptions = serde_json::from_value(serde_json::json!({
-            "kind": "live", "colors": { "choice": "base_color", "hue": 30, "saturation": 80 }
+            "colors": { "choice": "base_color", "hue": 30, "saturation": 80 }
         })).unwrap();
         assert_eq!(options, SurpriseOptions {
-            kind: SurpriseKind::Live, colors: SurpriseColors::BaseColor { hue: 30, saturation: 80 }, ..SurpriseOptions::default()
+            colors: SurpriseColors::BaseColor { hue: 30, saturation: 80 }, ..SurpriseOptions::default()
         });
         let scheme: SurpriseOptions = serde_json::from_value(serde_json::json!({
             "colors": { "choice": "scheme", "scheme": "opposite_hues" }, "motion": "chasing", "slowest": 2, "fastest": 9, "mood": "vivid"

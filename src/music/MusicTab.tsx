@@ -48,16 +48,22 @@ function Slider({ label, value, onChange }: { label: string; value: number; onCh
 }
 
 /** Lights the strip with the music. Everything is preselected, so that Start works at once. */
-export function MusicTab({ ip, savedScenes }: {
+export function MusicTab({ ip, savedScenes, scenes }: {
   ip: string;
   /** Null until they have been listed. Their colors can be chosen as well. */
   savedScenes: Scene[] | null;
+  /** Empty until they have been listed. One that was chosen in the Gallery is shown here as well. */
+  scenes: Scene[];
 }) {
   const live = useLiveOutput(ip);
   const [choices, setChoices] = useState(loadChoices);
   const [builtInSets, setBuiltInSets] = useState<ColorSet[] | null>(null);
-  const colorSets = useMemo<ColorSet[]>(
-    () => (builtInSets && savedScenes ? [...builtInSets, STRIP_COLORS, ...savedScenes] : []), [builtInSets, savedScenes]);
+  const colorSets = useMemo<ColorSet[]>(() => {
+    if (!builtInSets || !savedScenes) return [];
+    const sets = [...builtInSets, STRIP_COLORS, ...savedScenes];
+    const chosenScene = scenes.find(scene => scene.key === choices.colors);
+    return chosenScene && !sets.some(set => set.key === chosenScene.key) ? [...sets, chosenScene] : sets;
+  }, [builtInSets, savedScenes, scenes, choices.colors]);
   const [microphones, setMicrophones] = useState<Microphone[]>([]);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
@@ -69,19 +75,20 @@ export function MusicTab({ ip, savedScenes }: {
 
   // A saved scene that was chosen and then deleted gives way to the first built-in set
   useEffect(() => {
-    if (colorSets.length > 0 && !colorSets.some(set => set.key === choices.colors)) choose({ colors: colorSets[0].key });
-  }, [colorSets]);
+    if (colorSets.length > 0 && scenes.length > 0 && !colorSets.some(set => set.key === choices.colors)) choose({ colors: colorSets[0].key });
+  }, [colorSets, scenes]);
 
-  const choose = (changed: Partial<MusicChoices>) => {
+  const musicPlays = live.activity === 'music';
+  const choose = (changed: Partial<MusicChoices>, command: 'update_music' | 'change_music_look' = 'update_music') => {
     const newChoices = { ...choices, ...changed };
     setChoices(newChoices);
     rememberChoices(newChoices);
-    if (!live.musicRunning) return;
+    if (!musicPlays) return;
     const report = (changeError: unknown) => setError(String(changeError));
     if ('sourceKind' in changed || 'microphoneId' in changed) {
       invoke('change_music_source', { source: soundSource(newChoices) }).catch(report);
     } else {
-      invoke('update_music', { settings: musicSettings(newChoices) }).catch(report);
+      invoke(command, { settings: musicSettings(newChoices) }).catch(report);
     }
   };
 
@@ -104,8 +111,8 @@ export function MusicTab({ ip, savedScenes }: {
     const sets = colorSets.filter(set => set.key !== choices.colors && set.key !== STRIP_COLORS.key);
     const pick = <Item,>(items: Item[]) => items[Math.floor(Math.random() * items.length)];
     const picked = { style: pick(styles), colors: pick(sets).key };
-    choose(picked);
-    if (live.activity !== 'music') start({ ...choices, ...picked });
+    choose(picked, 'change_music_look');
+    if (!musicPlays) start({ ...choices, ...picked });
   };
 
   return (
@@ -130,7 +137,7 @@ export function MusicTab({ ip, savedScenes }: {
         <div className={rowClassName}>
           <span className={labelClassName}>Sound</span>
           <div className="flex-1 min-w-0">
-            {live.musicRunning ? <SoundMeter /> : <p className="text-xs text-zinc-500 sm:pt-2">The app listens only while the music runs.</p>}
+            {musicPlays ? <SoundMeter /> : <p className="text-xs text-zinc-500 sm:pt-2">The app listens only while the music runs.</p>}
           </div>
         </div>
 
@@ -165,7 +172,7 @@ export function MusicTab({ ip, savedScenes }: {
         </div>
 
         <div className="flex gap-2">
-          {live.musicRunning ? (
+          {musicPlays ? (
             <button type="button" onClick={() => stopMusic(ip)}
               className="flex-1 py-2.5 text-sm font-medium rounded-lg bg-zinc-800 hover:bg-zinc-700">
               Stop
@@ -183,7 +190,7 @@ export function MusicTab({ ip, savedScenes }: {
         </div>
         <SaveMusicLook settings={musicSettings(choices)} />
         {error && <p role="alert" className="text-xs text-red-400 break-words">{error} <ViewLogsLink /></p>}
-        {!live.running && live.musicMessage && <p role="status" className="text-xs text-amber-400">{live.musicMessage}</p>}
+        {live.activity !== 'music' && live.musicMessage && <p role="status" className="text-xs text-amber-400">{live.musicMessage}</p>}
       </section>
 
       <details className="bg-zinc-900/50 rounded-xl p-4">

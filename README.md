@@ -27,7 +27,7 @@
 
 ## Features
 
-- **Now on the Strip** - One panel, whatever tab is open, says what the strip shows and whether it needs the app, and holds the power, brightness, Stop, Save and Adjust
+- **Now on the Strip** - One panel, whatever tab is open, says what the strip shows and whether it needs the app, and holds the power, brightness, Back, Stop, Save and Adjust
 - **Color Control** - Full HSV color picker with real-time preview
 - **Brightness** - Smooth brightness adjustment (1-100%) that keeps effects running
 - **Live Strip** - Live view of each segment's color, with a preview of custom animations (L920/L930)
@@ -35,13 +35,13 @@
 - **Undo** - Take back up to 50 strokes with a button or Ctrl+Z
 - **Scenes** - Start the 72 built-in scenes of the Tapo app with one click, at the current brightness (L920/L930)
 - **Extra Scenes** - 20 more scenes from the app, such as Lava, Northern Lights and Confetti, built as smooth gradients or blocks of color (L920/L930)
-- **Surprise Me** - Let the app invent a still, moving, ever-changing or over-time scene of colors that suit each other, with a gentle motion most of the time; advanced options choose the kind, how the colors are chosen or a color to build on, the motion, a speed range and calm or vivid colors. In the Studio it also invents a design to paint on, a style and colors for the music, and another show for a song (L920/L930)
+- **Surprise Me** - Let the app invent a still, moving, ever-changing or over-time scene of colors that suit each other, with a gentle motion most of the time; in the Gallery it follows the filter (or picks one of your scenes, or invents a music style and colors without changing what the app listens to). Advanced options choose how the colors are chosen or a color to build on, the motion, a speed range and calm or vivid colors. In the Studio it also invents a design to paint on, a style and colors for the music, and another show for a song (L920/L930)
 - **Ever-changing Scenes** - Waves, Twinkle, Candle, Lava Lamp, Aurora and Rain, which the app draws a few times per second in the colors of another scene, gently and within the flash limit, and which stop with Stop or when the window closes, leaving their last frame on the strip (L920/L930)
 - **Scenes Over Time** - Sunrise and Sunset over 10, 20 or 30 minutes, Sunset optionally turning the strip off at the end, and Drift, which moves to a neighboring palette every 2 minutes with a slow breathe (L920/L930)
 - **My Scenes** - Save what the strip shows, a surprise, or an ever-changing or over-time scene with its settings under a name, then start, rename or delete it; saved scenes fit strips with any number of segments and also give colors to the music (L920/L930)
 - **Scenes to Designs** - Turn a running scene into a still design to paint on, or a color cycle into one that keeps its motion (L920/L930)
 - **Motions** - Make the painted design flicker, breathe, circulate, chase, bloom or stack at 10 speeds (L920/L930)
-- **Music** - Lights that follow what this computer plays or a microphone hears, in four styles and the colors of a scene, your design or one of your saved scenes, with a calibrated light delay (L920/L930)
+- **Music** - Lights that follow what this computer plays or a microphone hears, in four styles and the colors of a scene, your design or one of your saved scenes, with a calibrated light delay. Starting music while a show plays replaces the show (L920/L930)
 - **Music Looks** - Start music with one click in one of six ready-made looks, or save your own style, colors and sliders under a name (L920/L930)
 - **Light Shows** - Get a show designed for any song, or play a Beat Saber map that you downloaded from BeatSaver, with the lights on the strip in time with the song (L920/L930)
 - **Show Editor** - Save shows under a name, change them on a timeline with the song's waveform and beats, tap along, and add notes from a MIDI file
@@ -133,7 +133,7 @@ The **Logs** screen shows the newest lines first, can filter errors, warnings or
 
 ### Now on the Strip
 
-The panel shows what is on the strip, whatever tab is open: the live strip, its name, its colors by name, its motion and speed, and whether it goes on without the app. One word says how the colors change: **Still**, **Moving** (the strip animates by itself), **Ever-changing** (the app draws it several times a second) or **Over time** (the app changes it every few seconds or minutes).
+The panel shows what is on the strip, whatever tab is open: the live strip, its name, its colors by name, its motion and speed, and whether it goes on without the app. One word says how the colors change: **Still**, **Moving** (the strip animates by itself), **Ever-changing** (the app draws it several times a second) or **Over time** (the app changes it every few seconds or minutes). **Back** returns to the look before the last scene, surprise, music look, show, color or white, up to 10 steps until the app closes. A painted stroke has its own **Undo**. Music, shows and scenes that the app draws do not start again: the strip shows their last colors, and the panel says so.
 
 - **What it describes:** scenes, surprises, painted designs, plain colors and whites, music with its style and what it listens to, a show with its song and position, the light delay test, and the step and time left of Sunrise, Sunset and Drift. An effect that the app does not know has the strip's name for it and *Started outside this app*. A built-in scene looks the same whether this app or the phone app started it, so the panel only shows its name.
 - **Off, unreachable or login refused:** the panel says so and shows the last known look dimmed. It recovers by itself when the strip answers again.
@@ -144,21 +144,21 @@ The panel shows what is on the strip, whatever tab is open: the live strip, its 
 
 An open strip has two tabs under the panel:
 
-- **Gallery** has everything that is ready to start: **Surprise me**, your scenes, the music looks, your saved shows and all other scenes. **Play** starts a saved show, and **Edit** opens a copy of it in the Studio.
+- **Gallery** has everything that is ready to start: **Surprise me**, your scenes, the music looks, your saved shows and all other scenes. One row of filters (All, Mine, Still, Moving, Ever-changing, Over time, With music) shows counts and remembers the last one. The search looks through names, color names and song names, within the filter. **All** starts with your scenes and shows the first 8 of every other group, until you press **Show all**. The menu of a card has **Edit**, which opens a copy in the Studio, **Use with music** for the colors of any scene, and **Rename** and **Delete** for what you saved. A scene of the phone app has **Start painting** instead of Edit, as only its colors can be copied, not its motion. For an ever-changing or over-time scene, use **Adjust** in the panel.
 - **Studio** has the tools to make or tune a look: **Color** for one color or white, **Paint** for the segments and their motion, **Music**, and **Show** for light shows and their editor. It opens with the tool that you used last.
 
-**Surprise me** is in the Studio too. In **Paint** it gives every segment an invented color, which you can paint on and take back with **Undo**, and keeps a running motion. In **Music** it picks another style and other colors, and starts the music if none plays, without changing the sliders or what the app listens to. In **Show** it designs another automatic show for the open song.
+**Surprise me** in the Gallery follows the filter: it invents a scene of that kind, starts one of your own under **Mine**, and picks another style and other colors under **With music**. In the Studio, **Paint** gives every segment an invented color, which you can paint on and take back with **Undo**, and keeps a running motion. In **Music** it picks another style and other colors, and starts the music if none plays, without changing the sliders or what the app listens to. In **Show** it designs another automatic show for the open song.
 
 ### Music
 
-Open a strip and choose **Music** in the **Studio**. Everything is preselected, so **Start** works at once:
+Open a strip and choose **Music** in the **Studio**. Everything is preselected, so **Start** works at once. It replaces a show that plays:
 
 - **Listen to** *This computer* hears what the default output plays, and follows it when you switch outputs. *Room* uses a microphone, which you can choose under **More**.
 - **Style** *Pulse* brightens the colors on the beat and fades them until the next. *Level* fills the strip from the center as the music gets louder. *Flow* lets the colors drift, faster with livelier music. *Spectrum* shows the bass at one end and high sounds at the other.
-- **Colors** come from the built-in scenes Disco, Rock, Jazz, Dancing, Electro Dance and Lyric, or *On the strip now* keeps the colors of your design in their places.
+- **Colors** come from the built-in scenes Disco, Rock, Jazz, Dancing, Electro Dance and Lyric, from your saved scenes, or from any scene with **Use with music** in the Gallery. *On the strip now* keeps the colors of your design in their places.
 - **Sensitivity** sets how much louder than the background noise music has to be. **Strength** sets how much the lights change.
 
-**Music looks** in the Gallery start the music with one click, or change it while it plays: *Disco Beat*, *Dance Floor*, *Rock Concert*, *Equalizer*, *Smooth Jazz* and *Slow Song*. **Save as a music look** in the Studio keeps the style, colors, sensitivity and strength under a name. A look does not keep what the app listens to: it uses what you last chose under **Listen to**, and the Gallery says which that is. Saved looks are in `data/music_looks.json` in the app data folder. If you delete a saved scene whose colors a look uses, the look falls back to the colors of Disco.
+**Music looks** in the Gallery start the music with one click, or change it while it plays: *Disco Beat*, *Dance Floor*, *Rock Concert*, *Equalizer*, *Smooth Jazz* and *Slow Song*. **Edit** opens a look in the Music tool. **Save as a music look** in the Studio keeps the style, colors, sensitivity and strength under a name. A look does not keep what the app listens to: it uses what you last chose under **Listen to**, and the Gallery says which that is. Saved looks are in `data/music_looks.json` in the app data folder. If you delete a saved scene whose colors a look uses, the look falls back to the colors of Disco.
 
 Style, colors and sliders can change while the music plays, and the app remembers them. With a steady tempo the app predicts the next beat and sends it early by the light delay, otherwise it follows the beats as they come. Up to 160 BPM every beat pulses, faster songs pulse on every second beat, as the L930 takes about 7 to 8 changes per second. In silence or mere noise the strip settles into a calm, dim version of the colors.
 

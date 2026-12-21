@@ -25,6 +25,11 @@ pub fn color_sets() -> Vec<ColorSet> {
         .collect()
 }
 
+/// The colors of any listed scene, by its key.
+pub fn scene_colors(key: &str) -> Option<Vec<SegmentColor>> {
+    scenes().into_iter().find(|scene| scene.key == key && !scene.colors.is_empty()).map(|scene| scene.colors)
+}
+
 /// The unscaled state of a color, with a white as a hue and saturation.
 pub fn color_state(color: &SegmentColor) -> SegmentState {
     match *color {
@@ -66,8 +71,8 @@ pub fn palette(key: &str, segment_count: usize, earlier: &RawSegmentData, saved_
             None => palette(SCENE_KEYS[0], segment_count, earlier, saved_scenes),
         };
     }
-    let set = color_sets().into_iter().find(|set| set.key == key).ok_or_else(|| format!("Unknown colors: {key}"))?;
-    let colors: Vec<SegmentState> = set.colors.iter().map(color_state).collect();
+    let scene_colors = scene_colors(key).ok_or_else(|| format!("Unknown colors: {key}"))?;
+    let colors: Vec<SegmentState> = scene_colors.iter().map(color_state).collect();
     Ok((0..segment_count).map(|position| colors[position * colors.len() / segment_count]).collect())
 }
 
@@ -128,6 +133,18 @@ mod tests {
 
         library.delete(&saved.id).unwrap();
         assert_eq!(palette(&saved.key(), 50, &solid, &library.list().unwrap()), palette("disco", 50, &solid, &[]));
+    }
+
+    #[test]
+    fn any_listed_scene_works_as_music_colors() {
+        let solid = strip_data(true, 0, Value::Null, Value::Null);
+        for key in ["new_year", "live:candle", "evolving:sunrise"] {
+            let scene = scenes().into_iter().find(|scene| scene.key == key).unwrap();
+            let expected: Vec<SegmentState> = (0..50)
+                .map(|position| color_state(&scene.colors[position * scene.colors.len() / 50]))
+                .collect();
+            assert_eq!(palette(key, 50, &solid, &[]), Ok(expected), "{key}");
+        }
     }
 
     #[test]

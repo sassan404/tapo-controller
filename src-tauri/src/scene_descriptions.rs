@@ -48,6 +48,8 @@ pub struct SceneDescription {
     pub colors: Vec<NamedColor>,
     /// How many more different colors there are than `colors` names.
     pub more_color_count: usize,
+    /// The names of all colors, for the search in the Gallery.
+    pub color_names: Vec<String>,
     /// How the colors are spread over the strip, or `None` when the strip decides.
     pub layout: Option<String>,
     pub motion: String,
@@ -115,10 +117,24 @@ pub fn named_colors(colors: &[SegmentColor]) -> (Vec<NamedColor>, usize) {
     (named, different.len())
 }
 
+/// The different names of all colors, in order.
+pub fn color_names(colors: &[SegmentColor]) -> Vec<String> {
+    let mut names = Vec::new();
+    for color in colors {
+        let name = segment_color_name(color);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// A still scene that the strip runs, unless the caller changes that.
 pub fn description_of(colors: &[SegmentColor], layout: Option<String>, motion: String, speed: Option<String>, color_choice: Option<String>) -> SceneDescription {
+    let color_names = color_names(colors);
     let (colors, different_count) = named_colors(colors);
     SceneDescription {
+        color_names,
         kind: SceneKind::Strip,
         moves: false,
         more_color_count: different_count - colors.len(),
@@ -259,11 +275,11 @@ mod tests {
 
     #[test]
     fn a_surprise_says_how_its_colors_were_chosen() {
-        use crate::surprise_generator::{surprise_scene, SurpriseColors, SurpriseKind, SurpriseOptions};
+        use crate::surprise_generator::{surprise_scene_of_kind, SurpriseColors, SurpriseKind, SurpriseOptions};
         let mut wordings = std::collections::HashSet::new();
         for scheme in [ColorChoice::NeighboringHues, ColorChoice::OppositeHues, ColorChoice::EvenlySpacedHues, ColorChoice::ShadesOfOneHue] {
-            let options = SurpriseOptions { kind: SurpriseKind::Strip, colors: SurpriseColors::Scheme { scheme }, ..SurpriseOptions::default() };
-            let description = describe_settings(&surprise_scene(&[9; 16], &options));
+            let options = SurpriseOptions { colors: SurpriseColors::Scheme { scheme }, ..SurpriseOptions::default() };
+            let description = describe_settings(&surprise_scene_of_kind(&[9; 16], &options, SurpriseKind::Still));
             wordings.insert(description.color_choice.clone().unwrap());
             assert!(description.layout.is_some() && !description.colors.is_empty());
         }

@@ -23,6 +23,7 @@ mod show;
 mod strip_looks;
 mod logging;
 mod log_commands;
+mod look_history;
 
 use std::sync::Arc;
 use tauri::{
@@ -63,8 +64,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             logging::install_panic_hook();
-            info!("Tapo Controller {} started on {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS);
             logging::setup_logger(app.handle(), log_detail.until_millis(), error_flag.clone_flag())?;
+            info!("Tapo Controller {} started on {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS);
             app.manage(log_detail);
             app.manage(error_flag);
 
@@ -90,6 +91,7 @@ pub fn run() {
             app.manage(ShowLibraryState(ShowLibrary::new(storage.shows_path())));
             app.manage(SceneLibraryState(SceneLibrary::new(storage.scenes_path())));
             app.manage(scene_commands::LastSurprises::default());
+            app.manage(look_history::LookHistory::default());
 
             // Auto-reconnect and start scheduler in background
             let dm_clone = device_manager.clone();
@@ -254,6 +256,7 @@ pub fn run() {
             commands::list_saved_scenes,
             scene_commands::surprise_design,
             scene_commands::save_scene,
+            scene_commands::go_back,
             commands::rename_saved_scene,
             commands::delete_saved_scene,
             commands::device_power,
@@ -276,6 +279,7 @@ pub fn run() {
             music::music_commands::microphones,
             music::music_commands::start_music,
             music::music_commands::update_music,
+            music::music_commands::change_music_look,
             music::music_commands::change_music_source,
             music::music_looks::list_music_looks,
             music::music_looks::save_music_look,
