@@ -54,13 +54,18 @@ pub struct MusicLookList {
 }
 
 /// Names, styles, color sets, sensitivities, strengths and how the colors react.
-const BUILT_IN_LOOKS: [(&str, MusicStyle, &str, f32, f32, ColorReaction, u8, f32); 6] = [
+const BUILT_IN_LOOKS: [(&str, MusicStyle, &str, f32, f32, ColorReaction, u8, f32); 11] = [
     ("Disco Beat", MusicStyle::Pulse, "disco", 0.5, 0.7, ColorReaction::NextColorOnBeat, 1, 0.7),
     ("Dance Floor", MusicStyle::Pulse, "dancing", 0.6, 1.0, ColorReaction::NextColorOnBeat, 1, 0.7),
     ("Rock Concert", MusicStyle::Level, "rock", 0.5, 0.9, ColorReaction::NextColorOnBeat, 2, 0.7),
     ("Equalizer", MusicStyle::Spectrum, "electro_dance", 0.6, 0.8, ColorReaction::NextColorOnBeat, 4, 0.7),
     ("Smooth Jazz", MusicStyle::Flow, "jazz", 0.6, 0.4, ColorReaction::FollowTone, 1, 0.7),
     ("Slow Song", MusicStyle::Flow, "lyric", 0.6, 0.3, ColorReaction::FollowLoudness, 1, 0.7),
+    ("Color Wave", MusicStyle::Wave, "vivid", 0.6, 0.6, ColorReaction::Off, 1, 0.7),
+    ("Ripples", MusicStyle::Ripple, "neon", 0.6, 0.8, ColorReaction::NextColorOnBeat, 4, 0.7),
+    ("Sound Trail", MusicStyle::Trail, "electro_dance", 0.6, 0.8, ColorReaction::Off, 1, 0.7),
+    ("Sparkles", MusicStyle::Sparkle, "jazz", 0.6, 0.8, ColorReaction::Off, 1, 0.7),
+    ("Drum Kit", MusicStyle::Drums, "vivid", 0.6, 0.9, ColorReaction::Off, 1, 0.7),
 ];
 
 fn built_in_looks() -> Vec<SavedMusicLook> {
@@ -79,6 +84,13 @@ fn built_in_looks() -> Vec<SavedMusicLook> {
                 beat_line: None,
                 flash_shape: None,
                 beats_per_flash: 1,
+                wave_start: Default::default(),
+                wave_speed: 25,
+                ripple_tail: 12,
+                trail_sounds: Default::default(),
+                sparkle_count: 4,
+                hit_threshold: 3.0,
+                spectrum_bands: if style == MusicStyle::Spectrum { 16 } else { 3 },
             },
         })
         .collect()
@@ -237,6 +249,13 @@ mod tests {
             beat_line: None,
             flash_shape: None,
             beats_per_flash: 1,
+            wave_start: Default::default(),
+            wave_speed: 25,
+            ripple_tail: 12,
+            trail_sounds: Default::default(),
+            sparkle_count: 4,
+            hit_threshold: 3.0,
+            spectrum_bands: 3,
         }
     }
 
@@ -250,12 +269,19 @@ mod tests {
 
     #[test]
     fn the_built_in_looks_use_color_sets_that_exist_and_every_style() {
-        let keys: Vec<String> = color_sets().into_iter().map(|set| set.key).collect();
+        let keys: Vec<String> = color_sets().into_iter().map(|set| set.key)
+            .chain(["vivid".to_string(), "neon".to_string()])
+            .collect();
         let looks = built_in_looks();
         assert!(looks.iter().all(|look| keys.contains(&look.settings.colors)));
-        for style in [MusicStyle::Pulse, MusicStyle::Level, MusicStyle::Flow, MusicStyle::Spectrum] {
+        for style in [
+            MusicStyle::Pulse, MusicStyle::Level, MusicStyle::Flow, MusicStyle::Spectrum,
+            MusicStyle::Wave, MusicStyle::Ripple, MusicStyle::Trail, MusicStyle::Sparkle, MusicStyle::Drums,
+        ] {
             assert!(looks.iter().any(|look| look.settings.style == style), "{style:?}");
         }
+        assert_eq!(looks.len(), 11);
+        assert_eq!(looks.iter().find(|look| look.name == "Equalizer").unwrap().settings.spectrum_bands, 16);
         let ids: std::collections::HashSet<_> = looks.iter().map(|look| &look.id).collect();
         assert_eq!(ids.len(), looks.len());
     }
@@ -319,6 +345,21 @@ mod tests {
         assert_eq!((smooth_jazz.color_reaction, smooth_jazz.color_amount), (ColorReaction::FollowTone, 0.7));
         let slow_song = by_name("Slow Song");
         assert_eq!((slow_song.color_reaction, slow_song.color_amount), (ColorReaction::FollowLoudness, 0.7));
+        let wave = by_name("Color Wave");
+        assert_eq!((wave.style, wave.colors.as_str(), wave.sensitivity, wave.strength, wave.beats_per_color),
+            (MusicStyle::Wave, "vivid", 0.6, 0.6, 1));
+        let ripple = by_name("Ripples");
+        assert_eq!((ripple.style, ripple.colors.as_str(), ripple.strength, ripple.color_reaction, ripple.beats_per_color),
+            (MusicStyle::Ripple, "neon", 0.8, next, 4));
+        for (name, style, colors, strength) in [
+            ("Sound Trail", MusicStyle::Trail, "electro_dance", 0.8),
+            ("Sparkles", MusicStyle::Sparkle, "jazz", 0.8),
+            ("Drum Kit", MusicStyle::Drums, "vivid", 0.9),
+        ] {
+            let look = by_name(name);
+            assert_eq!((look.style, look.colors.as_str(), look.sensitivity, look.strength, look.color_reaction),
+                (style, colors, 0.6, strength, ColorReaction::Off));
+        }
         for name in ["Disco Beat", "Dance Floor", "Rock Concert", "Equalizer", "Smooth Jazz", "Slow Song"] {
             let settings = by_name(name);
             assert_eq!((settings.beat_line, settings.flash_shape, settings.beats_per_flash), (None, None, 1), "{name}");
@@ -341,6 +382,9 @@ mod tests {
         assert_eq!(old.settings.color_reaction, ColorReaction::Off);
         assert_eq!((old.settings.beats_per_color, old.settings.color_amount), (1, 0.7));
         assert_eq!((old.settings.beat_line, old.settings.flash_shape, old.settings.beats_per_flash), (None, None, 1));
+        assert_eq!((old.settings.wave_start, old.settings.wave_speed, old.settings.ripple_tail,
+            old.settings.trail_sounds, old.settings.sparkle_count, old.settings.hit_threshold, old.settings.spectrum_bands),
+            (Default::default(), 25, 12, Default::default(), 4, 3.0, 3));
 
         let beat_line = BeatLine { threshold: 3.2, shortest_gap_milliseconds: 700, sounds: BeatSounds::Middle };
         let flash_shape = FlashShape { rise_milliseconds: 120, hold_milliseconds: 250, fade_milliseconds: 650 };
@@ -351,6 +395,13 @@ mod tests {
             beat_line: Some(beat_line),
             flash_shape: Some(flash_shape),
             beats_per_flash: 4,
+            wave_start: super::super::music_styles::WaveStart::End,
+            wave_speed: 42,
+            ripple_tail: 18,
+            trail_sounds: super::super::music_styles::TrailSounds::High,
+            sparkle_count: 5,
+            hit_threshold: 7.3,
+            spectrum_bands: 8,
             ..settings("vivid")
         };
         looks.save("New", new_settings.clone()).unwrap();
@@ -368,6 +419,13 @@ mod tests {
         assert_eq!(stored["settings"]["flash_shape"]["hold_milliseconds"], 250);
         assert_eq!(stored["settings"]["flash_shape"]["fade_milliseconds"], 650);
         assert_eq!(stored["settings"]["beats_per_flash"], 4);
+        assert_eq!(stored["settings"]["wave_start"], "end");
+        assert_eq!(stored["settings"]["wave_speed"], 42);
+        assert_eq!(stored["settings"]["ripple_tail"], 18);
+        assert_eq!(stored["settings"]["trail_sounds"], "high");
+        assert_eq!(stored["settings"]["sparkle_count"], 5);
+        assert_eq!(stored["settings"]["hit_threshold"], 7.3);
+        assert_eq!(stored["settings"]["spectrum_bands"], 8);
         assert_eq!((saved.settings.beat_line, saved.settings.flash_shape, saved.settings.beats_per_flash),
             (Some(beat_line), Some(flash_shape), 4));
     }
@@ -383,6 +441,13 @@ mod tests {
             beat_line: Some(BeatLine { threshold: 99.0, shortest_gap_milliseconds: 10, sounds: BeatSounds::High }),
             flash_shape: Some(FlashShape { rise_milliseconds: 999, hold_milliseconds: 999, fade_milliseconds: 50 }),
             beats_per_flash: 3,
+            wave_start: super::super::music_styles::WaveStart::Start,
+            wave_speed: 90,
+            ripple_tail: 1,
+            trail_sounds: super::super::music_styles::TrailSounds::Bass,
+            sparkle_count: 9,
+            hit_threshold: 99.0,
+            spectrum_bands: 12,
             ..settings("jazz")
         };
         looks.save("Odd", invalid).unwrap();
@@ -391,12 +456,22 @@ mod tests {
         assert_eq!(saved.settings.beat_line, Some(BeatLine { threshold: 12.0, shortest_gap_milliseconds: 400, sounds: BeatSounds::High }));
         assert_eq!(saved.settings.flash_shape, Some(FlashShape { rise_milliseconds: 500, hold_milliseconds: 500, fade_milliseconds: 100 }));
         assert_eq!(saved.settings.beats_per_flash, 1);
+        assert_eq!((saved.settings.wave_start, saved.settings.wave_speed, saved.settings.ripple_tail,
+            saved.settings.trail_sounds, saved.settings.sparkle_count, saved.settings.hit_threshold, saved.settings.spectrum_bands),
+            (super::super::music_styles::WaveStart::Start, 45, 6, super::super::music_styles::TrailSounds::Bass, 6, 12.0, 3));
 
         let path = folder.0.join("music_looks.json");
         let mut content: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         content["looks"][0]["settings"]["beats_per_color"] = serde_json::json!(9);
         content["looks"][0]["settings"]["color_amount"] = serde_json::json!(-2.0);
         content["looks"][0]["settings"]["beats_per_flash"] = serde_json::json!(8);
+        content["looks"][0]["settings"]["wave_start"] = serde_json::json!("random");
+        content["looks"][0]["settings"]["trail_sounds"] = serde_json::json!("noise");
+        content["looks"][0]["settings"]["wave_speed"] = serde_json::json!(2);
+        content["looks"][0]["settings"]["ripple_tail"] = serde_json::json!(30);
+        content["looks"][0]["settings"]["sparkle_count"] = serde_json::json!(0);
+        content["looks"][0]["settings"]["hit_threshold"] = serde_json::json!(1.26);
+        content["looks"][0]["settings"]["spectrum_bands"] = serde_json::json!(5);
         content["looks"][0]["settings"]["beat_line"]["threshold"] = serde_json::json!(-5.0);
         content["looks"][0]["settings"]["beat_line"]["shortest_gap_milliseconds"] = serde_json::json!(9999);
         content["looks"][0]["settings"]["beat_line"]["sounds"] = serde_json::json!("bass");
@@ -409,6 +484,9 @@ mod tests {
         assert_eq!(read.settings.beat_line, Some(BeatLine { threshold: 1.5, shortest_gap_milliseconds: 2000, sounds: BeatSounds::Bass }));
         assert_eq!(read.settings.flash_shape, Some(FlashShape { rise_milliseconds: 500, hold_milliseconds: 500, fade_milliseconds: 100 }));
         assert_eq!(read.settings.beats_per_flash, 1);
+        assert_eq!((read.settings.wave_start, read.settings.wave_speed, read.settings.ripple_tail,
+            read.settings.trail_sounds, read.settings.sparkle_count, read.settings.hit_threshold, read.settings.spectrum_bands),
+            (Default::default(), 10, 20, Default::default(), 1, 1.5, 3));
         assert_eq!(BeatLine { threshold: 2.449, shortest_gap_milliseconds: 400, sounds: BeatSounds::All }.corrected().threshold, 2.4);
     }
 

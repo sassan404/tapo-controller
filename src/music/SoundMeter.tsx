@@ -7,6 +7,7 @@ export type SoundSource = { kind: 'this_computer' } | { kind: 'room'; microphone
 interface SoundEvent {
   source: SoundSource;
   levels: { volume: number; bass: number; middle: number; high: number };
+  hit_counts: [number, number, number];
   silent: boolean;
   beat_count: number;
   tempo: { beats_per_minute: number; steady: boolean } | null;
@@ -15,6 +16,7 @@ interface SoundEvent {
 
 const BEAT_LIGHT_MILLISECONDS = 120;
 const LEVEL_LABELS = { volume: 'Volume', bass: 'Bass', middle: 'Middle', high: 'High' } as const;
+const HIT_RANGES = ['bass', 'middle', 'high'] as const;
 
 /** Says in the title bar while the app listens, also on other screens. */
 export function ListeningIndicator() {
@@ -45,6 +47,9 @@ function useSound() {
   const [beatLit, setBeatLit] = useState(false);
   const lastBeatCount = useRef(0);
   const beatTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [hitLights, setHitLights] = useState<Record<(typeof HIT_RANGES)[number], boolean>>({ bass: false, middle: false, high: false });
+  const lastHitCounts = useRef<[number, number, number]>([0, 0, 0]);
+  const hitTimeouts = useRef<Partial<Record<(typeof HIT_RANGES)[number], ReturnType<typeof setTimeout>>>>({});
 
   useEffect(() => {
     const levelsListening = listen<SoundEvent>('sound-levels', event => {
@@ -55,16 +60,28 @@ function useSound() {
         clearTimeout(beatTimeout.current);
         beatTimeout.current = setTimeout(() => setBeatLit(false), BEAT_LIGHT_MILLISECONDS);
       }
+      event.payload.hit_counts.forEach((count, index) => {
+        const range = HIT_RANGES[index];
+        if (count === lastHitCounts.current[index]) return;
+        lastHitCounts.current[index] = count;
+        setHitLights(lights => ({ ...lights, [range]: true }));
+        clearTimeout(hitTimeouts.current[range]);
+        hitTimeouts.current[range] = setTimeout(
+          () => setHitLights(lights => ({ ...lights, [range]: false })),
+          BEAT_LIGHT_MILLISECONDS,
+        );
+      });
     });
     const stopListening = listen('sound-stopped', () => setSound(null));
     return () => {
       clearTimeout(beatTimeout.current);
+      Object.values(hitTimeouts.current).forEach(clearTimeout);
       levelsListening.then(stop => stop());
       stopListening.then(stop => stop());
     };
   }, []);
 
-  return { sound, beatLit };
+  return { sound, beatLit, hitLights };
 }
 
 /** One line of what the app hears, which says first whether the microphone is on. */
@@ -96,7 +113,7 @@ export function CompactSoundMeter() {
 
 /** Shows what the app hears, and clearly says while it listens. */
 export function SoundMeter() {
-  const { sound, beatLit } = useSound();
+  const { sound, beatLit, hitLights } = useSound();
   if (!sound) return <p className="text-xs text-zinc-500">Starting to listen...</p>;
 
   const usesMicrophone = sound.source.kind === 'room';
@@ -110,16 +127,23 @@ export function SoundMeter() {
         <span aria-label={beatLit ? 'Beat' : 'Beat light'}
           className={`w-6 h-6 shrink-0 rounded-full transition-colors duration-75 ${beatLit ? 'bg-amber-300' : 'bg-zinc-800'}`} />
         <div className="flex-1 space-y-1 min-w-0">
-          {Object.entries(LEVEL_LABELS).map(([key, label]) => (
+          {(Object.keys(LEVEL_LABELS) as (keyof typeof LEVEL_LABELS)[]).map(key => {
+            const label = LEVEL_LABELS[key];
+            return (
             <div key={key} className="flex items-center gap-2">
               <span className="w-14 shrink-0 text-xs text-zinc-500">{label}</span>
+              {key !== 'volume' && (
+                <span aria-label={`${label} hit ${hitLights[key] ? 'heard' : 'light'}`}
+                  className={`w-2 h-2 shrink-0 rounded-full transition-colors duration-75 ${hitLights[key] ? 'bg-amber-300' : 'bg-zinc-800'}`} />
+              )}
               <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100}
                 aria-valuenow={Math.round(sound.levels[key as keyof typeof LEVEL_LABELS] * 100)}
                 className="flex-1 h-1.5 bg-zinc-800 rounded-full overflow-hidden">
                 <div className="h-full bg-violet-500" style={{ width: `${sound.levels[key as keyof typeof LEVEL_LABELS] * 100}%` }} />
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
       <p className="text-xs text-zinc-400">

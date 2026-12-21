@@ -1,8 +1,7 @@
 # Handoff
 
-Where the work stands, for whoever continues it. Written on 2026-12-21 after commit `c7aa199`,
-with step 2 of the music improvements uncommitted on top. Rules for working in this repository are
-in [`AGENTS.md`](../AGENTS.md). What the app does, and where the code is, are in
+Where the work stands, for whoever continues it. Updated on 2026-12-21 after music step 3 of 4.
+Rules for working in this repository are in [`AGENTS.md`](../AGENTS.md). What the app does, and where the code is, are in
 [`README.md`](../README.md). This file only has what those two don't.
 
 Update or delete this file when it no longer matches the code. The code is right, not this file.
@@ -10,8 +9,7 @@ Update or delete this file when it no longer matches the code. The code is right
 ## Start here
 
 1. Read `AGENTS.md`, this file and the README sections on the area you change.
-2. Run `git status -sb` and `git log --oneline -5`. If there are commits after `1f9ba0a`, parts of
-   this file may be done already.
+2. Run `git status -sb` and inspect the recent changes before starting.
 3. Check that everything passes before you change anything:
 
    ```bash
@@ -21,77 +19,57 @@ Update or delete this file when it no longer matches the code. The code is right
    npm run build:frontend
    ```
 
-   With step 2 uncommitted all of these pass, with 335 Rust tests. There are no frontend tests.
+   All four checks pass. There are no frontend tests.
 
 ## State
 
-- Branch `master`, 7 commits ahead of `origin/master`. Nothing is pushed since `e2adce8`.
-- All planned steps are committed: painting, motions, scenes, music, light shows, logs, the panel,
-  and the Gallery and Studio.
-- The last two commits, `bab9fe7` (logs) and `1f9ba0a` (Gallery filters, search, card menus, Back),
-  passed the checks above, but **nobody has reviewed `1f9ba0a` in full** and the user hasn't reported
-  trying it.
-- **Committed `c7aa199`: step 1 of 4 music improvements.** Colour reactions (`off`,
-  `next_color_on_beat`, `follow_tone`, `follow_loudness`, with beats per colour and amount) in
-  `music/color_reaction.rs`, applied before all styles; beat pulse counting in `beat_clock.rs`;
-  stretched live volume and tone in `sound_analysis.rs`; `This computer` ignores the noise check
-  and tolerates about 0.5 s of silence, while `Room` keeps both; Vivid and Neon colour sets for
-  music only (automatic shows still use the old six); new UI in `MusicTab.tsx`; built-in looks
-  updated. The user tried step 1 on the real strip and reported: **all fine**.
-- **Uncommitted: step 2 of 4 music improvements.** Heard flashes now start at full strength in
-  the first frame that can show them at any light delay, including 500 ms, and still count once
-  when switching between heard and predicted beats in `beat_clock.rs`. Volume is smoothed before
-  being stretched with a minimum 30% range measured from the highest value in
-  `sound_analysis.rs`; `LiveSound::default()` is silent, so the lights stay calm before any sound
-  and when the input cannot be opened. `MusicSettings` and `musicChoices.ts` gained `beat_line`,
-  `flash_shape` and `beats_per_flash`, kept in built-in and saved looks and remembered choices,
-  with old looks loading as automatic/null/null/1. My line detection, per-range growth history
-  for all/bass/middle/high and the shared `SoundInput` beat line live in `beat_detection.rs`,
-  `sound_analysis.rs`, `sound_input.rs` and `music_commands.rs`; predicted beats stay automatic
-  only. Pulse can flash every 1, 2 or 4 beats and use a rise/hold/fade shape with overlapping
-  flashes taking the brighter one, while colours change with pulses; other styles ignore those
-  settings. Live graph steps are buffered beside `LiveSound` and sent every 50 ms with the step
-  length; the new `src/music/BeatGraph.tsx` and the closed "Advanced: beats and flashes" section
-  in `MusicTab.tsx` draw the last 6 seconds, show the automatic dashed line or a draggable solid My
-  line with keyboard/slider support, and remember every setting through looks and Surprise me.
-  All four checks pass with 335 Rust tests. Steps 3 and 4 (16 bands, ripples and other effects, a
-  rule editor) are **not** built.
-- Step 2 has not been tried on the real strip yet.
+- Music steps 1 and 2 provide color reactions, live volume/tone scaling, separate Automatic and My
+  line beat controls, predicted beats, and configurable Pulse flashes. The user tried the step 2
+  checklist on the real strip and reported: **all fine**.
+- Music step 3 adds independent bass/middle/high hits and a live-only 16-band analyzer, plus Wave,
+  Ripple, Trail, Sparkle and Drums. Spectrum can use 3, 8 or 16 bands. New settings are saved with
+  music looks and remembered choices; old looks without a band count stay at 3. Five built-in looks
+  were added and Equalizer now uses 16 bands. The flash limiter remains last and unchanged.
+- Step 3 has not been tried on the real strip yet. Step 4, the rule editor, is not built.
 
 ## Next steps
 
 In this order, unless the user says otherwise:
 
-1. **Have the user try step 2 on the strip**: Automatic with Pulse as before; a song without a
-   steady beat brighter than before; drag the line up/down; Listen for Bass then High; flash
-   every 2 beats with a long fade; quiet and loud songs both move; save a look with My line and
-   start it again; switch This computer -> Room -> This computer and keep the line. Fix what
-   fails, then commit step 2 by name.
-2. **Have the user try what is untested** (list below), and fix what fails.
-3. **Review `1f9ba0a`:** `look_history.rs`, `surprise_generator.rs`, `music/color_sets.rs`,
+1. **Have the user try music step 3 on the strip** with the checklist below, and fix what fails.
+2. **Review the Gallery changes:** `look_history.rs`, `surprise_generator.rs`, `music/color_sets.rs`,
    `GallerySurprise.tsx`, `LookCard.tsx` and `Gallery.tsx`.
-4. **Ask about schedules.** 13 commands have no caller in the interface: `last_ip`, `device_info`,
+3. **Ask about schedules.** 13 commands have no caller in the interface: `last_ip`, `device_info`,
    `device_effect`, `available_effects`, `list_presets`, `create_preset`, `delete_preset_cmd`,
    `apply_preset`, `list_schedules`, `create_schedule`, `update_schedule`, `delete_schedule_cmd` and
    `toggle_schedule`. The README still lists schedules and presets as features.
    The proposal was to build a schedules screen that starts scenes, such as Sunrise at 7:00, and to
    remove the old single-colour presets. The user hasn't decided.
-5. **A real build:** `npm run build` has not been tried recently, and there is no installed app yet.
+4. **A real build:** `npm run build` has not been tried recently, and there is no installed app yet.
    The AppImage step may need extra packages.
-6. **The screenshot** in `docs/` shows the old layout.
+5. **The screenshot** in `docs/` shows the old layout.
+
+### Music step 3 checklist for the real strip
+
+- [ ] Color Wave with a clear beat: each beat sends a new colour out from the centre.
+- [ ] Change its speed and starting point while it plays: the waves follow.
+- [ ] Ripples: smooth rings without stutter.
+- [ ] Sound Trail: loud moments travel along the strip.
+- [ ] Sparkles with cymbals or hi-hats: small lights flash and fade.
+- [ ] Drum Kit: bass in the middle, bright sounds at the ends.
+- [ ] Spectrum with 3, then 16 bands: 16 shows much more detail.
+- [ ] Pause the song in each new style: the lights calm down.
+- [ ] An older saved look still looks as before.
 
 Ideas for later, none agreed: moods as a Gallery filter, colour cycles, following a prepared song that
 plays elsewhere, several strips at once, finding a strip whose IP address changed, and offering the
 `tapo` patches to its author.
 
-### Not tried on the real strip, as far as we know
+### Still to try on the real strip
 
-The app's log up to 2026-12-21 21:39 shows only Sunrise, Sunset, Twinkle, Waves, Candle and Aurora
-starting. It shows no music, no show and no lost strip. So these need a try:
+Music steps 1 and 2 have been tried and reported as all fine. Step 3 still needs the checklist above.
+These other behaviors are not confirmed:
 
-- [ ] Music from this computer and from the microphone, with each style, and a music look,
-      including the colour change options, Vivid/Neon sets, the live graph and My line, Flash
-      every 2 or 4 beats and custom flash shapes (step 2 is untested on the strip)
 - [ ] A Beat Saber map, an automatic show, and playing a saved show from the Gallery
 - [ ] Unplugging the strip: the panel and the log say so once, and it recovers by itself
 - [ ] Gallery: each filter, search by colour, Edit, Use with music, and Surprise me with each filter

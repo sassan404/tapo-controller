@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use super::beat_detection::{BeatDetector, BeatLine, GraphStep, Tempo};
 
-const WINDOW_LENGTH: usize = 1024;
+pub(crate) const WINDOW_LENGTH: usize = 1024;
 pub const STEP_LENGTH: usize = 512;
 /// Quieter sound counts as silence: about -60 dB.
 pub const SILENCE: f32 = 0.001;
@@ -108,6 +108,8 @@ pub struct SoundLevels {
 }
 
 pub struct AnalysisStep {
+    /// End of this analysis window, for live hit timing.
+    pub seconds: f64,
     pub levels: SoundLevels,
     pub silent: bool,
     /// When the beat was, if one was found. It can lie one step back.
@@ -305,6 +307,7 @@ impl SoundAnalyzer {
         // The middle of the window that found the beat
         let half_window_seconds = (WINDOW_LENGTH / 2) as f64 / f64::from(self.sample_rate);
         AnalysisStep {
+            seconds,
             levels: if silent { SoundLevels::default() } else { SoundLevels { volume, bass, middle, high } },
             silent,
             beat_seconds: is_beat.then(|| seconds - step_seconds - half_window_seconds),
@@ -335,10 +338,84 @@ impl SoundAnalyzer {
     }
 }
 
+/// A live-only 16-band spectrum. Song study keeps using `SoundAnalyzer` and its smaller FFT.
+pub struct SpectrumAnalyzer {
+    sample_rate: f32,
+    fft: Arc<dyn Fft<f32>>,
+    window: Vec<f32>,
+    power_scale: f32,
+    samples: Vec<f32>,
+    scales: [LevelScale; 16],
+    shown: [f32; 16],
+}
+
+impl SpectrumAnalyzer {
+    const WINDOW_LENGTH: usize = 4096;
+    const STEP_LENGTH: usize = 2048;
+    const LOWEST_FREQUENCY: f32 = 40.0;
+    const HIGHEST_FREQUENCY: f32 = 16000.0;
+
+    pub fn new(sample_rate: u32) -> Self {
+        let step_seconds = Self::STEP_LENGTH as f32 / sample_rate as f32;
+        let window: Vec<f32> = (0..Self::WINDOW_LENGTH)
+            .map(|position| 0.5 - 0.5 * (std::f32::consts::TAU * position as f32 / Self::WINDOW_LENGTH as f32).cos())
+            .collect();
+        let power_scale = 2.0 / (Self::WINDOW_LENGTH as f32 * window.iter().map(|weight| weight * weight).sum::<f32>());
+        Self {
+            sample_rate: sample_rate as f32,
+            fft: FftPlanner::new().plan_fft_forward(Self::WINDOW_LENGTH),
+            window,
+            power_scale,
+            samples: Vec::with_capacity(Self::WINDOW_LENGTH + Self::STEP_LENGTH),
+            scales: std::array::from_fn(|_| LevelScale::new(step_seconds)),
+            shown: [0.0; 16],
+        }
+    }
+
+    pub fn push(&mut self, mono: &[f32], mut on_spectrum: impl FnMut([f32; 16])) {
+        for &sample in mono {
+            self.samples.push(if sample.is_finite() { sample } else { 0.0 });
+            if self.samples.len() == Self::WINDOW_LENGTH {
+                on_spectrum(self.analyze());
+                self.samples.drain(..Self::STEP_LENGTH);
+            }
+        }
+    }
+
+    fn analyze(&mut self) -> [f32; 16] {
+        let mut spectrum: Vec<Complex<f32>> = self.samples.iter().zip(&self.window)
+            .map(|(sample, weight)| Complex::new(sample * weight, 0.0))
+            .collect();
+        self.fft.process(&mut spectrum);
+        let bin_width = self.sample_rate / Self::WINDOW_LENGTH as f32;
+        let band_edges: [f32; 17] = std::array::from_fn(|edge| {
+            Self::LOWEST_FREQUENCY
+                * (Self::HIGHEST_FREQUENCY / Self::LOWEST_FREQUENCY).powf(edge as f32 / 16.0)
+        });
+        let mut levels = [0.0; 16];
+        for band in 0..16 {
+            let power: f32 = spectrum[..Self::WINDOW_LENGTH / 2].iter().enumerate()
+                .filter(|(bin, _)| (band_edges[band]..band_edges[band + 1]).contains(&(*bin as f32 * bin_width)))
+                .map(|(_, value)| value.norm_sqr())
+                .sum();
+            levels[band] = (power * self.power_scale).sqrt();
+            self.scales[band].peak = (self.scales[band].peak * self.scales[band].decay).max(levels[band]);
+        }
+        let loudest_peak = self.scales.iter().map(|scale| scale.peak).fold(0.0f32, f32::max);
+        let step_seconds = Self::STEP_LENGTH as f32 / self.sample_rate;
+        for band in 0..16 {
+            let reference = self.scales[band].peak.max(loudest_peak * 0.05).max(SILENCE);
+            let level = (levels[band] / reference).min(1.0);
+            self.shown[band] = smooth_level(self.shown[band], level, step_seconds);
+        }
+        self.shown
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::music::beat_detection::BeatSounds;
+    use crate::music::beat_detection::{BeatSounds, HitDetector};
 
     const SAMPLE_RATE: u32 = 48000;
 
@@ -570,5 +647,83 @@ mod tests {
         sound.iter_mut().skip(50).step_by(100).for_each(|sample| *sample = f32::INFINITY);
         let result = analyze(&sound);
         assert!(result.tempo.is_some_and(|tempo| (tempo.beats_per_minute - 120.0).abs() < 2.4));
+    }
+
+    fn spectrum_of(frequency: f32, amplitude: f32) -> [f32; 16] {
+        spectrum_of_tones(&[(frequency, amplitude)])
+    }
+
+    fn spectrum_of_tones(tones: &[(f32, f32)]) -> [f32; 16] {
+        let sample_count = (0.5 * SAMPLE_RATE as f32) as usize;
+        let sound: Vec<f32> = (0..sample_count).map(|position| {
+            let seconds = position as f32 / SAMPLE_RATE as f32;
+            tones.iter().map(|(frequency, amplitude)| (seconds * frequency * std::f32::consts::TAU).sin() * amplitude).sum()
+        }).collect();
+        let mut analyzer = SpectrumAnalyzer::new(SAMPLE_RATE);
+        let mut result = [0.0; 16];
+        for piece in sound.chunks(441) {
+            analyzer.push(piece, |spectrum| result = spectrum);
+        }
+        result
+    }
+
+    fn frequency_clicks(frequencies: &[f32], spacing_seconds: f64, click_seconds: f64, seconds: f64) -> Vec<f32> {
+        let sample_count = (seconds * f64::from(SAMPLE_RATE)) as usize;
+        let mut sound = vec![0.0; sample_count];
+        let click_samples = (click_seconds * SAMPLE_RATE as f64) as usize;
+        for (number, &frequency) in frequencies.iter().enumerate() {
+            let start = ((0.2 + number as f64 * spacing_seconds) * SAMPLE_RATE as f64) as usize;
+            for offset in 0..click_samples.min(sample_count.saturating_sub(start)) {
+                let t = offset as f32 / SAMPLE_RATE as f32;
+                let envelope = (std::f32::consts::PI * offset as f32 / click_samples as f32).sin().powi(2);
+                sound[start + offset] += 0.8 * envelope * (t * frequency * std::f32::consts::TAU).sin();
+            }
+        }
+        sound
+    }
+
+    fn detected_hits(sound: &[f32], threshold: f32) -> [[usize; 3]; 2] {
+        let mut counts = [[0usize; 3]; 2];
+        for (case, beat_line) in [None, Some(BeatLine { threshold: 8.0, shortest_gap_milliseconds: 1500, sounds: BeatSounds::High })].into_iter().enumerate() {
+            let mut analyzer = SoundAnalyzer::new(SAMPLE_RATE);
+            analyzer.set_beat_line(beat_line);
+            let mut detector = HitDetector::new(STEP_LENGTH as f64 / f64::from(SAMPLE_RATE));
+            for piece in sound.chunks(441) {
+                analyzer.push(piece, |step| {
+                    for (band, hit) in detector.add([step.bass_onset, step.middle_onset, step.high_onset], step.seconds, threshold).into_iter().enumerate() {
+                        counts[case][band] += usize::from(hit.is_some());
+                    }
+                });
+            }
+        }
+        counts
+    }
+
+    #[test]
+    fn alternating_tone_clicks_only_hit_their_own_range_and_my_line_does_not_change_them() {
+        let sound = frequency_clicks(&[100.0, 800.0, 6000.0, 100.0, 800.0, 6000.0, 100.0], 0.4, 0.05, 3.5);
+        let counts = detected_hits(&sound, 3.0);
+        assert_eq!(counts[0], counts[1], "My line changed the range hits");
+        assert_eq!(counts[0], [3, 2, 2], "{counts:?}");
+    }
+
+    #[test]
+    fn a_higher_hit_threshold_gives_fewer_hits() {
+        let sound = frequency_clicks(&[100.0; 10], 0.16, 0.05, 2.2);
+        let low = detected_hits(&sound, 1.5)[0][0];
+        let high = detected_hits(&sound, 12.0)[0][0];
+        assert!(low > high, "threshold 1.5 heard {low}, threshold 12 heard {high}");
+    }
+
+    #[test]
+    fn live_spectrum_places_tones_in_logarithmic_bands_without_boosting_empty_bands() {
+        for (frequency, expected_band) in [(60.0, 1), (440.0, 6), (8000.0, 14)] {
+            let spectrum = spectrum_of(frequency, 0.5);
+            let strongest = spectrum.iter().enumerate().max_by(|first, second| first.1.total_cmp(second.1)).unwrap().0;
+            assert_eq!(strongest, expected_band, "{frequency} Hz: {spectrum:?}");
+        }
+        let mixed = spectrum_of_tones(&[(60.0, 0.001), (8000.0, 0.5)]);
+        assert!(mixed[1] < 0.1, "an almost empty band was boosted: {mixed:?}");
+        assert!(mixed[14] > 0.9);
     }
 }

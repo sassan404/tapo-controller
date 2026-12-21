@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,8 @@ use super::color_reaction::{apply as apply_reaction, corrected_beats_per_color, 
 use super::frame::{keep_short_flashes, Frame};
 use super::frame_writer::FrameSource;
 use super::live_activity::{ActivityReader, LiveActivity, LiveSource};
-use super::music_styles::{render, MusicStyle, StyleMoment};
+pub use super::music_styles::{TrailSounds, WaveStart};
+use super::music_styles::{render, HitRange, MusicStyle, StyleHit, StyleMoment, StylePulse, TrailSample};
 use super::sound_analysis::SoundLevels;
 use super::sound_input::{LiveSound, SoundInput, SoundSource};
 use crate::segments::SegmentState;
@@ -31,10 +33,17 @@ const SILENCE_TOLERANCE_SECONDS: f32 = 0.5;
 /// How long the tone and the loudness take to follow the sound for the color reactions.
 const TONE_SECONDS: f32 = 0.3;
 const LOUDNESS_SECONDS: f32 = 0.5;
+const EFFECT_HISTORY_SECONDS: Duration = Duration::from_secs(8);
+const TRAIL_SMOOTHING_SECONDS: f32 = 0.4;
 
 fn default_beats_per_color() -> u8 { 1 }
 fn default_color_amount() -> f32 { 0.7 }
 fn default_beats_per_flash() -> u8 { 1 }
+fn default_wave_speed() -> u8 { 25 }
+fn default_ripple_tail() -> u8 { 12 }
+fn default_sparkle_count() -> u8 { 4 }
+fn default_hit_threshold() -> f32 { 3.0 }
+fn default_spectrum_bands() -> u8 { 3 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct MusicSettings {
@@ -63,6 +72,20 @@ pub struct MusicSettings {
     /// 1, 2 or 4 beats between flashes, for Pulse.
     #[serde(default = "default_beats_per_flash")]
     pub beats_per_flash: u8,
+    #[serde(default, deserialize_with = "super::music_styles::deserialize_wave_start")]
+    pub wave_start: WaveStart,
+    #[serde(default = "default_wave_speed")]
+    pub wave_speed: u8,
+    #[serde(default = "default_ripple_tail")]
+    pub ripple_tail: u8,
+    #[serde(default, deserialize_with = "super::music_styles::deserialize_trail_sounds")]
+    pub trail_sounds: TrailSounds,
+    #[serde(default = "default_sparkle_count")]
+    pub sparkle_count: u8,
+    #[serde(default = "default_hit_threshold")]
+    pub hit_threshold: f32,
+    #[serde(default = "default_spectrum_bands")]
+    pub spectrum_bands: u8,
 }
 
 impl MusicSettings {
@@ -79,6 +102,20 @@ impl MusicSettings {
             beats_per_flash: match self.beats_per_flash {
                 1 | 2 | 4 => self.beats_per_flash,
                 _ => 1,
+            },
+            wave_start: self.wave_start,
+            wave_speed: self.wave_speed.clamp(10, 45),
+            ripple_tail: self.ripple_tail.clamp(6, 20),
+            trail_sounds: self.trail_sounds,
+            sparkle_count: self.sparkle_count.clamp(1, 6),
+            hit_threshold: if self.hit_threshold.is_finite() {
+                (self.hit_threshold.clamp(1.5, 12.0) * 10.0).round() / 10.0
+            } else {
+                default_hit_threshold()
+            },
+            spectrum_bands: match self.spectrum_bands {
+                3 | 8 | 16 => self.spectrum_bands,
+                _ => default_spectrum_bands(),
             },
             ..self
         }
@@ -112,6 +149,48 @@ pub struct MusicSource {
     last_levels: SoundLevels,
     tone_target: f32,
     loudness_target: f32,
+    last_hit_counts: [u64; 3],
+    style_pulses: VecDeque<StylePulse>,
+    style_hits: VecDeque<StyleHit>,
+    trail: TrailHistory,
+}
+
+#[derive(Default)]
+struct TrailHistory {
+    smoothed: f32,
+    last_at: Option<Instant>,
+    recent: VecDeque<(Instant, f32)>,
+    samples: VecDeque<TrailSample>,
+}
+
+impl TrailHistory {
+    fn push(&mut self, at: Instant, heard: f32) {
+        let elapsed = self.last_at.map_or(0.13, |last| at.saturating_duration_since(last).as_secs_f32()).min(0.5);
+        self.smoothed += (heard.clamp(0.0, 1.0) - self.smoothed) * (1.0 - (-elapsed / TRAIL_SMOOTHING_SECONDS).exp());
+        self.last_at = Some(at);
+        self.recent.push_back((at, self.smoothed));
+        while self.recent.front().is_some_and(|(time, _)| at.saturating_duration_since(*time) > Duration::from_secs(4)) {
+            self.recent.pop_front();
+        }
+        while self.recent.len() > 256 {
+            self.recent.pop_front();
+        }
+        let lowest = self.recent.iter().map(|(_, level)| *level).fold(f32::MAX, f32::min);
+        let highest = self.recent.iter().map(|(_, level)| *level).fold(0.0f32, f32::max);
+        let range = (highest - lowest).max(highest * 0.3);
+        let level = if self.smoothed < 0.001 {
+            0.0
+        } else {
+            ((self.smoothed - (highest - range)) / range.max(f32::EPSILON)).clamp(0.0, 1.0)
+        };
+        self.samples.push_back(TrailSample { at, level });
+        while self.samples.front().is_some_and(|sample| at.saturating_duration_since(sample.at) > EFFECT_HISTORY_SECONDS) {
+            self.samples.pop_front();
+        }
+        while self.samples.len() > 128 {
+            self.samples.pop_front();
+        }
+    }
 }
 
 impl MusicSource {
@@ -127,6 +206,10 @@ impl MusicSource {
             last_levels: SoundLevels::default(),
             tone_target: 0.0,
             loudness_target: 0.0,
+            last_hit_counts: [0; 3],
+            style_pulses: VecDeque::new(),
+            style_hits: VecDeque::new(),
+            trail: TrailHistory::default(),
         }
     }
 
@@ -151,6 +234,29 @@ impl MusicSource {
             }
             SoundSource::Room { .. } => (!sound.silent && sound.above_noise >= needed_ratio, sound.levels),
         };
+        let trail_level = match settings.trail_sounds {
+            TrailSounds::Volume => levels.volume,
+            TrailSounds::Bass => levels.bass,
+            TrailSounds::Middle => levels.middle,
+            TrailSounds::High => levels.high,
+        };
+        self.trail.push(until, trail_level);
+        let hit_ranges = [HitRange::Bass, HitRange::Middle, HitRange::High];
+        for (band, hit) in sound.hits.iter().enumerate() {
+            if hears_music && hit.count > self.last_hit_counts[band] && hit.last_at.is_some() {
+                let first_new = (self.last_hit_counts[band] + 1).max(hit.count.saturating_sub(7));
+                for count in first_new..=hit.count {
+                    self.style_hits.push_back(StyleHit { started_at: until, range: hit_ranges[band], seed: count });
+                }
+            }
+            self.last_hit_counts[band] = hit.count;
+        }
+        while self.style_hits.front().is_some_and(|hit| until.saturating_duration_since(hit.started_at) > Duration::from_secs(1)) {
+            self.style_hits.pop_front();
+        }
+        while self.style_hits.len() > 64 {
+            self.style_hits.pop_front();
+        }
         let (target, seconds) = if hears_music { (1.0, WAKING_SECONDS) } else { (0.0, SETTLING_SECONDS) };
         self.presence += (target - self.presence) * (1.0 - (-elapsed / seconds).exp());
         if !hears_music && self.presence < 0.5 {
@@ -175,7 +281,7 @@ impl MusicSource {
         let drift_speed = CALM_DRIFT_SPEED + LIVELY_DRIFT_SPEED * levels.volume * self.presence;
         let (drift_at_until, presence) = (self.drift + drift_speed * elapsed, self.presence);
         let tempo = if settings.beat_line.is_some() { None } else { sound.tempo };
-        let reaction = settings.color_reaction;
+        let reaction = if settings.style == MusicStyle::Wave { ColorReaction::Off } else { settings.color_reaction };
         let beats_per_color = u64::from(corrected_beats_per_color(settings.beats_per_color));
         let beats_per_flash = if settings.style == MusicStyle::Pulse {
             u64::from(corrected_beats_per_flash(settings.beats_per_flash))
@@ -192,8 +298,15 @@ impl MusicSource {
         };
         self.clock.start_frame(until);
         let clock = &mut self.clock;
+        let mut pulses: Vec<StylePulse> = self.style_pulses.iter().copied().collect();
+        let trail_samples: Vec<TrailSample> = self.trail.samples.iter().copied().collect();
+        let hits: Vec<StyleHit> = self.style_hits.iter().copied().collect();
         let colors = keep_short_flashes(from, until, |moment| {
-            let (pulse, beat_count) = clock.flash_and_count(moment, tempo, beats_per_flash as u32, flash_shape);
+            let (pulse, beat_count, new_pulse) = clock.flash_and_count_with_start(moment, tempo, beats_per_flash as u32, flash_shape);
+            if let Some(new_pulse) = new_pulse {
+                let started_at = if new_pulse.started_at < from { until } else { new_pulse.started_at };
+                pulses.push(StylePulse { started_at, pulse_count: new_pulse.pulse_count });
+            }
             let reacted = apply_reaction(reaction, palette, &ReactionMoment {
                 pulse_steps: beat_count / color_beats,
                 target: reaction_target,
@@ -203,12 +316,29 @@ impl MusicSource {
             render(settings.style, &StyleMoment {
                 palette: &reacted,
                 levels,
+                spectrum: &sound.spectrum,
+                spectrum_bands: settings.spectrum_bands,
+                at: moment,
+                wave_start: settings.wave_start,
+                wave_speed: settings.wave_speed,
+                ripple_tail: settings.ripple_tail,
+                trail_speed: settings.wave_speed,
+                trail_samples: &trail_samples,
+                sparkle_count: settings.sparkle_count,
+                beats_per_color: settings.beats_per_color,
+                pulses: &pulses,
+                hits: &hits,
                 pulse,
                 presence,
                 strength: settings.strength,
                 drift: drift_at_until - drift_speed * seconds_before_until,
             })
         });
+        pulses.retain(|pulse| pulse.started_at > until || until.saturating_duration_since(pulse.started_at) <= EFFECT_HISTORY_SECONDS);
+        while pulses.len() > 64 {
+            pulses.remove(0);
+        }
+        self.style_pulses = pulses.into();
         self.drift = drift_at_until % palette.len().max(1) as f32;
         Frame::still(colors)
     }
@@ -245,6 +375,7 @@ mod tests {
     use crate::music::fake_strip::strip_data;
     use crate::music::flash_limit::FlashLimiter;
     use crate::music::sound_analysis::SoundLevels;
+    use crate::music::sound_input::SoundHit;
     use crate::music::beat_detection::BeatSounds;
     use serde_json::Value;
 
@@ -262,6 +393,13 @@ mod tests {
             beat_line: None,
             flash_shape: None,
             beats_per_flash: 1,
+            wave_start: WaveStart::Center,
+            wave_speed: 25,
+            ripple_tail: 12,
+            trail_sounds: TrailSounds::Volume,
+            sparkle_count: 4,
+            hit_threshold: 3.0,
+            spectrum_bands: 3,
         }
     }
 
@@ -320,6 +458,10 @@ mod tests {
                 last_levels: SoundLevels::default(),
                 tone_target: 0.0,
                 loudness_target: 0.0,
+                last_hit_counts: [0; 3],
+                style_pulses: VecDeque::new(),
+                style_hits: VecDeque::new(),
+                trail: TrailHistory::default(),
             }
         }
     }
@@ -427,6 +569,39 @@ mod tests {
     }
 
     #[test]
+    fn drums_show_each_hit_at_full_strength_and_my_line_does_not_change_the_ranges() {
+        let sound = LiveSound {
+            levels: SoundLevels { volume: 0.8, bass: 0.8, middle: 0.8, high: 0.8 },
+            silent: false,
+            above_noise: 8.0,
+            hits: [SoundHit { count: 1, last_at: Some(std::time::Instant::now()) }, SoundHit::default(), SoundHit::default()],
+            ..Default::default()
+        };
+        let render_with_line = |beat_line| {
+            let mut music_settings = settings(MusicStyle::Drums);
+            music_settings.strength = 1.0;
+            music_settings.beat_line = beat_line;
+            let mut source = MusicSource::new_for_test();
+            let start = Instant::now();
+            let mut from = start;
+            for number in 1..=8 {
+                let until = start + FRAME * number;
+                let quiet = LiveSound { levels: sound.levels, silent: false, above_noise: 8.0, ..Default::default() };
+                source.frame_from(&quiet, &music_settings, &palette(), &SoundSource::ThisComputer, from, until);
+                from = until;
+            }
+            source.frame_from(&sound, &music_settings, &palette(), &SoundSource::ThisComputer, from, from + FRAME)
+        };
+        let automatic = render_with_line(None);
+        let my_line = render_with_line(Some(BeatLine {
+            threshold: 12.0, shortest_gap_milliseconds: 2000, sounds: BeatSounds::High,
+        }));
+        assert_eq!(automatic, my_line);
+        assert!(automatic.segments[25][2] >= 90, "the first visible bass hit was dimmed");
+        assert!(automatic.segments[0][2] < 30 && automatic.segments[10][2] < 30, "bass hit lit another range");
+    }
+
+    #[test]
     fn flow_drifts_slowly_in_silence_and_faster_with_music() {
         let moved = |sound_at: fn(f64, std::time::Instant) -> LiveSound, source: SoundSource| {
             let frames = frames_for(settings(MusicStyle::Flow), &palette(), &source, 20_000 / FRAME.as_millis() as usize, sound_at);
@@ -463,6 +638,29 @@ mod tests {
                     transitions.abs_diff(expected) <= 2,
                     "{mode}, every {beats_per_color}: {transitions} steps instead of {expected}",
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn wave_uses_heard_and_predicted_pulses_every_one_two_or_four_beats() {
+        for (mode, predicted) in [("heard", false), ("predicted", true)] {
+            for (beats_per_color, expected) in [(1, 10), (2, 5), (4, 2)] {
+                let mut wave = settings(MusicStyle::Wave);
+                wave.wave_start = WaveStart::Start;
+                wave.wave_speed = 45;
+                wave.beats_per_color = beats_per_color;
+                wave.color_reaction = ColorReaction::FollowTone;
+                wave.color_amount = 1.0;
+                let frames = frames_for(
+                    wave,
+                    &blocks(),
+                    &SoundSource::ThisComputer,
+                    20_000 / FRAME.as_millis() as usize,
+                    |seconds, start| music_with_tempo(seconds, start, |time| predicted && time > 4.0),
+                );
+                let transitions = hue_transitions(&frames[frames.len() * 3 / 4..]);
+                assert!(transitions.abs_diff(expected) <= 1, "{mode}, every {beats_per_color}: {transitions} changes, expected {expected}");
             }
         }
     }
@@ -538,6 +736,86 @@ mod tests {
         turns.iter()
             .map(|&start| turns.iter().filter(|&&turn| turn >= start && turn - start < Duration::from_secs(1)).count())
             .max().unwrap_or(0) as f32 / 2.0
+    }
+
+    fn limiter_changed_frame_percentage(
+        settings: MusicSettings,
+        palette: &[SegmentState],
+        sound_at: impl Fn(f64, std::time::Instant) -> LiveSound,
+    ) -> f32 {
+        let frame_count = 20_000 / FRAME.as_millis() as usize;
+        let frames = frames_for(settings, palette, &SoundSource::ThisComputer, frame_count, sound_at);
+        let start = Instant::now();
+        let mut limiter = FlashLimiter::default();
+        let mut changed = 0;
+        for (number, frame) in frames.into_iter().enumerate() {
+            let mut shown = frame.segments.clone();
+            limiter.limit(&mut shown, start + FRAME * (number + 1) as u32);
+            changed += usize::from(shown != frame.segments);
+        }
+        changed as f32 * 100.0 / frame_count as f32
+    }
+
+    #[test]
+    fn new_styles_keep_the_flash_limiter_from_holding_back_frames() {
+        let solid = strip_data(true, 0, Value::Null, Value::Null);
+        let vivid = color_palette("vivid", 50, &solid, &[]).unwrap();
+        for (style, speed) in [
+            (MusicStyle::Wave, 10),
+            (MusicStyle::Wave, 25),
+            (MusicStyle::Wave, 45),
+            (MusicStyle::Ripple, 10),
+            (MusicStyle::Ripple, 25),
+            (MusicStyle::Ripple, 45),
+            (MusicStyle::Trail, 10),
+            (MusicStyle::Trail, 25),
+            (MusicStyle::Trail, 45),
+            (MusicStyle::Sparkle, 10),
+            (MusicStyle::Sparkle, 25),
+            (MusicStyle::Sparkle, 45),
+        ] {
+            let mut strong = settings(style);
+            strong.colors = "vivid".to_string();
+            strong.strength = 1.0;
+            strong.wave_speed = speed;
+            strong.color_reaction = ColorReaction::NextColorOnBeat;
+            strong.beats_per_color = 1;
+            let changed = limiter_changed_frame_percentage(strong, &vivid, |seconds, start| {
+                let mut sound = music_with_tempo(seconds, start, |time| time > 4.0);
+                if style == MusicStyle::Trail {
+                    let since_hit = seconds % 0.5;
+                    sound.levels.volume = if since_hit < 0.08 {
+                        1.0 - (-since_hit as f32 / 0.03).exp()
+                    } else {
+                        (1.0 - (-0.08f32 / 0.03).exp()) * (-(since_hit as f32 - 0.08) / 0.25).exp()
+                    };
+                }
+                if style == MusicStyle::Sparkle {
+                    let hit_count = (seconds * 7.0) as u64;
+                    sound.hits[2] = SoundHit {
+                        count: hit_count,
+                        last_at: (hit_count > 0).then(std::time::Instant::now),
+                    };
+                }
+                sound
+            });
+            assert!(changed <= 5.0, "{style:?} at {speed} segments/s: limiter changed {changed:.1}% of frames");
+        }
+
+        let mut drums = settings(MusicStyle::Drums);
+        drums.colors = "vivid".to_string();
+        drums.strength = 1.0;
+        let changed = limiter_changed_frame_percentage(drums, &vivid, |seconds, start| {
+            let mut sound = music_with_tempo(seconds, start, |time| time > 4.0);
+            let hit_count = (seconds * 2.0) as u64;
+            let hit = SoundHit {
+                count: hit_count,
+                last_at: (hit_count > 0).then(std::time::Instant::now),
+            };
+            sound.hits = [hit; 3];
+            sound
+        });
+        assert!(changed <= 10.0, "Drums: limiter changed {changed:.1}% of frames");
     }
 
     #[test]

@@ -37,8 +37,10 @@ struct PlayingMusic {
 struct SoundEvent {
     source: SoundSource,
     levels: SoundLevels,
+    spectrum: [f32; 16],
     silent: bool,
     beat_count: u64,
+    hit_counts: [u64; 3],
     tempo: Option<Tempo>,
     problem: String,
     /// Every analysis step since the last event.
@@ -73,8 +75,10 @@ fn report_sound(app: AppHandle, input: Weak<SoundInput>) {
             app.emit("sound-levels", SoundEvent {
                 source: input.source.clone(),
                 levels: sound.levels,
+                spectrum: sound.spectrum,
                 silent: sound.silent,
                 beat_count: sound.beat_count,
+                hit_counts: sound.hits.map(|hit| hit.count),
                 tempo: sound.tempo,
                 problem: sound.problem,
                 steps,
@@ -87,8 +91,8 @@ fn report_sound(app: AppHandle, input: Weak<SoundInput>) {
     });
 }
 
-fn start_input(app: &AppHandle, source: SoundSource, beat_line: Option<BeatLine>) -> Arc<SoundInput> {
-    let input = Arc::new(SoundInput::start_with_beat_line(source, beat_line));
+fn start_input(app: &AppHandle, source: SoundSource, beat_line: Option<BeatLine>, hit_threshold: f32) -> Arc<SoundInput> {
+    let input = Arc::new(SoundInput::start_with_settings(source, beat_line, hit_threshold));
     report_sound(app.clone(), Arc::downgrade(&input));
     input
 }
@@ -136,10 +140,11 @@ pub async fn start_music(
         let saved_scenes = source_app.state::<SceneLibraryState>().0.list().unwrap_or_default();
         let palette = palette(&settings.colors, started.segment_count, &started.earlier_lights, &saved_scenes)?;
         let beat_line = settings.beat_line;
+        let hit_threshold = settings.hit_threshold;
         let choices = Arc::new(Mutex::new(MusicChoices {
             settings,
             palette,
-            input: start_input(&source_app, req.source, beat_line),
+            input: start_input(&source_app, req.source, beat_line, hit_threshold),
         }));
         *source_app.state::<CurrentMusic>().0.lock().unwrap() = Some(PlayingMusic {
             ip: req.ip,
@@ -193,8 +198,10 @@ fn change_playing_music(settings: MusicSettings, current: &CurrentMusic, library
         choices.palette = palette(&settings.colors, segment_count, &earlier_lights, &saved_scenes)?;
     }
     let beat_line = settings.beat_line;
+    let hit_threshold = settings.hit_threshold;
     choices.settings = settings;
     choices.input.set_beat_line(beat_line);
+    choices.input.set_hit_threshold(hit_threshold);
     Ok(())
 }
 
@@ -202,8 +209,11 @@ fn change_playing_music(settings: MusicSettings, current: &CurrentMusic, library
 #[tauri::command]
 pub fn change_music_source(source: SoundSource, app: AppHandle, current: State<'_, CurrentMusic>) {
     if let Some((choices, _, _)) = playing_choices(&current) {
-        let beat_line = choices.lock().unwrap().settings.beat_line;
-        let input = start_input(&app, source, beat_line);
+        let (beat_line, hit_threshold) = {
+            let choices = choices.lock().unwrap();
+            (choices.settings.beat_line, choices.settings.hit_threshold)
+        };
+        let input = start_input(&app, source, beat_line, hit_threshold);
         choices.lock().unwrap().input = input;
     }
 }

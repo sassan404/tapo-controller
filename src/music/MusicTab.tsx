@@ -8,6 +8,7 @@ import { SegmentColor } from '../segmentAnimation';
 import { BeatGraph } from './BeatGraph';
 import { LightDelayCalibration } from './LightDelayCalibration';
 import { stopMusic, useLiveOutput } from './liveOutput';
+import { Choice, labelClassName, MusicStyleSettings, rowClassName, Slider, StyleChoice } from './MusicStyleSettings';
 import {
   BEAT_SOUND_LABELS, BeatLine, COLOR_REACTION_LABELS, DEFAULT_BEAT_LINE, DEFAULT_FLASH_SHAPE,
   FlashShape, loadChoices, MusicChoices, musicSettings, rememberChoices, soundSource, STYLE_LABELS,
@@ -27,42 +28,6 @@ interface ColorSet {
 }
 
 const STRIP_COLORS: ColorSet = { key: 'on_the_strip_now', name: 'On the strip now', colors: [] };
-
-const rowClassName = 'flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-3';
-const labelClassName = 'w-24 shrink-0 text-sm text-zinc-400 sm:pt-1.5';
-
-function Choice({ label, pressed, onClick, children }: { label: string; pressed: boolean; onClick: () => void; children?: React.ReactNode }) {
-  return (
-    <button type="button" aria-pressed={pressed} onClick={onClick}
-      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg transition-colors ${pressed ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'}`}>
-      {label}{children}
-    </button>
-  );
-}
-
-function Slider({ label, value, onChange, disabled, note, lowest = 0, highest = 100, step = 1, format = number => `${number}%` }: {
-  label: string;
-  value: number;
-  onChange: (value: number) => void;
-  disabled?: boolean;
-  note?: string;
-  lowest?: number;
-  highest?: number;
-  step?: number;
-  format?: (value: number) => string;
-}) {
-  return (
-    <label className={`block flex-1 min-w-[140px] ${disabled ? 'opacity-50' : ''}`}>
-      <span className="flex items-center justify-between gap-2 mb-2 text-sm text-zinc-400">
-        <span>{label}{note && <span className="ml-1 text-xs text-zinc-500">({note})</span>}</span>
-        <span className="font-medium text-violet-400">{format(value)}</span>
-      </span>
-      <input type="range" min={lowest} max={highest} step={step} value={value} disabled={disabled}
-        onChange={event => onChange(Number(event.target.value))}
-        className="w-full disabled:cursor-not-allowed" />
-    </label>
-  );
-}
 
 /** Lights the strip with the music. Everything is preselected, so that Start works at once. */
 export function MusicTab({ ip, savedScenes, scenes }: {
@@ -186,13 +151,15 @@ export function MusicTab({ ip, savedScenes, scenes }: {
 
         <div className={rowClassName}>
           <span className={labelClassName} id="music-style">Style</span>
-          <div role="group" aria-labelledby="music-style" className="flex flex-wrap gap-1">
-            {Object.entries(STYLE_LABELS).map(([style, label]) => (
-              <Choice key={style} label={label} pressed={choices.style === style}
+          <div role="group" aria-labelledby="music-style" className="flex flex-wrap gap-1.5">
+            {Object.keys(STYLE_LABELS).map(style => (
+              <StyleChoice key={style} style={style as MusicChoices['style']} pressed={choices.style === style}
                 onClick={() => choose({ style: style as MusicChoices['style'] })} />
             ))}
           </div>
         </div>
+
+        <MusicStyleSettings choices={choices} onChange={changed => choose(changed)} />
 
         <div className={rowClassName}>
           <span className={labelClassName} id="music-colors">Colors</span>
@@ -209,32 +176,36 @@ export function MusicTab({ ip, savedScenes, scenes }: {
           </div>
         </div>
 
-        <div className={rowClassName}>
-          <span className={labelClassName} id="music-color-change">Color change</span>
-          <div role="group" aria-labelledby="music-color-change" className="flex flex-wrap gap-1">
-            {Object.entries(COLOR_REACTION_LABELS).map(([reaction, label]) => (
-              <Choice key={reaction} label={label} pressed={choices.color_reaction === reaction}
-                onClick={() => choose({ color_reaction: reaction as MusicChoices['color_reaction'] })} />
-            ))}
-          </div>
-        </div>
-
-        {choices.color_reaction === 'next_color_on_beat' && (
-          <div className={rowClassName}>
-            <span className={labelClassName}>Every</span>
-            <div role="group" aria-label="Beats per color change" className="flex flex-wrap gap-1">
-              {([1, 2, 4] as const).map(beats => (
-                <Choice key={beats} label={`${beats} ${beats === 1 ? 'beat' : 'beats'}`} pressed={choices.beats_per_color === beats}
-                  onClick={() => choose({ beats_per_color: beats })} />
-              ))}
+        {choices.style !== 'wave' && (
+          <>
+            <div className={rowClassName}>
+              <span className={labelClassName} id="music-color-change">Color change</span>
+              <div role="group" aria-labelledby="music-color-change" className="flex flex-wrap gap-1">
+                {Object.entries(COLOR_REACTION_LABELS).map(([reaction, label]) => (
+                  <Choice key={reaction} label={label} pressed={choices.color_reaction === reaction}
+                    onClick={() => choose({ color_reaction: reaction as MusicChoices['color_reaction'] })} />
+                ))}
+              </div>
             </div>
-          </div>
-        )}
 
-        {(choices.color_reaction === 'follow_tone' || choices.color_reaction === 'follow_loudness') && (
-          <div className="flex flex-wrap gap-4">
-            <Slider label="Amount" value={choices.color_amount} onChange={color_amount => choose({ color_amount })} />
-          </div>
+            {choices.color_reaction === 'next_color_on_beat' && (
+              <div className={rowClassName}>
+                <span className={labelClassName}>Every</span>
+                <div role="group" aria-label="Beats per color change" className="flex flex-wrap gap-1">
+                  {([1, 2, 4] as const).map(beats => (
+                    <Choice key={beats} label={`${beats} ${beats === 1 ? 'beat' : 'beats'}`} pressed={choices.beats_per_color === beats}
+                      onClick={() => choose({ beats_per_color: beats })} />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {(choices.color_reaction === 'follow_tone' || choices.color_reaction === 'follow_loudness') && (
+              <div className="flex flex-wrap gap-4">
+                <Slider label="Amount" value={choices.color_amount} onChange={color_amount => choose({ color_amount })} />
+              </div>
+            )}
+          </>
         )}
 
         {chosenSet && chosenSet.key !== STRIP_COLORS.key && chosenSet.colors.length === 1 && (
@@ -352,7 +323,8 @@ export function MusicTab({ ip, savedScenes, scenes }: {
             </>
           )}
 
-          {choices.style !== 'pulse' && choices.color_reaction !== 'next_color_on_beat' && (
+          {choices.style !== 'pulse' && choices.style !== 'wave' && choices.style !== 'ripple'
+            && choices.color_reaction !== 'next_color_on_beat' && (
             <p className="text-xs text-zinc-500">Beats do not change the lights with this style and color change.</p>
           )}
           {choices.sourceKind === 'room' && (

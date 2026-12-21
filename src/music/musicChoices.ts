@@ -1,7 +1,22 @@
 import type { SegmentColor } from '../segmentAnimation';
 import type { SoundSource } from './SoundMeter';
 
-export const STYLE_LABELS = { pulse: 'Pulse', level: 'Level', flow: 'Flow', spectrum: 'Spectrum' };
+export const STYLE_LABELS = {
+  pulse: 'Pulse', level: 'Level', flow: 'Flow', spectrum: 'Spectrum',
+  wave: 'Wave', ripple: 'Ripple', trail: 'Trail', sparkle: 'Sparkle', drums: 'Drums',
+};
+
+export const STYLE_DESCRIPTIONS = {
+  pulse: 'A flash on each beat.',
+  level: 'Fills from the middle as sound gets louder.',
+  flow: 'Colors drift faster with lively music.',
+  spectrum: 'Low to high sounds spread along the strip.',
+  wave: 'A new color travels on each beat.',
+  ripple: 'A beat sends a soft ring along the strip.',
+  trail: 'Recent sound travels along the strip.',
+  sparkle: 'High hits light random segments.',
+  drums: 'Bass, middle and high hits have their own parts.',
+};
 
 export const COLOR_REACTION_LABELS = {
   next_color_on_beat: 'Next color on the beat',
@@ -16,6 +31,9 @@ export type ColorReaction = keyof typeof COLOR_REACTION_LABELS;
 export type BeatSounds = keyof typeof BEAT_SOUND_LABELS;
 export type BeatsPerColor = 1 | 2 | 4;
 export type BeatsPerFlash = 1 | 2 | 4;
+export type WaveStart = 'center' | 'ends' | 'start' | 'end';
+export type TrailSounds = 'volume' | 'bass' | 'middle' | 'high';
+export type SpectrumBands = 3 | 8 | 16;
 
 export interface BeatLine {
   /** 1.5 to 12, in steps of 0.1. */
@@ -64,6 +82,13 @@ export interface MusicChoices {
   /** Null keeps the ordinary pulse fade. */
   flash_shape: FlashShape | null;
   beats_per_flash: BeatsPerFlash;
+  wave_start: WaveStart;
+  wave_speed: number;
+  ripple_tail: number;
+  trail_sounds: TrailSounds;
+  sparkle_count: number;
+  hit_threshold: number;
+  spectrum_bands: SpectrumBands;
 }
 
 /** As live_music.rs reads them, with sliders from 0 to 1. */
@@ -78,6 +103,13 @@ export interface MusicSettings {
   beat_line: BeatLine | null;
   flash_shape: FlashShape | null;
   beats_per_flash: number;
+  wave_start: WaveStart;
+  wave_speed: number;
+  ripple_tail: number;
+  trail_sounds: TrailSounds;
+  sparkle_count: number;
+  hit_threshold: number;
+  spectrum_bands: SpectrumBands;
 }
 
 /** Made by music_looks.rs. It leaves out what the app listens to. */
@@ -97,6 +129,8 @@ const DEFAULT_CHOICES: MusicChoices = {
   sourceKind: 'this_computer', microphoneId: '', style: 'pulse', colors: 'vivid', sensitivity: 50, strength: 70,
   color_reaction: 'next_color_on_beat', beats_per_color: 1, color_amount: 70,
   beat_line: null, flash_shape: null, beats_per_flash: 1,
+  wave_start: 'center', wave_speed: 25, ripple_tail: 12, trail_sounds: 'volume',
+  sparkle_count: 4, hit_threshold: 3.0, spectrum_bands: 16,
 };
 
 function correctedReaction(reaction: unknown): ColorReaction {
@@ -111,6 +145,30 @@ function correctedBeats(beats: unknown): BeatsPerColor {
 
 function correctedBeatsPerFlash(beats: unknown): BeatsPerFlash {
   return beats === 1 || beats === 2 || beats === 4 ? beats : 1;
+}
+
+function correctedWaveStart(start: unknown): WaveStart {
+  return start === 'center' || start === 'ends' || start === 'start' || start === 'end' ? start : 'center';
+}
+
+function correctedTrailSounds(sounds: unknown): TrailSounds {
+  return sounds === 'volume' || sounds === 'bass' || sounds === 'middle' || sounds === 'high' ? sounds : 'volume';
+}
+
+function correctedSpectrumBands(bands: unknown): SpectrumBands {
+  return bands === 3 || bands === 8 || bands === 16 ? bands : 3;
+}
+
+function correctedRange(value: unknown, lowest: number, highest: number, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(highest, Math.max(lowest, Math.round(value)))
+    : fallback;
+}
+
+function correctedHitThreshold(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.round(Math.min(12, Math.max(1.5, value)) * 10) / 10
+    : 3.0;
 }
 
 function correctedAmount(amount: unknown): number {
@@ -170,6 +228,13 @@ export function loadChoices(): MusicChoices {
       beat_line: correctedBeatLine(merged.beat_line),
       flash_shape: correctedFlashShape(merged.flash_shape),
       beats_per_flash: correctedBeatsPerFlash(merged.beats_per_flash),
+      wave_start: correctedWaveStart(merged.wave_start),
+      wave_speed: correctedRange(merged.wave_speed, 10, 45, 25),
+      ripple_tail: correctedRange(merged.ripple_tail, 6, 20, 12),
+      trail_sounds: correctedTrailSounds(merged.trail_sounds),
+      sparkle_count: correctedRange(merged.sparkle_count, 1, 6, 4),
+      hit_threshold: correctedHitThreshold(merged.hit_threshold),
+      spectrum_bands: merged.spectrum_bands === undefined ? 16 : correctedSpectrumBands(merged.spectrum_bands),
     };
   } catch {
     return { ...DEFAULT_CHOICES, beat_line: null, flash_shape: null, beats_per_flash: 1 };
@@ -186,7 +251,8 @@ export function soundSource({ sourceKind, microphoneId }: MusicChoices): SoundSo
 
 export function musicSettings({
   style, colors, sensitivity, strength, color_reaction, beats_per_color, color_amount,
-  beat_line, flash_shape, beats_per_flash,
+  beat_line, flash_shape, beats_per_flash, wave_start, wave_speed, ripple_tail, trail_sounds,
+  sparkle_count, hit_threshold, spectrum_bands,
 }: MusicChoices): MusicSettings {
   return {
     style,
@@ -199,6 +265,13 @@ export function musicSettings({
     beat_line: correctedBeatLine(beat_line),
     flash_shape: correctedFlashShape(flash_shape),
     beats_per_flash: correctedBeatsPerFlash(beats_per_flash),
+    wave_start: correctedWaveStart(wave_start),
+    wave_speed: correctedRange(wave_speed, 10, 45, 25),
+    ripple_tail: correctedRange(ripple_tail, 6, 20, 12),
+    trail_sounds: correctedTrailSounds(trail_sounds),
+    sparkle_count: correctedRange(sparkle_count, 1, 6, 4),
+    hit_threshold: correctedHitThreshold(hit_threshold),
+    spectrum_bands: correctedSpectrumBands(spectrum_bands),
   };
 }
 
@@ -216,5 +289,12 @@ export function withLook(choices: MusicChoices, { settings }: MusicLook): MusicC
     beat_line: correctedBeatLine(settings.beat_line),
     flash_shape: correctedFlashShape(settings.flash_shape),
     beats_per_flash: correctedBeatsPerFlash(settings.beats_per_flash),
+    wave_start: correctedWaveStart(settings.wave_start),
+    wave_speed: correctedRange(settings.wave_speed, 10, 45, 25),
+    ripple_tail: correctedRange(settings.ripple_tail, 6, 20, 12),
+    trail_sounds: correctedTrailSounds(settings.trail_sounds),
+    sparkle_count: correctedRange(settings.sparkle_count, 1, 6, 4),
+    hit_threshold: correctedHitThreshold(settings.hit_threshold),
+    spectrum_bands: correctedSpectrumBands(settings.spectrum_bands),
   };
 }

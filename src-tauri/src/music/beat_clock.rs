@@ -108,6 +108,12 @@ struct PulseInfo {
     predicted_period: Option<Duration>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct PulseStart {
+    pub started_at: Instant,
+    pub pulse_count: u64,
+}
+
 /// Turns beats into a pulse from 0 to 1, which also lasts until moments that are still to come.
 #[derive(Default)]
 pub struct BeatClock {
@@ -216,7 +222,20 @@ impl BeatClock {
     /// Counts every visible pulse once, also when the clock switches between predicted and heard
     /// beats, and never goes back. Only a pulse every `beats_per_flash` starts a flash.
     pub fn flash_and_count(&mut self, moment: Instant, tempo: Option<Tempo>, beats_per_flash: u32, shape: Option<FlashShape>) -> (f32, u64) {
+        let (pulse, count, _) = self.flash_and_count_with_start(moment, tempo, beats_per_flash, shape);
+        (pulse, count)
+    }
+
+    /// Also reports the start of a newly counted pulse for effects that move over time.
+    pub fn flash_and_count_with_start(
+        &mut self,
+        moment: Instant,
+        tempo: Option<Tempo>,
+        beats_per_flash: u32,
+        shape: Option<FlashShape>,
+    ) -> (f32, u64, Option<PulseStart>) {
         let beats_per_flash = beats_per_flash.max(1);
+        let mut started = None;
         if let Some(pulse) = self.current_pulse(moment, tempo) {
             let shortest_gap = Duration::from_secs_f32(60.0 / FASTEST_PULSED_TEMPO);
             let same_pulse_window = shortest_gap / 2;
@@ -233,6 +252,9 @@ impl BeatClock {
                 }
                 Some(_) => false,
             };
+            if is_new {
+                started = Some(PulseStart { started_at: pulse.display_start, pulse_count: self.pulses_seen });
+            }
             if is_new && self.pulses_seen % u64::from(beats_per_flash) == 0 {
                 self.flashes.push_back(FlashStart {
                     started_at: pulse.display_start,
@@ -241,7 +263,7 @@ impl BeatClock {
                 self.prune_flashes(moment);
             }
         }
-        (self.flash_pulse(moment, shape), self.pulses_seen)
+        (self.flash_pulse(moment, shape), self.pulses_seen, started)
     }
 
     /// Counts every visible pulse once, also when the clock switches between predicted and heard
@@ -396,6 +418,26 @@ mod tests {
         clock.add_beat(predicted_at + Duration::from_millis(500));
         let (_, next) = clock.pulse_and_count(predicted_at + Duration::from_millis(510), None);
         assert_eq!(next, before + 1);
+    }
+
+    #[test]
+    fn a_new_pulse_reports_its_display_start_for_heard_and_predicted_beats() {
+        let start = Instant::now();
+        let mut heard = BeatClock::default();
+        heard.add_beat(start);
+        let shown_at = start + seconds(0.2);
+        heard.start_frame(shown_at);
+        let (_, _, direct) = heard.flash_and_count_with_start(shown_at, None, 1, None);
+        assert_eq!(direct.unwrap().started_at, shown_at, "a late heard pulse starts at the first visible frame");
+        assert!(heard.flash_and_count_with_start(shown_at, None, 1, None).2.is_none());
+
+        let mut predicted = clock_with_beats(start, 0.5, 8);
+        let (_, _, predicted_start) = predicted.flash_and_count_with_start(start + seconds(4.03), steady(120.0), 1, None);
+        let expected = start + seconds(4.02);
+        assert!(predicted_start.is_some_and(|pulse| {
+            pulse.started_at.saturating_duration_since(expected) < seconds(0.02)
+                && expected.saturating_duration_since(pulse.started_at) < seconds(0.02)
+        }));
     }
 
     #[test]

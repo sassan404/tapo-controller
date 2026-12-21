@@ -21,6 +21,8 @@ pub const LOWEST_THRESHOLD: f32 = 1.5;
 pub const HIGHEST_THRESHOLD: f32 = 12.0;
 pub const LOWEST_SHORTEST_GAP_MILLISECONDS: u16 = 400;
 pub const HIGHEST_SHORTEST_GAP_MILLISECONDS: u16 = 2000;
+const HIT_LOOKBACK_SECONDS: f64 = 2.0;
+const HIT_COOLDOWN_SECONDS: f64 = 0.15;
 
 fn default_threshold() -> f32 { 2.0 }
 fn default_shortest_gap_milliseconds() -> u16 { 400 }
@@ -112,6 +114,67 @@ pub struct BeatDetector {
     seconds_since_tempo: f64,
     /// The newest last.
     tempos: VecDeque<f32>,
+}
+
+/// Looks for bass, middle and high hits without estimating another tempo.
+pub struct HitDetector {
+    step_seconds: f64,
+    histories: [VecDeque<f32>; 3],
+    last_onsets: [[f32; 2]; 3],
+    last_hit_seconds: [f64; 3],
+}
+
+/// Whether the middle value is a local peak, shared by beat and range-hit detection.
+pub fn is_local_peak(before: f32, value: f32, after: f32) -> bool {
+    value > before && value >= after
+}
+
+impl HitDetector {
+    pub fn new(step_seconds: f64) -> Self {
+        Self {
+            step_seconds,
+            histories: std::array::from_fn(|_| VecDeque::new()),
+            last_onsets: [[0.0; 2]; 3],
+            last_hit_seconds: [f64::MIN; 3],
+        }
+    }
+
+    /// Returns the times of newly found hits. `seconds` is the end of this analysis step.
+    pub fn add(&mut self, onsets: [f32; 3], seconds: f64, threshold: f32) -> [Option<f64>; 3] {
+        let threshold = if threshold.is_finite() {
+            threshold.clamp(1.5, 12.0)
+        } else {
+            3.0
+        };
+        let keep = (HIT_LOOKBACK_SECONDS / self.step_seconds).round().max(1.0) as usize;
+        let values = self.last_onsets.map(|onsets| onsets[1]);
+        // FFT window leakage leaves tiny peaks in other ranges; ignore those next to a real hit.
+        let recent_loudest = self.histories.iter().flat_map(|history| history.iter()).copied()
+            .chain(values)
+            .chain(onsets.iter().copied())
+            .fold(0.0f32, f32::max);
+        let mut hits = [None; 3];
+        for band in 0..3 {
+            let [before, value] = self.last_onsets[band];
+            let history = &mut self.histories[band];
+            let average = history.iter().sum::<f32>() / history.len().max(1) as f32;
+            let hit_seconds = seconds - self.step_seconds;
+            if is_local_peak(before, value, onsets[band])
+                && value > threshold * average
+                && value >= recent_loudest * 0.01
+                && hit_seconds - self.last_hit_seconds[band] >= HIT_COOLDOWN_SECONDS - 1e-9
+            {
+                self.last_hit_seconds[band] = hit_seconds;
+                hits[band] = Some(hit_seconds);
+            }
+            self.last_onsets[band] = [value, onsets[band]];
+            history.push_back(onsets[band]);
+            if history.len() > keep {
+                history.pop_front();
+            }
+        }
+        hits
+    }
 }
 
 pub enum BeatLength {
@@ -212,7 +275,7 @@ impl BeatDetector {
             Some(line) => line.threshold,
             None => if average > 0.0 { 2.0f32.max(0.3 * strongest / average) } else { 2.0 },
         };
-        let is_peak = last > before_last && last >= following;
+        let is_peak = is_local_peak(before_last, last, following);
         let beat_seconds = seconds - self.step_seconds;
         let is_beat = match beat_line {
             Some(line) => is_peak
@@ -370,6 +433,55 @@ mod tests {
         assert!(beat.strength > before.strength * 2.0, "mark on {} is not on the peak, neighbor {}", beat.strength, before.strength);
         assert!(beat.strength > beat.needed, "mark {} needed {}", beat.strength, beat.needed);
         assert!((beat.needed - 2.0).abs() < 0.0001, "automatic needed {}", beat.needed);
+    }
+
+    #[test]
+    fn range_hits_are_separate_and_a_stronger_threshold_finds_fewer() {
+        let mut detector = HitDetector::new(0.05);
+        let mut hits = Vec::new();
+        for step in 0..100 {
+            let bass = if step == 20 || step == 60 { 1.0 } else { 0.05 };
+            let middle = if step == 30 || step == 70 { 1.0 } else { 0.05 };
+            let high = if step == 40 || step == 80 { 1.0 } else { 0.05 };
+            hits.push(detector.add([bass, middle, high], (step + 1) as f64 * 0.05, 2.0));
+        }
+        let ranges = std::array::from_fn::<_, 3, _>(|band| {
+            hits.iter().enumerate()
+                .filter(|(_, found)| found[band].is_some())
+                .map(|(step, _)| step)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(ranges[0], [21, 61]);
+        assert_eq!(ranges[1], [31, 71]);
+        assert_eq!(ranges[2], [41, 81]);
+
+        let mut low_threshold = HitDetector::new(0.05);
+        let mut high_threshold = HitDetector::new(0.05);
+        let mut low_count = 0;
+        let mut high_count = 0;
+        for step in 0..100 {
+            let onset = match step {
+                20 | 44 | 68 => 1.0,
+                32 | 56 | 80 => 0.35,
+                _ => 0.1,
+            };
+            low_count += low_threshold.add([onset; 3], (step + 1) as f64 * 0.05, 2.0)[0].is_some() as usize;
+            high_count += high_threshold.add([onset; 3], (step + 1) as f64 * 0.05, 4.0)[0].is_some() as usize;
+        }
+        assert!(high_count < low_count, "threshold 2: {low_count}, threshold 4: {high_count}");
+    }
+
+    #[test]
+    fn range_hits_keep_the_150_millisecond_minimum_gap() {
+        let feed = |hit_steps: &[usize]| {
+            let mut detector = HitDetector::new(0.05);
+            (0..40).filter_map(|step| {
+                let onset = if hit_steps.contains(&step) { 1.0 } else { 0.05 };
+                detector.add([onset, 0.05, 0.05], (step + 1) as f64 * 0.05, 1.5)[0]
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(feed(&[10, 12]).len(), 1, "100 ms is too soon");
+        assert_eq!(feed(&[10, 13]).len(), 2, "150 ms is allowed");
     }
 
     #[test]

@@ -262,6 +262,11 @@ fn style_wording(style: MusicStyle) -> (&'static str, &'static str) {
         MusicStyle::Level => ("Level", "The strip fills from the middle as the music gets louder"),
         MusicStyle::Flow => ("Flow", "The colors drift, faster with livelier music"),
         MusicStyle::Spectrum => ("Spectrum", "The bass shows at one end and high sounds at the other"),
+        MusicStyle::Wave => ("Wave", "A new color travels along the strip on each beat"),
+        MusicStyle::Ripple => ("Ripple", "A beat sends a bright ring along the strip"),
+        MusicStyle::Trail => ("Trail", "Recent sound travels along the strip"),
+        MusicStyle::Sparkle => ("Sparkle", "High hits light random segments"),
+        MusicStyle::Drums => ("Drums", "Bass, middle and high hits light separate parts"),
     }
 }
 
@@ -533,6 +538,17 @@ mod tests {
         assert_eq!((pulse.detail.as_deref(), pulse.app_need.as_str()), (Some("Listens to this computer"), NEEDS_THE_APP));
         let flow = music(MusicStyle::Flow, SoundSource::Room { microphone_id: None });
         assert_eq!((flow.name.as_str(), flow.detail.as_deref()), ("Music: Flow", Some("Listens to the room with the microphone")));
+        for (style, name, wording) in [
+            (MusicStyle::Wave, "Music: Wave", "A new color travels along the strip on each beat"),
+            (MusicStyle::Ripple, "Music: Ripple", "A beat sends a bright ring along the strip"),
+            (MusicStyle::Trail, "Music: Trail", "Recent sound travels along the strip"),
+            (MusicStyle::Sparkle, "Music: Sparkle", "High hits light random segments"),
+            (MusicStyle::Drums, "Music: Drums", "Bass, middle and high hits light separate parts"),
+        ] {
+            let look = music(style, SoundSource::ThisComputer);
+            assert_eq!(look.name, name);
+            assert_eq!(look.description.motion, wording);
+        }
     }
 
     #[test]
