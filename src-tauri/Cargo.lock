@@ -4938,6 +4938,7 @@ dependencies = [
  "keyring",
  "log",
  "midly",
+ "objc2-app-kit",
  "rodio",
  "rustfft",
  "serde",

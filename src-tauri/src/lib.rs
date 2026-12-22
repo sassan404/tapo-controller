@@ -47,6 +47,27 @@ use storage::Storage;
 use commands::{SceneLibraryState, StorageState};
 use saved_scenes::SceneLibrary;
 
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct PendingClose(std::sync::atomic::AtomicBool);
+
+fn hide_to_tray(window: &tauri::Window) {
+    window.hide().ok();
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn(async move { stop_app_scenes(&app).await });
+}
+
+#[cfg(target_os = "macos")]
+fn is_native_fullscreen(window: &tauri::Window) -> bool {
+    use objc2_app_kit::{NSWindow, NSWindowStyleMask};
+
+    let native_fullscreen = window.ns_window().ok().map(|pointer| {
+        let ns_window = unsafe { &*(pointer as *const NSWindow) };
+        ns_window.styleMask().contains(NSWindowStyleMask::FullScreen)
+    });
+    native_fullscreen.unwrap_or(false) || window.is_fullscreen().unwrap_or(false)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let log_detail = logging::LogDetail::new();
@@ -67,6 +88,8 @@ pub fn run() {
             info!("Tapo Controller {} started on {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS);
             app.manage(log_detail);
             app.manage(error_flag);
+            #[cfg(target_os = "macos")]
+            app.manage(PendingClose::default());
 
             // Initialize storage with app data dir
             let app_data_dir = app.path().app_data_dir()
@@ -216,11 +239,33 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             // Close to tray instead of quitting. Live scenes need the window, while music goes on.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                window.hide().ok();
-                let app = window.app_handle().clone();
-                tauri::async_runtime::spawn(async move { stop_app_scenes(&app).await });
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    #[cfg(target_os = "macos")]
+                    if is_native_fullscreen(window) {
+                        use std::sync::atomic::Ordering;
+                        let pending = window.app_handle().state::<PendingClose>();
+                        pending.0.store(true, Ordering::SeqCst);
+                        if let Err(error) = window.set_fullscreen(false) {
+                            error!("Could not leave full screen before closing: {error}");
+                            pending.0.store(false, Ordering::SeqCst);
+                            hide_to_tray(window);
+                        }
+                        return;
+                    }
+                    hide_to_tray(window);
+                }
+                #[cfg(target_os = "macos")]
+                WindowEvent::Resized(_) => {
+                    use std::sync::atomic::Ordering;
+                    let pending = window.app_handle().state::<PendingClose>();
+                    if pending.0.load(Ordering::SeqCst) && !is_native_fullscreen(window) {
+                        pending.0.store(false, Ordering::SeqCst);
+                        hide_to_tray(window);
+                    }
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -295,6 +340,17 @@ pub fn run() {
             log_commands::clear_logs,
             log_commands::save_logs_copy,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
+                if let Some(window) = app_handle.get_webview_window("main") {
+                    window.show().ok();
+                    window.set_focus().ok();
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app_handle, event);
+        });
 }

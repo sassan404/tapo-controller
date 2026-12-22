@@ -12,7 +12,8 @@
     "dev": "tauri dev",
     "build:frontend": "vite build",
     "build": "tauri build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "setup:mac-signing": "bash scripts/setup-mac-signing.sh"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

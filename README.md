@@ -98,6 +98,8 @@ npm run dev
 npm run build
 ```
 
+On macOS, `npm run dev` puts the debug binary in `src-tauri/target/debug/Tapo Controller.app`, signs it with `APPLE_SIGNING_IDENTITY`, an Apple Development identity if one exists, or a local self-signed code-signing certificate, and launches it through LaunchServices. If no local certificate exists yet, the first `npm run dev` creates it in the login keychain automatically; no key, certificate or password is kept in this repository, and trust settings are not changed. `npm run setup:mac-signing` does the same setup explicitly, for example if the keychain was locked. The Dock and Privacy & Security therefore see **Tapo Controller**, not the terminal, and macOS remembers the permissions across restarts and Rust rebuilds. If creating or using the certificate fails, it signs ad-hoc and prints one line saying that permissions may be asked for again, with the setup command to fix it. The release build uses the hardened runtime and `src-tauri/Entitlements.plist` for audio input; the dev bundle does not use the hardened runtime.
+
 ## Usage
 
 1. **Find your device IP** - Open the Tapo mobile app, select your LED strip, go to Settings > Device Info to find the IP address.
@@ -267,7 +269,11 @@ tapo-controller/
 │   │   ├── discovery.rs   # Local network device scanning
 │   │   └── credentials.rs # Login in memory, OS keychain integration
 │   ├── vendor/            # Patched tapo crate, see its README
-│   └── tauri.conf.json    # Tauri app configuration
+│   ├── scripts/run-dev-macos.sh # macOS dev runner: bundles, signs and launches the app
+│   ├── .cargo/config.toml # macOS Cargo runner hook for `npm run dev` and tests
+│   ├── tauri.conf.json    # Tauri app configuration
+│   ├── tauri.macos.conf.json # macOS-only window chrome (native title bar, full screen)
+│   └── Entitlements.plist # Release audio-input entitlement (hardened runtime)
 ├── docs/                  # Screenshots
 └── package.json           # Frontend dependencies & scripts
 ```
@@ -279,6 +285,7 @@ npm run dev          # Start Tauri dev mode (Vite + Rust with hot reload)
 npm run build        # Build release binary for current platform
 npm run dev:vite     # Start only the Vite frontend dev server
 npm run build:frontend  # Build only the frontend
+npm run setup:mac-signing  # macOS: create the local signing certificate explicitly (normally automatic)
 ```
 
 ## Credits

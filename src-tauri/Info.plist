@@ -2,8 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- macOS asks for local network access the first time the app connects to a strip. -->
+	<!-- macOS asks for these permissions the first time the app needs them. -->
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Tapo Controller connects to your Tapo LED strips on the local network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Tapo Controller listens to the microphone when you choose music from the room.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Tapo Controller listens to the sound this computer plays when you choose music from this computer.</string>
 </dict>
 </plist>

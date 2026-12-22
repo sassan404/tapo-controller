@@ -1,0 +1,20 @@
+{
+  "$schema": "https://raw.githubusercontent.com/nicedoc/json-schema/main/tauri/2.x.json",
+  "app": {
+    "windows": [
+      {
+        "title": "Tapo Controller",
+        "width": 1280,
+        "height": 800,
+        "resizable": true,
+        "decorations": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "center": true,
+        "transparent": false,
+        "minWidth": 360,
+        "minHeight": 500
+      }
+    ]
+  }
+}
