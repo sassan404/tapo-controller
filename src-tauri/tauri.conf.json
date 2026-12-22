@@ -47,6 +47,9 @@
       "nsis": {
         "installMode": "perMachine"
       }
+    },
+    "macOS": {
+      "infoPlist": "Info.plist"
     }
   }
 }

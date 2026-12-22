@@ -166,6 +166,7 @@ An L930 with 50 segments on firmware 1.4.3. L900 and L920 are untested.
 
 ## Good to know
 
+- **macOS Local Network permission:** the bundled app merges `src-tauri/Info.plist` (`bundle.macOS.infoPlist`, macOS only) with a description for the Local Network prompt. In `npm run dev`, the raw binary uses the launching terminal's permission, so Visual Studio Code or the terminal must be enabled under System Settings → Privacy & Security → Local Network; otherwise strip connections fail at once with `error sending request`.
 - **Log files:** `~/.local/share/com.bartag.tapo-controller/logs/`. Start there for any failure.
 - **"The app won't open"** is often an old copy: closing the window only hides it in the tray, and a second
   `npm run dev` fails while port 5173 is taken.
