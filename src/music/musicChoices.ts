@@ -1,4 +1,5 @@
 import type { SegmentColor } from '../segmentAnimation';
+import { correctedPaletteColors, DEFAULT_PALETTE_COLORS } from './paletteColors';
 import type { SoundSource } from './SoundMeter';
 
 export const STYLE_LABELS = {
@@ -148,6 +149,7 @@ export interface MusicChoices {
   microphoneId: string;
   style: keyof typeof STYLE_LABELS;
   colors: string;
+  custom_colors: SegmentColor[];
   /** 0 to 100. */
   sensitivity: number;
   strength: number;
@@ -168,6 +170,10 @@ export interface MusicChoices {
   hit_threshold: number;
   spectrum_bands: SpectrumBands;
   drum_beats: boolean;
+  white_flash: boolean;
+  note_tint: boolean;
+  /** Keep the colors to the selected palette: only placement and brightness change. */
+  strict_colors: boolean;
   rules: LightRule[];
   /** Remembered while a style plays, so that My rules can come back later. */
   use_rules: boolean;
@@ -177,6 +183,7 @@ export interface MusicChoices {
 export interface MusicSettings {
   style: MusicChoices['style'];
   colors: string;
+  custom_colors: SegmentColor[];
   sensitivity: number;
   strength: number;
   color_reaction: ColorReaction;
@@ -193,6 +200,9 @@ export interface MusicSettings {
   hit_threshold: number;
   spectrum_bands: SpectrumBands;
   drum_beats: boolean;
+  white_flash: boolean;
+  note_tint: boolean;
+  strict_colors: boolean;
   rules: LightRule[] | null;
 }
 
@@ -210,12 +220,14 @@ export interface MusicLook {
 
 const CHOICES_KEY = 'music-choices';
 const DEFAULT_CHOICES: MusicChoices = {
-  sourceKind: 'this_computer', microphoneId: '', style: 'pulse', colors: 'vivid', sensitivity: 50, strength: 70,
+  sourceKind: 'this_computer', microphoneId: '', style: 'pulse', colors: 'custom',
+  custom_colors: DEFAULT_PALETTE_COLORS.map(color => ({ ...color })),
+  sensitivity: 50, strength: 70,
   color_reaction: 'next_color_on_beat', beats_per_color: 1, color_amount: 70,
   beat_line: null, flash_shape: null, beats_per_flash: 1,
   wave_start: 'center', wave_speed: 25, ripple_tail: 12, trail_sounds: 'volume',
   sparkle_count: 4, hit_threshold: 3.0, spectrum_bands: 16,
-  drum_beats: false, rules: [], use_rules: false,
+  drum_beats: false, white_flash: false, note_tint: false, strict_colors: true, rules: [], use_rules: false,
 };
 
 function correctedReaction(reaction: unknown): ColorReaction {
@@ -365,6 +377,7 @@ export function loadChoices(): MusicChoices {
       microphoneId: merged.microphoneId,
       style: merged.style,
       colors: merged.colors,
+      custom_colors: correctedPaletteColors(merged.custom_colors),
       sensitivity: merged.sensitivity,
       strength: merged.strength,
       color_reaction: correctedReaction(merged.color_reaction),
@@ -381,6 +394,9 @@ export function loadChoices(): MusicChoices {
       hit_threshold: correctedHitThreshold(merged.hit_threshold),
       spectrum_bands: merged.spectrum_bands === undefined ? 16 : correctedSpectrumBands(merged.spectrum_bands),
       drum_beats: merged.drum_beats === true,
+      white_flash: merged.white_flash === true,
+      note_tint: merged.note_tint === true,
+      strict_colors: merged.strict_colors !== false,
       rules: correctedRules(merged.rules),
       use_rules: merged.use_rules === true,
     };
@@ -398,13 +414,14 @@ export function soundSource({ sourceKind, microphoneId }: MusicChoices): SoundSo
 }
 
 export function musicSettings({
-  style, colors, sensitivity, strength, color_reaction, beats_per_color, color_amount,
+  style, colors, custom_colors, sensitivity, strength, color_reaction, beats_per_color, color_amount,
   beat_line, flash_shape, beats_per_flash, wave_start, wave_speed, ripple_tail, trail_sounds,
-  sparkle_count, hit_threshold, spectrum_bands, drum_beats, rules, use_rules,
+  sparkle_count, hit_threshold, spectrum_bands, drum_beats, white_flash, note_tint, strict_colors, rules, use_rules,
 }: MusicChoices): MusicSettings {
   return {
     style,
     colors,
+    custom_colors: correctedPaletteColors(custom_colors),
     sensitivity: sensitivity / 100,
     strength: strength / 100,
     color_reaction,
@@ -421,6 +438,9 @@ export function musicSettings({
     hit_threshold: correctedHitThreshold(hit_threshold),
     spectrum_bands: correctedSpectrumBands(spectrum_bands),
     drum_beats: drum_beats === true,
+    white_flash: white_flash === true,
+    note_tint: note_tint === true,
+    strict_colors: strict_colors !== false,
     rules: use_rules ? correctedRules(rules) : null,
   };
 }
@@ -438,6 +458,9 @@ export function withLook(choices: MusicChoices, { settings }: MusicLook): MusicC
     ...choices,
     style: settings.style,
     colors: settings.colors,
+    custom_colors: Array.isArray(settings.custom_colors) && settings.custom_colors.length > 0
+      ? correctedPaletteColors(settings.custom_colors)
+      : choices.custom_colors,
     sensitivity: Math.round(settings.sensitivity * 100),
     strength: Math.round(settings.strength * 100),
     color_reaction: correctedReaction(settings.color_reaction),
@@ -454,6 +477,9 @@ export function withLook(choices: MusicChoices, { settings }: MusicLook): MusicC
     hit_threshold: correctedHitThreshold(settings.hit_threshold),
     spectrum_bands: correctedSpectrumBands(settings.spectrum_bands),
     drum_beats: settings.drum_beats === true,
+    white_flash: settings.white_flash === true,
+    note_tint: settings.note_tint === true,
+    strict_colors: settings.strict_colors === true,
     rules: use_rules ? lookRules : choices.rules,
     use_rules,
   };

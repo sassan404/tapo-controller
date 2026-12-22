@@ -71,6 +71,38 @@ pub fn notes_as_light(palette: &[SegmentState], note: Option<u8>, amount: f32) -
     }).collect()
 }
 
+/// Palette-only note reaction: moves along the selected colors towards the note's light hue.
+pub fn notes_as_light_in_palette(palette: &[SegmentState], note: Option<u8>, amount: f32) -> Vec<SegmentState> {
+    let Some(note) = note else { return palette.to_vec() };
+    let target = f32::from(note_light(note).hue) / 360.0;
+    follow(palette, target, amount)
+}
+
+/// Palette-only mood reaction: moves towards the warmest or coolest selected color.
+pub fn follow_mood_in_palette(palette: &[SegmentState], mood: f32, amount: f32) -> Vec<SegmentState> {
+    let mood = if mood.is_finite() { mood.clamp(-1.0, 1.0) } else { 0.0 };
+    let amount = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
+    if mood.abs() <= f32::EPSILON || amount <= 0.0 {
+        return palette.to_vec();
+    }
+    let lit: Vec<SegmentState> = palette.iter().copied().filter(|color| color[2] > 0).collect();
+    if lit.is_empty() {
+        return palette.to_vec();
+    }
+    let target_hue: u16 = if mood > 0.0 { 30 } else { 220 };
+    let mut closest = 0usize;
+    let mut closest_distance = f32::MAX;
+    for (index, color) in lit.iter().enumerate() {
+        let distance = shortest_hue_delta(color[0], target_hue).abs();
+        if distance < closest_distance {
+            closest_distance = distance;
+            closest = index;
+        }
+    }
+    let target = if lit.len() <= 1 { 0.0 } else { closest as f32 / (lit.len() - 1) as f32 };
+    follow(palette, target, amount * mood.abs())
+}
+
 /// Moves each lit segment along the palette towards the note's place in the circle of fifths.
 pub fn notes_from_colors(palette: &[SegmentState], note: Option<u8>, amount: f32) -> Vec<SegmentState> {
     let Some(note) = note else { return palette.to_vec() };
@@ -345,6 +377,24 @@ mod tests {
         assert_eq!(notes_from_colors(&with_dark, Some(9), 1.0)[5], DARK);
         assert_eq!(notes_from_colors(&with_dark, None, 1.0), with_dark);
         assert_eq!(notes_from_colors(&palette, Some(9), 0.0), palette);
+    }
+
+    #[test]
+    fn palette_only_note_and_mood_reactions_stay_within_the_selected_colors() {
+        let palette = blocks();
+        let note = notes_as_light_in_palette(&palette, Some(9), 1.0);
+        assert!(note.iter().all(|color| palette.contains(color)), "{note:?}");
+        assert_eq!(notes_as_light_in_palette(&palette, None, 1.0), palette);
+        assert_eq!(notes_as_light_in_palette(&palette, Some(9), 0.0), palette);
+        for mood in [1.0, -1.0, 0.5, -0.5] {
+            let moved = follow_mood_in_palette(&palette, mood, 1.0);
+            assert!(moved.iter().all(|color| palette.contains(color)), "{mood}: {moved:?}");
+            assert_eq!(moved[6], DARK, "dark stays dark");
+        }
+        assert_eq!(follow_mood_in_palette(&palette, 0.0, 1.0), palette);
+        assert_eq!(follow_mood_in_palette(&palette, 1.0, 0.0), palette);
+        let single = single();
+        assert!(follow_mood_in_palette(&single, 1.0, 1.0).iter().all(|color| single.contains(color)));
     }
 
     #[test]

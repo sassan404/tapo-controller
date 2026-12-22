@@ -1,13 +1,49 @@
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 use super::light_show::{thin_busy_moments, Action, Moment, Show, StripPart};
 use super::song_analysis::{Intensity, Section, SongAnalysis};
-use crate::music::color_sets::color_sets;
+use crate::music::color_sets::{
+    color_set_colors, color_sets, corrected_custom_colors, CUSTOM_COLORS, RANDOM_COLORS,
+};
 use crate::music::note_analysis::{move_hue, note_light};
 use crate::segments::{white_as_hue_saturation, SegmentColor, SegmentState};
 
 const WHOLE: StripPart = StripPart { start: 0.0, end: 1.0 };
 const WHITE: SegmentState = [0, 0, 100, 0];
+
+/// The colors and accents chosen for an automatic show.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShowDesignOptions {
+    /// `custom`, `random`, or the key of a color set.
+    pub colors: String,
+    /// The colors of the custom palette.
+    pub custom_colors: Vec<SegmentColor>,
+    /// Flash white on strong moments, and fade to white at the end.
+    pub white_flash: bool,
+    /// Move beat colors halfway towards the note's light color.
+    pub note_tint: bool,
+}
+
+impl Default for ShowDesignOptions {
+    fn default() -> Self {
+        Self { colors: RANDOM_COLORS.to_string(), custom_colors: Vec::new(), white_flash: true, note_tint: true }
+    }
+}
+
+impl ShowDesignOptions {
+    pub fn corrected(self) -> Self {
+        let custom_colors = corrected_custom_colors(self.custom_colors);
+        let colors = if self.colors == CUSTOM_COLORS && custom_colors.is_empty() {
+            RANDOM_COLORS.to_string()
+        } else {
+            self.colors
+        };
+        Self { colors, custom_colors, ..self }
+    }
+}
 const BEATS_PER_BAR: usize = 4;
 /// How many beats lead up to a strong moment.
 const BUILD_UP_BEATS: usize = 8;
@@ -70,6 +106,17 @@ fn state(color: &SegmentColor) -> SegmentState {
     }
 }
 
+/// Keeps the exact color of a custom palette, including its brightness.
+fn exact_state(color: &SegmentColor) -> SegmentState {
+    match *color {
+        SegmentColor::Color { hue, saturation, brightness } => [hue.min(360), saturation.min(100), brightness.min(100), 0],
+        SegmentColor::White { color_temp, brightness } => {
+            let (hue, saturation) = white_as_hue_saturation(color_temp);
+            [hue, saturation, brightness.min(100), 0]
+        }
+    }
+}
+
 fn fifth(number: usize) -> StripPart {
     StripPart { start: number as f32 / 5.0, end: (number + 1) as f32 / 5.0 }
 }
@@ -82,6 +129,8 @@ fn half(second: bool) -> StripPart {
 struct Designer<'analysis> {
     analysis: &'analysis SongAnalysis,
     moments: Vec<Moment>,
+    white_flash: bool,
+    note_tint: bool,
 }
 
 impl Designer<'_> {
@@ -103,6 +152,9 @@ impl Designer<'_> {
     }
 
     fn beat_color(&self, color: SegmentState, beat: usize) -> SegmentState {
+        if !self.note_tint {
+            return color;
+        }
         let Some(note) = self.analysis.beat_notes.get(beat).copied().flatten() else {
             return color;
         };
@@ -171,7 +223,8 @@ impl Designer<'_> {
                 self.add(self.half_beat_seconds(beat), WHOLE, Action::Flash, color, strength, 4);
             }
         }
-        self.add(self.beat_seconds(strong_beat), WHOLE, Action::Flash, WHITE, 1.4, 5);
+        let strong_color = if self.white_flash { WHITE } else { self.beat_color(color, strong_beat) };
+        self.add(self.beat_seconds(strong_beat), WHOLE, Action::Flash, strong_color, 1.4, 5);
     }
 }
 
@@ -216,14 +269,38 @@ fn candidate_sets(ranked: &[usize], choice: MoodChoice, set_count: usize) -> Vec
 
 /// Designs a show from what the song was found to be. The same analysis and variation always give
 /// the same show.
+#[cfg(test)]
 pub fn design_show(analysis: &SongAnalysis, variation: u32, title: &str, song_file: PathBuf) -> Show {
+    design_show_with(analysis, variation, title, song_file, &ShowDesignOptions::default())
+}
+
+/// Designs a show with the chosen colors and accents.
+pub fn design_show_with(
+    analysis: &SongAnalysis,
+    variation: u32,
+    title: &str,
+    song_file: PathBuf,
+    options: &ShowDesignOptions,
+) -> Show {
+    let options = options.clone().corrected();
     let mut choices = Choices(analysis.fingerprint ^ u64::from(variation).wrapping_mul(0x2545_f491_4f6c_dd1d));
     let sets = color_sets();
-    let set_palettes: Vec<Vec<SegmentState>> = sets.iter()
+    let random_palettes: Vec<Vec<SegmentState>> = sets.iter()
         .map(|set| set.colors.iter().map(state).collect())
         .collect();
     let mut ranked: Vec<usize> = (0..sets.len()).collect();
     ranked.sort_by(|&first, &second| set_warmth(&sets[second].colors).total_cmp(&set_warmth(&sets[first].colors)));
+    let single_palette = match options.colors.as_str() {
+        CUSTOM_COLORS if !options.custom_colors.is_empty() => {
+            Some(options.custom_colors.iter().map(exact_state).collect::<Vec<_>>())
+        }
+        RANDOM_COLORS => None,
+        key => color_set_colors(key).map(|colors| colors.iter().map(state).collect()),
+    };
+    let (set_palettes, fixed_palette) = match single_palette {
+        Some(palette) => (vec![palette], true),
+        None => (random_palettes, false),
+    };
 
     let mut chosen_looks: Vec<((usize, MoodChoice), Look)> = Vec::new();
     let mut used_sets: Vec<usize> = Vec::new();
@@ -240,7 +317,7 @@ pub fn design_show(analysis: &SongAnalysis, variation: u32, title: &str, song_fi
                 Intensity::Loud => &LOUD_PATTERNS,
             };
             let pattern = patterns[choices.below(patterns.len())];
-            let candidates = candidate_sets(&ranked, choice, sets.len());
+            let candidates = if fixed_palette { vec![0] } else { candidate_sets(&ranked, choice, set_palettes.len()) };
             let set_index = candidates[choices.below(candidates.len())];
             if !used_sets.contains(&set_index) {
                 used_sets.push(set_index);
@@ -260,18 +337,24 @@ pub fn design_show(analysis: &SongAnalysis, variation: u32, title: &str, song_fi
         looks.push(look);
     }
 
-    let mut designer = Designer { analysis, moments: Vec::new() };
+    let mut designer = Designer { analysis, moments: Vec::new(), white_flash: options.white_flash, note_tint: options.note_tint };
     for (section, &look) in analysis.sections.iter().zip(&looks) {
         designer.light_section(section, look);
     }
+    let fallback_color = set_palettes.first().and_then(|palette| palette.first()).copied().unwrap_or(WHITE);
     for &strong_beat in &analysis.strong_beats {
         let section_index = analysis.sections.iter()
             .position(|section| (section.start_beat..section.end_beat).contains(&strong_beat));
-        let color = section_index.map_or(WHITE, |index| looks[index].first_color);
+        let color = section_index.map_or(if options.white_flash { WHITE } else { fallback_color }, |index| looks[index].first_color);
         designer.build_up_to(strong_beat, color);
     }
     if let Some(&last_beat) = analysis.beats.last() {
-        designer.add(last_beat + 0.5, WHOLE, Action::Fade, WHITE, 0.6, 5);
+        let end_color = if options.white_flash {
+            WHITE
+        } else {
+            looks.last().map_or(fallback_color, |look| look.first_color)
+        };
+        designer.add(last_beat + 0.5, WHOLE, Action::Fade, end_color, 0.6, 5);
     }
     let moments = thin_busy_moments(designer.moments);
     let mut colors: Vec<SegmentState> = Vec::new();
@@ -471,5 +554,85 @@ mod tests {
         for moment in &plain.moments {
             assert!(moment.color == WHITE || plain.colors.contains(&moment.color), "moment color {:?} missing", moment.color);
         }
+    }
+
+    fn custom_options(white_flash: bool, note_tint: bool) -> ShowDesignOptions {
+        ShowDesignOptions {
+            colors: CUSTOM_COLORS.to_string(),
+            custom_colors: vec![
+                SegmentColor::Color { hue: 10, saturation: 90, brightness: 80 },
+                SegmentColor::Color { hue: 200, saturation: 70, brightness: 60 },
+            ],
+            white_flash,
+            note_tint,
+        }
+    }
+
+    #[test]
+    fn a_custom_palette_uses_only_its_colors_without_the_extras() {
+        let analysis = analysis();
+        let palette = vec![[10, 90, 80, 0], [200, 70, 60, 0]];
+        for variation in 0..4 {
+            let show = design_show_with(&analysis, variation, "Test", PathBuf::from("song.ogg"), &custom_options(false, false));
+            assert!(show.moments.iter().all(|moment| palette.contains(&moment.color)), "variation {variation}: outside palette");
+            assert!(show.moments.iter().any(|moment| moment.color == palette[0]));
+            assert!(show.moments.iter().any(|moment| moment.color == palette[1]));
+            assert!(palette.iter().all(|color| show.colors.contains(color)), "the whole palette is listed");
+            assert!(!show.colors.contains(&WHITE), "no white is listed");
+        }
+    }
+
+    #[test]
+    fn the_white_flash_and_note_tint_can_be_enabled_separately() {
+        let analysis = analysis_with_notes(vec![Some(9); 8]);
+        let palette = vec![[10, 90, 80, 0], [200, 70, 60, 0]];
+        let note_hue = note_light(9).hue;
+
+        let extras = design_show_with(&analysis, 0, "Test", PathBuf::from("song.ogg"), &custom_options(true, true));
+        assert!(extras.moments.iter().any(|moment| moment.color == WHITE), "a white strong moment is present");
+        assert!(extras.moments.iter().any(|moment| {
+            palette.iter().any(|base| moment.color == [move_hue(base[0], note_hue, 0.5), base[1], base[2], 0])
+        }), "a beat is tinted");
+        assert!(extras.colors.iter().any(|color| *color != WHITE && !palette.contains(color)), "tinted colors are listed");
+
+        let white_only = design_show_with(&analysis, 0, "Test", PathBuf::from("song.ogg"), &custom_options(true, false));
+        assert!(white_only.moments.iter().any(|moment| moment.color == WHITE));
+        assert!(white_only.moments.iter().all(|moment| moment.color == WHITE || palette.contains(&moment.color)));
+
+        let tint_only = design_show_with(&analysis, 0, "Test", PathBuf::from("song.ogg"), &custom_options(false, true));
+        assert!(!tint_only.moments.iter().any(|moment| moment.color == WHITE));
+        assert!(tint_only.moments.iter().any(|moment| {
+            palette.iter().any(|base| moment.color == [move_hue(base[0], note_hue, 0.5), base[1], base[2], 0])
+        }));
+    }
+
+    #[test]
+    fn a_preset_uses_only_that_sets_colors() {
+        let analysis = analysis();
+        let options = ShowDesignOptions {
+            colors: "neon".to_string(),
+            custom_colors: Vec::new(),
+            white_flash: false,
+            note_tint: false,
+        };
+        let set = color_set_colors("neon").unwrap();
+        let palette: Vec<SegmentState> = set.iter().map(state).collect();
+        let show = design_show_with(&analysis, 2, "Test", PathBuf::from("song.ogg"), &options);
+        assert!(show.moments.iter().all(|moment| palette.contains(&moment.color)));
+        assert!(set.iter().all(|color| show.colors.contains(&state(color))));
+    }
+
+    #[test]
+    fn show_design_options_are_corrected() {
+        let options = ShowDesignOptions {
+            colors: CUSTOM_COLORS.to_string(),
+            custom_colors: (0..10).map(|number| SegmentColor::Color { hue: 400 + number, saturation: 200, brightness: 300 }).collect(),
+            white_flash: true,
+            note_tint: false,
+        }.corrected();
+        assert_eq!(options.custom_colors.len(), crate::music::color_sets::MAXIMUM_CUSTOM_COLORS);
+        assert!(options.custom_colors.iter().all(|color| *color == SegmentColor::Color { hue: 360, saturation: 100, brightness: 100 }));
+        let empty = ShowDesignOptions { colors: CUSTOM_COLORS.to_string(), custom_colors: Vec::new(), ..ShowDesignOptions::default() }.corrected();
+        assert_eq!(empty.colors, RANDOM_COLORS, "an empty custom palette falls back to Random");
     }
 }

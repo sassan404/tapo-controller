@@ -42,7 +42,7 @@ function effectUsesColor(effect: RuleEffect): boolean {
   return effect !== 'next_color' && effect !== 'follow_color';
 }
 
-function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTest, colorChoices }: {
+function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTest, colorChoices, colorCountHint }: {
   rule: LightRule;
   index: number;
   total: number;
@@ -52,6 +52,7 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
   onDelete: () => void;
   onTest: () => void;
   colorChoices: SegmentColor[];
+  colorCountHint?: number;
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [customOpen, setCustomOpen] = useState(() => !AREA_PRESETS.some(preset => areaMatches(rule.area, preset.area)));
@@ -72,7 +73,7 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
   const uniqueColors = colorChoices
     .filter((color, position, all) => all.findIndex(other => JSON.stringify(other) === JSON.stringify(color)) === position)
     .slice(0, MAXIMUM_RULE_COLORS);
-  const colorOptionCount = Math.max(uniqueColors.length, typeof rule.color === 'object' ? rule.color.set_color + 1 : 0);
+  const colorOptionCount = Math.max(uniqueColors.length, colorCountHint ?? 0, typeof rule.color === 'object' ? rule.color.set_color + 1 : 0);
   const setColor = (color: RuleColor) => update({ color });
 
   return (
@@ -249,10 +250,12 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
 }
 
 /** The user's rules: when a sound plays, show an effect on part of the strip. */
-export function RuleEditor({ rules, onChange, colorChoices, calming }: {
+export function RuleEditor({ rules, onChange, colorChoices, colorCountHint, calming }: {
   rules: LightRule[];
   onChange: (rules: LightRule[]) => void;
   colorChoices: SegmentColor[];
+  /** For Random colors, which are chosen only when the music starts. */
+  colorCountHint?: number;
   calming: boolean;
 }) {
   const [testError, setTestError] = useState('');
@@ -297,6 +300,7 @@ export function RuleEditor({ rules, onChange, colorChoices, calming }: {
         {rules.map((rule, index) => (
           <RuleRow key={index} rule={rule} index={index} total={rules.length}
             colorChoices={colorChoices}
+            colorCountHint={colorCountHint}
             onChange={updated => onChange(rules.map((item, position) => position === index ? updated : item))}
             onMove={direction => move(index, direction)}
             onCopy={() => copy(index)}

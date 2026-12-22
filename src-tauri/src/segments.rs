@@ -5,7 +5,7 @@ use tapo::responses::{LightingEffectResult, SegmentEffectRuleResult};
 use crate::device::RawSegmentData;
 use crate::scenes::scene_name;
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SegmentColor {
     Color { hue: u16, saturation: u16, brightness: u16 },

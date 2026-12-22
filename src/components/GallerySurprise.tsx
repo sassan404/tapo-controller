@@ -35,8 +35,8 @@ export function GallerySurprise({ filter, reading, library, musicLooks }: {
   }
   if (filter === 'with_music') {
     return (
-      <SurpriseSection note="Picks another style and other colors. What the app listens to stays the same." disabled={library.scenes.length === 0}
-        onSurprise={() => musicLooks.surprise([...library.scenes, ...savedScenes].map(scene => scene.key))} />
+      <SurpriseSection note="Picks another style and fresh colors. What the app listens to stays the same."
+        onSurprise={() => musicLooks.surprise()} />
     );
   }
   const isSurprise = isMarked(SURPRISE_KEY, SURPRISE_ID);

@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri::async_runtime::spawn_blocking;
 use tauri_plugin_dialog::DialogExt;
 
-use super::automatic_show::design_show;
+use super::automatic_show::{design_show_with, ShowDesignOptions};
 use super::beat_saber::{read_map, read_map_song, MapSong, NO_LIGHT_EVENTS};
 use super::light_show::Show;
 use super::map_archive::Limits;
@@ -198,7 +198,13 @@ pub async fn replace_show(app: &AppHandle, show: Show, song: Arc<[u8]>, song_kin
 }
 
 /// Studies a song in the background, telling the interface how far it got, and opens its show.
-async fn open_automatic_show(app: &AppHandle, song: MapSong, song_file: PathBuf, in_archive: bool) -> Result<ShowSummary, String> {
+async fn open_automatic_show(
+    app: &AppHandle,
+    song: MapSong,
+    song_file: PathBuf,
+    in_archive: bool,
+    design: ShowDesignOptions,
+) -> Result<ShowSummary, String> {
     let cancelled = Arc::new(AtomicBool::new(false));
     if let Some(earlier) = app.state::<CurrentShow>().0.lock().unwrap().analysis_cancelled.replace(cancelled.clone()) {
         earlier.store(true, Ordering::Relaxed);
@@ -215,7 +221,8 @@ async fn open_automatic_show(app: &AppHandle, song: MapSong, song_file: PathBuf,
         analyze_song(analysis_song, &song_kind, AnalysisControl { cancelled: &cancelled, progress: &mut progress })
     }).await.map_err(|error| error.to_string())??;
 
-    let mut show = design_show(&analysis, 0, &song.title, song_file);
+    let design = design.corrected();
+    let mut show = design_show_with(&analysis, 0, &song.title, song_file, &design);
     if in_archive {
         show.song_in_archive = Some(song.file_name);
     }
@@ -249,16 +256,20 @@ pub async fn open_map(app: AppHandle, current: State<'_, CurrentShow>) -> Result
 
 /// Asks for a song and designs a show for it. Returns `None` when no file was chosen.
 #[tauri::command]
-pub async fn open_song(app: AppHandle) -> Result<Option<ShowSummary>, String> {
+pub async fn open_song(design: ShowDesignOptions, app: AppHandle) -> Result<Option<ShowSummary>, String> {
     let Some(path) = pick_file(&app, "Open a song".to_string(), "Song", &SONG_KINDS).await? else { return Ok(None) };
     let song_path = path.clone();
     let song = spawn_blocking(move || read_song_file(&song_path)).await.map_err(|error| error.to_string())??;
-    open_automatic_show(&app, song, path, false).await.map(Some)
+    open_automatic_show(&app, song, path, false, design).await.map(Some)
 }
 
 /// Designs a show for the song of the last map that had no lights.
 #[tauri::command]
-pub async fn design_show_for_map(app: AppHandle, current: State<'_, CurrentShow>) -> Result<ShowSummary, String> {
+pub async fn design_show_for_map(
+    design: ShowDesignOptions,
+    app: AppHandle,
+    current: State<'_, CurrentShow>,
+) -> Result<ShowSummary, String> {
     let path = current.0.lock().unwrap().map_without_lights.clone().ok_or("Open the map again")?;
     let map_path = path.clone();
     let song = spawn_blocking(move || {
@@ -266,7 +277,7 @@ pub async fn design_show_for_map(app: AppHandle, current: State<'_, CurrentShow>
         let file = open_limited(&map_path, limits.archive_bytes, "The file is too large for a map")?;
         read_map_song(BufReader::new(file), limits)
     }).await.map_err(|error| error.to_string())??;
-    open_automatic_show(&app, song, path, true).await
+    open_automatic_show(&app, song, path, true, design).await
 }
 
 #[tauri::command]
@@ -278,13 +289,14 @@ pub fn cancel_song_analysis(current: State<'_, CurrentShow>) {
 
 /// Designs another show for the same song. A playing show changes at once.
 #[tauri::command]
-pub fn next_variation(current: State<'_, CurrentShow>) -> Result<ShowSummary, String> {
+pub fn next_variation(design: ShowDesignOptions, current: State<'_, CurrentShow>) -> Result<ShowSummary, String> {
     let mut state = current.0.lock().unwrap();
     let open = state.open.as_mut().ok_or("Open a song first")?;
     let designed = open.designed.as_mut().ok_or("Only an automatic show has variations")?;
     designed.variation = designed.variation.wrapping_add(1);
     let earlier = open.shown.lock().unwrap().clone();
-    let mut show = design_show(&designed.analysis, designed.variation, &earlier.title, earlier.song_file.clone());
+    let design = design.corrected();
+    let mut show = design_show_with(&designed.analysis, designed.variation, &earlier.title, earlier.song_file.clone(), &design);
     show.song_in_archive = earlier.song_in_archive.clone();
     open.summary = summary(&show, automatic_origin(designed.variation), Some(designed.variation));
     let show = Arc::new(show);

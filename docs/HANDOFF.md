@@ -1,6 +1,6 @@
 # Handoff
 
-Where the work stands, for whoever continues it. Updated on 2026-12-22 after adding music step 5 (notes, key/mood and drums/melody).
+Where the work stands, for whoever continues it. Updated on 2026-12-22 after music step 6 (own music and show colours).
 Rules for working in this repository are in [`AGENTS.md`](../AGENTS.md). What the app does, and where the code is, are in
 [`README.md`](../README.md). This file only has what those two don't.
 
@@ -19,7 +19,7 @@ Update or delete this file when it no longer matches the code. The code is right
    npm run build:frontend
    ```
 
-   All four checks pass with no warnings, and there are 389 Rust tests. There are no frontend tests.
+   All four checks pass with no warnings, and there are 398 Rust tests. There are no frontend tests.
    A lower test count only follows removed tests.
 
 ## State
@@ -52,6 +52,22 @@ Update or delete this file when it no longer matches the code. The code is right
   rule equivalent: switching to **My rules** says *Follow mood is not carried over to rules*.
   `Show.colors` now holds the used set colors and note-tinted colors (the saved-show color limit
   was raised from 32 to 512).
+- **Music step 6** replaces the Music **Colors** picker with individual colors chosen from the
+  full HSV spectrum: **My colors** (edit, add up to 8, remove) and **Random** (a fresh harmonious
+  palette each start, or when Random is picked again while playing), with the old scene, Vivid, Neon,
+  saved-scene and *On the strip now* choices kept in an **Or use a preset** dropdown. The Music tab
+  also has **Extras** buttons: **Only my colors** (on by default, overriding the others so live
+  music only changes color placement and brightness), **White flash on beats** and **Tint beats to
+  the note**. With **Only my colors** on, live music stays inside the selected palette: *Notes as
+  light* and *Follow mood* pick selected colors only, and rule colors *White* and *Colour of the
+  note* wait for the matching button. Older saved music looks without the new switches load with
+  them on and **Only my colors** off. Saved music looks keep their `custom_colors`. The Show tool has its own **Show colors** section (separate from
+  Music) with the same custom palette, Random (the existing mood-based section sets) and a preset
+  dropdown, plus separate **White flash on strong moments** and **Tint beats to the note** buttons,
+  both off by default. With both off, an automatic show uses only the selected palette. Custom and
+  Random live palettes are resolved in `color_sets.rs`; show design options live in
+  `show/automatic_show.rs` and are sent with `open_song`, `design_show_for_map` and `next_variation`.
+  Music and Show choices each have their own localStorage entry. Not yet tried on the real strip.
 - The 13 unused commands (`last_ip`, `device_info`, `device_effect`, `available_effects`,
   `list_presets`, `create_preset`, `delete_preset_cmd`, `apply_preset`, `list_schedules`,
   `create_schedule`, `update_schedule`, `delete_schedule_cmd` and `toggle_schedule`) were removed on
@@ -88,6 +104,13 @@ Music step 5:
 
 These other behaviors are not confirmed:
 
+- [ ] Music **My colors** and **Random** while listening, with a slow and a fast song
+- [ ] Music preset dropdown still starts and is remembered (and Show preset dropdown)
+- [ ] Music **Only my colors**: Notes as light, Follow mood and White / note rules stay strictly within the selected colors
+- [ ] Music extras each on by itself (White flash on beats, Tint beats to the note) after turning Only my colors off
+- [ ] Show **My colors** with both extras off: only the chosen colors appear
+- [ ] Each Show extra button on its own (white flash, note tint), and **Random** / a preset
+- [ ] Saving a music look with My colors, then starting it from the Gallery
 - [ ] A Beat Saber map, an automatic show, and playing a saved show from the Gallery
 - [ ] Unplugging the strip: the panel and the log say so once, and it recovers by itself
 - [ ] Gallery: each filter, search by colour, Edit, Use with music, and Surprise me with each filter
@@ -117,6 +140,13 @@ After removing the unused commands:
 ## Facts about the strip
 
 An L930 with 50 segments on firmware 1.4.3. L900 and L920 are untested.
+
+- **Two physical strips on an L930-10:** TP-Link's L930-10 package has two 5 m pieces
+  controlled simultaneously by one controller (the app only sees model `L930`). Painting the
+  first 25 zones blue and the other 25 off lights the first half of **both** pieces blue and
+  their second half off, so the controller applies the same 50 zone states to both pieces.
+  They cannot be given different lights or treated as one 100-segment strip. A strip layout
+  setting was considered and rejected for this reason.
 
 - **Segment rules:** `segments` lists the last position of each colour band, counting from 0. `states`
   has one `[hue, saturation, brightness, 0]` per band. Off is `[0, 0, 0, 0]`. The rule's own `brightness`

@@ -8,7 +8,7 @@ use tauri::State;
 use uuid::Uuid;
 
 use super::color_reaction::ColorReaction;
-use super::color_sets::{color_set_colors, color_sets, STRIP_COLORS};
+use super::color_sets::{color_set_colors, color_sets, CUSTOM_COLORS, RANDOM_COLORS, STRIP_COLORS};
 use super::live_music::MusicSettings;
 use super::music_rules::{LightRule, RuleArea, RuleColor, RuleEffect, RuleSound};
 use super::music_styles::MusicStyle;
@@ -77,6 +77,7 @@ pub(super) fn built_in_looks() -> Vec<SavedMusicLook> {
             settings: MusicSettings {
                 style,
                 colors: colors.to_string(),
+                custom_colors: Vec::new(),
                 sensitivity,
                 strength,
                 color_reaction,
@@ -93,6 +94,9 @@ pub(super) fn built_in_looks() -> Vec<SavedMusicLook> {
                 hit_threshold: 3.0,
                 spectrum_bands: if style == MusicStyle::Spectrum { 16 } else { 3 },
                 drum_beats: false,
+                white_flash: true,
+                note_tint: true,
+                strict_colors: false,
                 rules: None,
             },
         })
@@ -105,6 +109,7 @@ fn rule_look_settings(rules: Vec<LightRule>) -> MusicSettings {
     MusicSettings {
         style: MusicStyle::Pulse,
         colors: "vivid".to_string(),
+        custom_colors: Vec::new(),
         sensitivity: 0.6,
         strength: 0.8,
         color_reaction: ColorReaction::Off,
@@ -121,6 +126,9 @@ fn rule_look_settings(rules: Vec<LightRule>) -> MusicSettings {
         hit_threshold: 3.0,
         spectrum_bands: 3,
         drum_beats: false,
+        white_flash: true,
+        note_tint: true,
+        strict_colors: false,
         rules: Some(rules),
     }
 }
@@ -175,9 +183,12 @@ fn built_in_rule_looks() -> Vec<SavedMusicLook> {
 }
 
 /// The colors that the music would use, which are those of the first set when a scene is gone.
-fn shown_colors(key: &str, saved_scenes: &[SavedScene]) -> Vec<SegmentColor> {
-    if key == STRIP_COLORS {
+fn shown_colors(key: &str, custom_colors: &[SegmentColor], saved_scenes: &[SavedScene]) -> Vec<SegmentColor> {
+    if key == STRIP_COLORS || key == RANDOM_COLORS {
         return Vec::new();
+    }
+    if key == CUSTOM_COLORS {
+        return if custom_colors.is_empty() { color_sets().remove(0).colors } else { custom_colors.to_vec() };
     }
     let saved_scene = key.strip_prefix(SAVED_SCENE_KEY_PREFIX)
         .and_then(|id| saved_scenes.iter().find(|scene| scene.id == id));
@@ -242,7 +253,7 @@ impl MusicLookLibrary {
             Err(problem) => (Vec::new(), Some(problem)),
         };
         let shown = |look: SavedMusicLook, is_built_in| {
-            let colors = shown_colors(&look.settings.colors, saved_scenes);
+            let colors = shown_colors(&look.settings.colors, &look.settings.custom_colors, saved_scenes);
             MusicLook {
                 color_names: color_names(&colors),
                 colors, id: look.id, name: look.name, settings: look.settings, is_built_in,
@@ -319,6 +330,7 @@ mod tests {
         MusicSettings {
             style: MusicStyle::Flow,
             colors: colors.to_string(),
+            custom_colors: Vec::new(),
             sensitivity: 0.35,
             strength: 2.0,
             color_reaction: ColorReaction::Off,
@@ -335,6 +347,9 @@ mod tests {
             hit_threshold: 3.0,
             spectrum_bands: 3,
             drum_beats: false,
+            white_flash: false,
+            note_tint: false,
+            strict_colors: false,
             rules: None,
         }
     }
@@ -419,13 +434,17 @@ mod tests {
         let folder = TestFolder::new();
         let scenes = folder.library();
         let scene = scenes.save("Mine", SceneSettings::Live { scene: "live:candle".to_string(), colors: vec![[18, 100, 100, 0]] }).unwrap();
-        assert_eq!(shown_colors(&scene.key(), &scenes.list().unwrap()), [SegmentColor::Color { hue: 18, saturation: 100, brightness: 100 }]);
-        assert_eq!(shown_colors(&scene.key(), &[]), color_sets().remove(0).colors, "as the music falls back to it");
-        assert_eq!(shown_colors("jazz", &[]), color_sets().into_iter().find(|set| set.key == "jazz").unwrap().colors);
-        assert_eq!(shown_colors("new_year", &[]), color_set_colors("new_year").unwrap());
-        assert_eq!(shown_colors("vivid", &[]), color_set_colors("vivid").unwrap());
-        assert_eq!(shown_colors("neon", &[]), color_set_colors("neon").unwrap());
-        assert!(shown_colors(STRIP_COLORS, &[]).is_empty());
+        assert_eq!(shown_colors(&scene.key(), &[], &scenes.list().unwrap()), [SegmentColor::Color { hue: 18, saturation: 100, brightness: 100 }]);
+        assert_eq!(shown_colors(&scene.key(), &[], &[]), color_sets().remove(0).colors, "as the music falls back to it");
+        assert_eq!(shown_colors("jazz", &[], &[]), color_sets().into_iter().find(|set| set.key == "jazz").unwrap().colors);
+        assert_eq!(shown_colors("new_year", &[], &[]), color_set_colors("new_year").unwrap());
+        assert_eq!(shown_colors("vivid", &[], &[]), color_set_colors("vivid").unwrap());
+        assert_eq!(shown_colors("neon", &[], &[]), color_set_colors("neon").unwrap());
+        assert!(shown_colors(STRIP_COLORS, &[], &[]).is_empty());
+        assert!(shown_colors(RANDOM_COLORS, &[], &[]).is_empty());
+        let custom = vec![SegmentColor::Color { hue: 12, saturation: 80, brightness: 90 }];
+        assert_eq!(shown_colors(CUSTOM_COLORS, &custom, &[]), custom);
+        assert_eq!(shown_colors(CUSTOM_COLORS, &[], &[]), color_sets().remove(0).colors, "an empty custom palette falls back");
         let red = SegmentColor::Color { hue: 0, saturation: 100, brightness: 100 };
         let blue = SegmentColor::Color { hue: 240, saturation: 100, brightness: 100 };
         assert_eq!(color_names(&[red.clone(), red, blue]), ["red", "blue"]);
@@ -484,6 +503,8 @@ mod tests {
             old.settings.trail_sounds, old.settings.sparkle_count, old.settings.hit_threshold, old.settings.spectrum_bands),
             (Default::default(), 25, 12, Default::default(), 4, 3.0, 3));
         assert!(!old.settings.drum_beats, "old looks listen for beats in everything");
+        assert!(old.settings.white_flash && old.settings.note_tint, "old looks keep their white flashes and note colours");
+        assert!(!old.settings.strict_colors, "old looks keep their extra colours");
         assert_eq!(old.settings.rules, None, "old looks have no rules");
 
         let beat_line = BeatLine { threshold: 3.2, shortest_gap_milliseconds: 700, sounds: BeatSounds::Middle };
@@ -669,6 +690,35 @@ mod tests {
             assert!(looks.save("Evening", settings("jazz")).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), content);
         }
+    }
+
+    #[test]
+    fn a_saved_custom_palette_round_trips_and_old_looks_stay_without_one() {
+        let folder = TestFolder::new();
+        let looks = library(&folder);
+        let custom = vec![
+            SegmentColor::Color { hue: 12, saturation: 80, brightness: 65 },
+            SegmentColor::Color { hue: 250, saturation: 100, brightness: 100 },
+        ];
+        looks.save("Mine", MusicSettings {
+            colors: CUSTOM_COLORS.to_string(),
+            custom_colors: custom.clone(),
+            ..settings("jazz")
+        }).unwrap();
+        let saved = library(&folder).list(&[]).looks.into_iter().find(|look| look.name == "Mine").unwrap();
+        assert_eq!(saved.settings.custom_colors, custom);
+        assert_eq!((saved.settings.colors.as_str(), saved.colors), (CUSTOM_COLORS, custom.clone()));
+        assert_eq!(saved.color_names, ["red", "indigo"]);
+        let stored: serde_json::Value = serde_json::from_slice(&fs::read(folder.0.join("music_looks.json")).unwrap()).unwrap();
+        assert_eq!(stored["looks"][0]["settings"]["custom_colors"][0]["hue"], 12);
+        assert_eq!(stored["looks"][0]["settings"]["custom_colors"][0]["brightness"], 65);
+
+        let path = folder.0.join("music_looks.json");
+        let mut content: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        content["looks"][0]["settings"]["colors"] = serde_json::json!("vivid");
+        fs::write(&path, serde_json::to_vec(&content).unwrap()).unwrap();
+        let old = library(&folder).list(&[]).looks.into_iter().find(|look| look.name == "Mine").unwrap();
+        assert!(old.settings.custom_colors.len() == 2, "unused custom colors stay");
     }
 
     #[test]

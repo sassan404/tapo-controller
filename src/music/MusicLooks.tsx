@@ -38,11 +38,11 @@ export function useMusicLooks(ip: string, musicPlays: boolean) {
     loadProblem,
     error,
     start: (look: MusicLook) => play(withLook(choices, look)),
-    /** Picks another style and the colors of another scene, and keeps the sliders. */
-    surprise: (colorKeys: string[]) => {
+    /** Picks another style and fresh colors, and keeps the sliders. */
+    surprise: () => {
       const pick = <Item,>(items: Item[]) => items[Math.floor(Math.random() * items.length)];
       const styles = (Object.keys(STYLE_LABELS) as MusicChoices['style'][]).filter(style => style !== choices.style);
-      return play({ ...choices, style: pick(styles), colors: pick(colorKeys.filter(key => key !== choices.colors)), use_rules: false });
+      return play({ ...choices, style: pick(styles), colors: 'random', use_rules: false });
     },
     isPlaying: (look: MusicLook) => musicPlays && JSON.stringify(withLook(choices, look)) === JSON.stringify(choices),
     /** Renames or deletes a look, and tells whether it worked. */

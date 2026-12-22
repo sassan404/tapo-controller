@@ -7,6 +7,11 @@ use crate::segments::{build_segment_view, white_as_hue_saturation, SegmentColor,
 
 /// The key for the colors of the earlier lights, each in its place.
 pub const STRIP_COLORS: &str = "on_the_strip_now";
+/// The key for the user's own colors.
+pub const CUSTOM_COLORS: &str = "custom";
+/// The key that lets the app pick colors when music starts.
+pub const RANDOM_COLORS: &str = "random";
+pub const MAXIMUM_CUSTOM_COLORS: usize = 8;
 const SCENE_KEYS: [&str; 6] = ["disco", "rock", "jazz", "dancing", "electro_dance", "lyric"];
 /// Color sets that are not scenes, after the scenes in the list.
 const EXTRA_COLOR_SETS: [(&str, &str, [u16; 4]); 2] = [
@@ -56,6 +61,18 @@ pub fn color_set_colors(key: &str) -> Option<Vec<SegmentColor>> {
         .map(|&(_, _, hues)| hues.iter().map(|&hue| SegmentColor::Color { hue, saturation: 100, brightness: 100 }).collect())
 }
 
+/// Limits the colors that the interface or a file sends.
+pub fn corrected_custom_colors(colors: Vec<SegmentColor>) -> Vec<SegmentColor> {
+    colors.into_iter().take(MAXIMUM_CUSTOM_COLORS).map(|color| match color {
+        SegmentColor::Color { hue, saturation, brightness } => SegmentColor::Color {
+            hue: hue.min(360), saturation: saturation.min(100), brightness: brightness.min(100),
+        },
+        SegmentColor::White { color_temp, brightness } => SegmentColor::White {
+            color_temp: color_temp.clamp(2500, 6500), brightness: brightness.min(100),
+        },
+    }).collect()
+}
+
 /// The unscaled state of a color, with a white as a hue and saturation.
 pub fn color_state(color: &SegmentColor) -> SegmentState {
     match *color {
@@ -65,6 +82,41 @@ pub fn color_state(color: &SegmentColor) -> SegmentState {
             [hue, saturation, brightness, 0]
         }
     }
+}
+
+/// A fresh palette of colors that suit each other, for the Random choice.
+pub fn random_palette() -> Vec<SegmentColor> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static DRAWS: AtomicU64 = AtomicU64::new(0);
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).map(|duration| duration.as_nanos() as u64).unwrap_or(0);
+    let draw = DRAWS.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    random_palette_from(time ^ draw ^ u64::from(std::process::id()).rotate_left(17))
+}
+
+/// The Random palette for a seed, so that it can be tested.
+pub fn random_palette_from(seed: u64) -> Vec<SegmentColor> {
+    use crate::live_scenes::color_mixing::random;
+    use crate::surprise_generator::scheme_hue_offsets;
+    use crate::scene_designs::ColorChoice;
+    let draw = |first: u64| random(seed, first, 0);
+    let base_hue = (draw(1) * 360.0).floor() as u16 % 360;
+    let scheme = match (draw(2) * 4.0).floor() as u8 {
+        0 => ColorChoice::NeighboringHues,
+        1 => ColorChoice::EvenlySpacedHues,
+        2 => ColorChoice::ShadesOfOneHue,
+        _ => ColorChoice::OppositeHues,
+    };
+    scheme_hue_offsets(scheme).iter().map(|&offset| SegmentColor::Color {
+        hue: (base_hue + offset) % 360,
+        saturation: 85 + ((draw(3 + u64::from(offset % 7)) * 16.0) as u16).min(15),
+        brightness: 85 + ((draw(20 + u64::from(offset % 7)) * 16.0) as u16).min(15),
+    }).collect()
+}
+
+fn spread(colors: &[SegmentColor], segment_count: usize) -> Vec<SegmentState> {
+    let states: Vec<SegmentState> = colors.iter().map(color_state).collect();
+    (0..segment_count).map(|position| states[position * states.len() / segment_count]).collect()
 }
 
 /// The unscaled colors of the earlier lights, as they look with the strip on.
@@ -81,6 +133,27 @@ fn earlier_colors(earlier: &RawSegmentData) -> Vec<SegmentState> {
 /// scene is gone. A saved design keeps its colors in their places, and a saved live or evolving
 /// scene gives its main colors.
 pub fn palette(key: &str, segment_count: usize, earlier: &RawSegmentData, saved_scenes: &[SavedScene]) -> Result<Vec<SegmentState>, String> {
+    palette_with(key, &[], segment_count, earlier, saved_scenes)
+}
+
+/// Like `palette`, with the user's own colors for the Custom choice.
+pub fn palette_with(
+    key: &str,
+    custom_colors: &[SegmentColor],
+    segment_count: usize,
+    earlier: &RawSegmentData,
+    saved_scenes: &[SavedScene],
+) -> Result<Vec<SegmentState>, String> {
+    if key == CUSTOM_COLORS {
+        let colors = corrected_custom_colors(custom_colors.to_vec());
+        if !colors.is_empty() {
+            return Ok(spread(&colors, segment_count));
+        }
+        return palette(SCENE_KEYS[0], segment_count, earlier, saved_scenes);
+    }
+    if key == RANDOM_COLORS {
+        return Ok(spread(&random_palette(), segment_count));
+    }
     if key == STRIP_COLORS {
         let colors = earlier_colors(earlier);
         if colors.len() == segment_count && colors.iter().any(|color| color[2] > 0) {
@@ -204,5 +277,35 @@ mod tests {
         let sunrise_colors = palette(&sunrise.key(), 50, &solid, &saved).unwrap();
         assert_eq!(sunrise_colors.len(), 50);
         assert!(sunrise_colors.iter().all(|color| color[2] == 100), "bright, unlike the dim first step");
+    }
+
+    #[test]
+    fn custom_colors_spread_exactly_and_random_picks_several_valid_colors() {
+        let solid = strip_data(true, 0, Value::Null, Value::Null);
+        let custom = vec![
+            SegmentColor::Color { hue: 15, saturation: 80, brightness: 40 },
+            SegmentColor::Color { hue: 210, saturation: 60, brightness: 70 },
+        ];
+        let colors = palette_with(CUSTOM_COLORS, &custom, 50, &solid, &[]).unwrap();
+        assert_eq!((colors[0], colors[49]), ([15, 80, 40, 0], [210, 60, 70, 0]));
+        assert!(colors.iter().all(|color| color[2] == 40 || color[2] == 70), "the selected brightness is kept");
+        assert_eq!(palette_with(CUSTOM_COLORS, &[], 50, &solid, &[]).unwrap(), palette("disco", 50, &solid, &[]).unwrap());
+
+        let random = random_palette_from(7);
+        assert_eq!(random.len(), 4);
+        assert_eq!(random, random_palette_from(7));
+        assert_ne!(random, random_palette_from(8));
+        assert!(random.iter().all(|color| matches!(*color, SegmentColor::Color { hue, saturation, brightness } if hue < 360 && (85..=100).contains(&saturation) && (85..=100).contains(&brightness))));
+        let random_palette = palette_with(RANDOM_COLORS, &[], 50, &solid, &[]).unwrap();
+        assert_eq!(random_palette.len(), 50);
+        assert!(random_palette.iter().all(|color| color[2] >= 85));
+    }
+
+    #[test]
+    fn custom_colors_are_limited_and_corrected() {
+        let colors = (0..12).map(|number| SegmentColor::Color { hue: 400 + number, saturation: 200, brightness: 300 }).collect();
+        let corrected = corrected_custom_colors(colors);
+        assert_eq!(corrected.len(), MAXIMUM_CUSTOM_COLORS);
+        assert!(corrected.iter().all(|color| matches!(*color, SegmentColor::Color { hue: 360, saturation: 100, brightness: 100 })));
     }
 }

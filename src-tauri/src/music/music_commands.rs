@@ -7,7 +7,7 @@ use tokio::time::Instant;
 
 use super::beat_detection::{BeatLine, GraphStep, Tempo};
 use super::click_player::ClickPlayer;
-use super::color_sets::{all_color_sets, palette, ColorSet};
+use super::color_sets::{all_color_sets, palette_with, ColorSet, RANDOM_COLORS};
 use super::light_delay::{ClickFlashes, LightDelays, MAXIMUM_LIGHT_DELAY_MILLISECONDS};
 use super::live_music::{MusicChoices, MusicSettings, MusicSource};
 use super::music_rules::{rules_from_style as convert_rules_from_style, RulesFromStyle};
@@ -154,7 +154,7 @@ pub async fn start_music(
     let (source_app, session_ip) = (app.clone(), ip.clone());
     let result = start_live_session(&app, &session_ip, OutputLabel::music(), move |started| {
         let saved_scenes = source_app.state::<SceneLibraryState>().0.list().unwrap_or_default();
-        let palette = palette(&settings.colors, started.segment_count, &started.earlier_lights, &saved_scenes)?;
+        let palette = palette_with(&settings.colors, &settings.custom_colors, started.segment_count, &started.earlier_lights, &saved_scenes)?;
         let beat_line = settings.beat_line;
         let hit_threshold = settings.hit_threshold;
         let drum_beats = settings.drum_beats;
@@ -184,7 +184,7 @@ pub async fn start_music(
 /// changes of a slider keep their order.
 #[tauri::command]
 pub fn update_music(settings: MusicSettings, current: State<'_, CurrentMusic>, library: State<'_, SceneLibraryState>) -> Result<(), String> {
-    change_playing_music(settings, &current, &library)
+    change_playing_music(settings, &current, &library, false)
 }
 
 /// Gives the music that plays another look or a surprise, which is a step to go back over.
@@ -200,20 +200,22 @@ pub async fn change_music_look(
         Some(ip) => crate::look_history::read_look_of(&devices, &ip).await.map(|look| (ip, look)),
         None => None,
     };
-    change_playing_music(settings, &current, &library)?;
+    change_playing_music(settings, &current, &library, true)?;
     if let Some((ip, look)) = before {
         history.remember(&ip, look);
     }
     Ok(())
 }
 
-fn change_playing_music(settings: MusicSettings, current: &CurrentMusic, library: &SceneLibraryState) -> Result<(), String> {
+fn change_playing_music(settings: MusicSettings, current: &CurrentMusic, library: &SceneLibraryState, fresh_random: bool) -> Result<(), String> {
     let settings = settings.corrected();
     let Some((choices, earlier_lights, segment_count)) = playing_choices(current) else { return Ok(()) };
     let mut choices = choices.lock().unwrap();
-    if settings.colors != choices.settings.colors {
+    let colors_changed = settings.colors != choices.settings.colors || settings.custom_colors != choices.settings.custom_colors;
+    let new_random = settings.colors == RANDOM_COLORS && (fresh_random || settings.colors != choices.settings.colors);
+    if colors_changed || new_random {
         let saved_scenes = library.0.list().unwrap_or_default();
-        choices.palette = palette(&settings.colors, segment_count, &earlier_lights, &saved_scenes)?;
+        choices.palette = palette_with(&settings.colors, &settings.custom_colors, segment_count, &earlier_lights, &saved_scenes)?;
     }
     let beat_line = settings.beat_line;
     let hit_threshold = settings.hit_threshold;
@@ -317,6 +319,7 @@ mod tests {
         MusicSettings {
             style: MusicStyle::Pulse,
             colors: "disco".to_string(),
+            custom_colors: Vec::new(),
             sensitivity: 0.5,
             strength: 0.8,
             color_reaction: ColorReaction::Off,
@@ -333,6 +336,9 @@ mod tests {
             hit_threshold: 3.0,
             spectrum_bands: 3,
             drum_beats: false,
+            white_flash: false,
+            note_tint: false,
+            strict_colors: false,
             rules: Some(vec![LightRule::default()]),
         }
     }

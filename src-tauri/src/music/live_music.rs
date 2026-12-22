@@ -7,7 +7,11 @@ use tokio::time::Instant;
 use super::beat_clock::BeatClock;
 pub use super::beat_clock::FlashShape;
 pub use super::beat_detection::BeatLine;
-use super::color_reaction::{apply as apply_reaction, corrected_beats_per_color, ColorReaction, ReactionMoment};
+use super::color_reaction::{
+    apply as apply_reaction, corrected_beats_per_color, follow_mood_in_palette, notes_as_light,
+    notes_as_light_in_palette, ColorReaction, ReactionMoment,
+};
+use super::color_sets::{corrected_custom_colors, CUSTOM_COLORS, RANDOM_COLORS};
 use super::note_analysis::circle_of_fifths_target;
 use super::frame::{keep_short_flashes, Frame};
 use super::frame_writer::FrameSource;
@@ -17,7 +21,7 @@ pub use super::music_styles::{TrailSounds, WaveStart};
 use super::music_styles::{render, render_rules, HitRange, MusicStyle, StyleHit, StyleMoment, StylePulse, TrailSample};
 use super::sound_analysis::SoundLevels;
 use super::sound_input::{LiveSound, SoundInput, SoundSource};
-use crate::segments::SegmentState;
+use crate::segments::{SegmentColor, SegmentState};
 
 
 /// How fast the lights settle in silence and wake up with music.
@@ -46,12 +50,16 @@ fn default_ripple_tail() -> u8 { 12 }
 fn default_sparkle_count() -> u8 { 4 }
 fn default_hit_threshold() -> f32 { 3.0 }
 fn default_spectrum_bands() -> u8 { 3 }
+fn default_true() -> bool { true }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct MusicSettings {
     pub style: MusicStyle,
-    /// A color set from `color_sets`, `STRIP_COLORS` or the key of a saved scene.
+    /// A color set from `color_sets`, `STRIP_COLORS`, `CUSTOM_COLORS`, `RANDOM_COLORS` or the key of a saved scene.
     pub colors: String,
+    /// The colors of the Custom choice.
+    #[serde(default)]
+    pub custom_colors: Vec<SegmentColor>,
     /// From 0 to 1. Higher reacts to quieter music, and also to more noise.
     pub sensitivity: f32,
     /// From 0 to 1. Higher makes the lights change more.
@@ -91,6 +99,15 @@ pub struct MusicSettings {
     /// When on, beats and hits are found from the drums only.
     #[serde(default)]
     pub drum_beats: bool,
+    /// Flash beat flashes white. Older looks keep this on.
+    #[serde(default = "default_true")]
+    pub white_flash: bool,
+    /// Tint the colors towards the note's light, and allow note-coloured rules.
+    #[serde(default = "default_true")]
+    pub note_tint: bool,
+    /// Keep the colors to the selected palette: only placement and brightness change.
+    #[serde(default)]
+    pub strict_colors: bool,
     /// `Some` makes the rules replace the style.
     #[serde(default)]
     pub rules: Option<Vec<LightRule>>,
@@ -100,7 +117,15 @@ impl MusicSettings {
     /// Limits values that a file changed by hand or an older interface could have.
     pub fn corrected(self) -> Self {
         let finite = |value: f32, fallback: f32| if value.is_finite() { value.clamp(0.0, 1.0) } else { fallback };
+        let custom_colors = corrected_custom_colors(self.custom_colors);
+        let colors = if self.colors == CUSTOM_COLORS && custom_colors.is_empty() {
+            RANDOM_COLORS.to_string()
+        } else {
+            self.colors
+        };
         Self {
+            colors,
+            custom_colors,
             sensitivity: finite(self.sensitivity, 0.5),
             strength: finite(self.strength, 0.7),
             beats_per_color: corrected_beats_per_color(self.beats_per_color),
@@ -402,19 +427,30 @@ impl MusicSource {
         let sound_trail_slices: [&[TrailSample]; 8] = std::array::from_fn(|index| sound_trail_samples[index].as_slice());
         let trail_samples: Vec<TrailSample> = sound_trail_samples[selected_trail].clone();
         let hits: Vec<StyleHit> = self.style_hits.iter().copied().collect();
+        let white_flash = settings.white_flash && !settings.strict_colors;
+        let note_tint = settings.note_tint && !settings.strict_colors;
         let colors = keep_short_flashes(from, until, |moment| {
             let (pulse, beat_count, new_pulse) = clock.flash_and_count_with_start(moment, tempo, beats_per_flash as u32, flash_shape);
             if let Some(new_pulse) = new_pulse {
                 let started_at = if new_pulse.started_at < from { until } else { new_pulse.started_at };
                 pulses.push(StylePulse { started_at, pulse_count: new_pulse.pulse_count });
             }
-            let reacted = apply_reaction(reaction, palette, &ReactionMoment {
-                pulse_steps: beat_count / color_beats,
-                target: reaction_target,
-                amount: color_amount * presence,
-                note: sound.note,
-                mood: sound.mood,
-            });
+            let reacted = match (reaction, note_tint) {
+                (ColorReaction::NotesAsLight, false) => notes_as_light_in_palette(palette, sound.note, color_amount * presence),
+                (ColorReaction::FollowMood, _) => follow_mood_in_palette(palette, sound.mood, color_amount * presence),
+                _ => apply_reaction(reaction, palette, &ReactionMoment {
+                    pulse_steps: beat_count / color_beats,
+                    target: reaction_target,
+                    amount: color_amount * presence,
+                    note: sound.note,
+                    mood: sound.mood,
+                }),
+            };
+            let reacted = if note_tint && reaction != ColorReaction::NotesAsLight {
+                notes_as_light(&reacted, sound.note, 0.5 * presence)
+            } else {
+                reacted
+            };
             let seconds_before_until = until.saturating_duration_since(moment).as_secs_f32();
             let moment = StyleMoment {
                 palette: &reacted,
@@ -434,6 +470,8 @@ impl MusicSource {
                 pulse,
                 presence,
                 strength: settings.strength,
+                white_flash,
+                note_tint,
                 drift: drift_at_until - drift_speed * seconds_before_until,
                 tone: shown_tone,
                 note: sound.note,
@@ -507,6 +545,7 @@ mod tests {
         MusicSettings {
             style,
             colors: "disco".to_string(),
+            custom_colors: Vec::new(),
             sensitivity: 0.5,
             strength: 0.8,
             color_reaction: ColorReaction::Off,
@@ -523,6 +562,9 @@ mod tests {
             hit_threshold: 3.0,
             spectrum_bands: 3,
             drum_beats: false,
+            white_flash: false,
+            note_tint: false,
+            strict_colors: false,
             rules: None,
         }
     }
@@ -1366,17 +1408,28 @@ mod tests {
         note_settings.color_reaction = ColorReaction::NotesAsLight;
         note_settings.color_amount = 1.0;
         note_settings.strength = 1.0;
+        note_settings.note_tint = true;
         let frame = frames_for(note_settings, &palette, &SoundSource::ThisComputer, 20, steady).pop().unwrap();
         let light = crate::music::note_analysis::note_light(9);
         assert_eq!((frame.segments[0][0], frame.segments[0][1]), (light.hue, light.saturation));
 
+        let mood_palette = [vec![[0, 100, 100, 0]; 25], vec![[240, 100, 100, 0]; 25]].concat();
         let mut mood_settings = settings(MusicStyle::Pulse);
         mood_settings.color_reaction = ColorReaction::FollowMood;
         mood_settings.color_amount = 1.0;
         mood_settings.strength = 1.0;
-        let frame = frames_for(mood_settings, &palette, &SoundSource::ThisComputer, 20, steady).pop().unwrap();
-        let hue = frame.segments[0][0];
-        let expected = (2 * 360 - 60) % 360;
-        assert!((hue as i32 - expected as i32).abs() <= 1, "cool mood hue {hue}");
+        let frame = frames_for(mood_settings, &mood_palette, &SoundSource::ThisComputer, 20, steady).pop().unwrap();
+        assert_eq!(frame.segments[0][0], 240, "cool mood moves to the coolest selected color");
+        assert!(frame.segments.iter().all(|segment| segment[0] == 0 || segment[0] == 240), "mood stays within the selected colors");
+
+        let mut strict_settings = settings(MusicStyle::Level);
+        strict_settings.color_reaction = ColorReaction::NotesAsLight;
+        strict_settings.color_amount = 1.0;
+        strict_settings.strength = 1.0;
+        strict_settings.white_flash = true;
+        strict_settings.note_tint = true;
+        strict_settings.strict_colors = true;
+        let frame = frames_for(strict_settings, &palette, &SoundSource::ThisComputer, 20, steady).pop().unwrap();
+        assert!(frame.segments.iter().all(|segment| segment[0] == 0 && segment[1] == 100), "Only my colors overrides white flash and note tint");
     }
 }

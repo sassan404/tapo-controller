@@ -16,6 +16,9 @@ pub(crate) const WAVE_FRONT_WIDTH_SEGMENTS: f32 = 24.0;
 const SPARKLE_FADE_SECONDS: f32 = 0.4;
 const DRUM_FADE_SECONDS: f32 = 0.2;
 const RIPPLE_GAP: Duration = Duration::from_millis(1200);
+const WHITE: SegmentState = [0, 0, 100, 0];
+/// Above this share of the beat flash, White flash shows white.
+const WHITE_FLASH_FROM: f32 = 0.65;
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,6 +136,10 @@ pub struct StyleMoment<'moment> {
     pub presence: f32,
     /// From 0 (gentle) to 1 (strong).
     pub strength: f32,
+    /// Flash beat flashes white.
+    pub white_flash: bool,
+    /// Allow note-coloured and note-light rules.
+    pub note_tint: bool,
     /// How many segments the colors have drifted, for Flow.
     pub drift: f32,
     /// From 0 to 1, low for deep sounds and high for bright ones.
@@ -161,7 +168,11 @@ pub fn render(style: MusicStyle, moment: &StyleMoment) -> Vec<SegmentState> {
     (0..segment_count)
         .map(|position| {
             let (color, raw_share) = match style {
-                MusicStyle::Pulse => (moment.palette[position], moment.pulse.clamp(0.0, 1.0)),
+                MusicStyle::Pulse => {
+                    let pulse = moment.pulse.clamp(0.0, 1.0);
+                    let color = if moment.white_flash && pulse >= WHITE_FLASH_FROM { WHITE } else { moment.palette[position] };
+                    (color, pulse)
+                }
                 MusicStyle::Level => (moment.palette[position], fill_share(moment.levels.volume, position, segment_count, WaveStart::Center)),
                 MusicStyle::Flow => {
                     let shift = moment.drift.rem_euclid(segment_count.max(1) as f32) as usize;
@@ -306,9 +317,19 @@ pub fn render_rules(rules: &[LightRule], moment: &StyleMoment) -> Vec<SegmentSta
                 if intensity > brightest {
                     brightest = intensity;
                     best_color = match rule.color {
-                        RuleColor::Own => colors[position],
-                        RuleColor::White => [0, 0, 100, 0],
-                        RuleColor::NoteLight => note_light_color(moment.note).unwrap_or(colors[position]),
+                        RuleColor::Own => {
+                            if moment.white_flash && rule.effect == RuleEffect::Flash && rule.sound == RuleSound::Beat {
+                                WHITE
+                            } else {
+                                colors[position]
+                            }
+                        }
+                        RuleColor::White => if moment.white_flash { WHITE } else { colors[position] },
+                        RuleColor::NoteLight => if moment.note_tint {
+                            note_light_color(moment.note).unwrap_or(colors[position])
+                        } else {
+                            colors[position]
+                        },
                         RuleColor::SetColor(index) => palette_colors.get(index)
                             .or_else(|| palette_colors.last())
                             .copied()
@@ -824,6 +845,8 @@ mod tests {
             pulse,
             presence: 1.0,
             strength: 1.0,
+            white_flash: false,
+            note_tint: false,
             drift: 0.0,
             tone: 0.0,
             note: None,
@@ -844,6 +867,19 @@ mod tests {
         let levels = SoundLevels::default();
         assert_eq!(render(MusicStyle::Pulse, &moment(&palette, levels, 1.0)), palette);
         assert!(brightness(&render(MusicStyle::Pulse, &moment(&palette, levels, 0.0))).iter().all(|&level| level == 15));
+    }
+
+    #[test]
+    fn white_flash_turns_the_beat_flash_white_only_at_the_peak() {
+        let palette = rainbow();
+        let levels = SoundLevels::default();
+        let mut flashing = moment(&palette, levels, 1.0);
+        flashing.white_flash = true;
+        let peak = render(MusicStyle::Pulse, &flashing);
+        assert!(peak.iter().all(|color| color[..3] == [0, 0, 100]), "{peak:?}");
+        flashing.pulse = 0.2;
+        let faded = render(MusicStyle::Pulse, &flashing);
+        assert!(faded.iter().zip(&palette).all(|(color, original)| color[..2] == original[..2]), "fades back to the palette colors");
     }
 
     #[test]
@@ -1385,6 +1421,7 @@ mod tests {
         };
         let mut bright = moment(&palette, SoundLevels { volume: 1.0, ..Default::default() }, 0.0);
         bright.strength = 0.0;
+        bright.white_flash = true;
         let frame = render_rules(&[white, chosen], &bright);
         assert_eq!(frame[0][..3], [0, 0, 100], "white was brightest");
         chosen.brightness = 1.0;
@@ -1393,6 +1430,9 @@ mod tests {
         let frame = render_rules(&[dim_white, chosen], &bright);
         assert_eq!(frame[0][0], 240, "the chosen color was brightest in its area");
         assert_eq!(frame[40][..3], [0, 0, 100], "white still shows outside");
+        bright.white_flash = false;
+        let frame = render_rules(&[white], &bright);
+        assert_eq!(frame[0][..3], palette[0][..3], "white waits for White flash");
     }
 
     #[test]
@@ -1665,6 +1705,9 @@ mod tests {
             area: RuleArea { from_percent: 0.0, to_percent: 20.0, mirrored: false },
             ..LightRule::default()
         };
+        let frame = render_rules(&[note_rule.clone()], &base);
+        assert_eq!((frame[0][0], frame[0][1]), (palette[0][0], palette[0][1]), "note colour waits for Tint beats");
+        base.note_tint = true;
         let frame = render_rules(&[note_rule], &base);
         assert_eq!((frame[0][0], frame[0][1]), (light.hue, light.saturation));
         assert!(frame[0][2] > 50 && frame[0][2] < 100, "note level 0.5 brightness {}", frame[0][2]);

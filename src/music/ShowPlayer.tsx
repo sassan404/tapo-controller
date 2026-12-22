@@ -3,9 +3,16 @@ import { invoke } from '../invoke';
 import { ViewLogsLink } from '../components/ViewLogsLink';
 import { listen } from '@tauri-apps/api/event';
 import { FolderOpen, Music, Pause, Play, Sparkles, Square, Volume2 } from 'lucide-react';
+import type { SegmentColor } from '../segmentAnimation';
 import { segmentStyle } from '../segmentStyle';
 import { useLiveOutput } from './liveOutput';
+import { ColorPaletteEditor } from './ColorPaletteEditor';
+import { Choice, labelClassName, rowClassName } from './MusicStyleSettings';
 import { useOverwriteQuestion } from './OverwriteQuestion';
+import { PresetSelect } from './PresetSelect';
+import {
+  loadShowDesignChoices, rememberShowDesignChoices, ShowDesignChoices,
+} from './showChoices';
 import { ShowEditor } from './ShowEditor';
 import { SaveShowForm } from './SaveShowForm';
 import { ShowSummary } from './showTypes';
@@ -20,6 +27,15 @@ interface ShowPosition {
   length_seconds: number;
   paused: boolean;
 }
+
+interface ColorSet {
+  key: string;
+  name: string;
+  colors: SegmentColor[];
+}
+
+const CUSTOM_COLORS = 'custom';
+const RANDOM_COLORS = 'random';
 
 function clock(seconds: number) {
   const whole = Math.max(0, Math.floor(seconds));
@@ -42,6 +58,8 @@ export function ShowPlayer({ ip }: { ip: string }) {
   /** A map whose lights the strip cannot show, whose song can get an automatic show. */
   const [mapWithoutLights, setMapWithoutLights] = useState('');
   const [error, setError] = useState('');
+  const [design, setDesign] = useState(loadShowDesignChoices);
+  const [builtInSets, setBuiltInSets] = useState<ColorSet[]>([]);
   const sendEdits = useRef<() => Promise<void>>(async () => {});
   const { askFirst, question } = useOverwriteQuestion(() => sendEdits.current());
   const seekSlider = useRef<HTMLInputElement>(null);
@@ -71,6 +89,7 @@ export function ShowPlayer({ ip }: { ip: string }) {
 
   useEffect(() => {
     invoke<ShowSummary | null>('open_show').then(setShow).catch(() => {});
+    invoke<ColorSet[]>('music_color_sets').then(setBuiltInSets).catch(() => {});
     sendVolume(volume);
     const positionListening = listen<ShowPosition>('show-position', event => {
       lastPosition.current = { ...event.payload, receivedAt: performance.now() };
@@ -137,13 +156,19 @@ export function ShowPlayer({ ip }: { ip: string }) {
     return opened?.summary ?? null;
   });
 
-  const openSong = () => open(() => invoke<ShowSummary | null>('open_song'));
-  const designShowForMap = () => open(() => invoke<ShowSummary>('design_show_for_map'));
+  const changeDesign = (changed: Partial<ShowDesignChoices>) => {
+    const next = { ...design, ...changed };
+    setDesign(next);
+    rememberShowDesignChoices(next);
+  };
+
+  const openSong = () => open(() => invoke<ShowSummary | null>('open_song', { design }));
+  const designShowForMap = () => open(() => invoke<ShowSummary>('design_show_for_map', { design }));
 
   const nextVariation = async () => {
     setError('');
     try {
-      showOpened(await invoke<ShowSummary>('next_variation'));
+      showOpened(await invoke<ShowSummary>('next_variation', { design }));
     } catch (variationError) {
       setError(String(variationError));
     }
@@ -176,6 +201,47 @@ export function ShowPlayer({ ip }: { ip: string }) {
           </div>
         </div>
         {question}
+
+        <div className="rounded-lg bg-zinc-950/40 p-3 space-y-3">
+          <div className={rowClassName}>
+            <span className={labelClassName} id="show-colors">Show colors</span>
+            <div className="flex-1 min-w-0 space-y-3">
+              <div role="group" aria-labelledby="show-colors" className="flex flex-wrap gap-1">
+                <Choice label="My colors" pressed={design.colors === CUSTOM_COLORS}
+                  onClick={() => changeDesign({ colors: CUSTOM_COLORS })} />
+                <Choice label="Random" pressed={design.colors === RANDOM_COLORS}
+                  onClick={() => changeDesign({ colors: RANDOM_COLORS })} />
+              </div>
+              {design.colors === CUSTOM_COLORS && (
+                <ColorPaletteEditor colors={design.custom_colors}
+                  onChange={custom_colors => changeDesign({ colors: CUSTOM_COLORS, custom_colors })} />
+              )}
+              {design.colors === RANDOM_COLORS && (
+                <p className="text-xs text-zinc-500">
+                  The app picks colors that suit each other for every section of the song, from its mood.
+                </p>
+              )}
+              {builtInSets.length > 0 && (
+                <div className="space-y-1">
+                  <span className="block text-xs text-zinc-500">Or use a preset</span>
+                  <PresetSelect sets={builtInSets} value={builtInSets.some(set => set.key === design.colors) ? design.colors : ''}
+                    onChange={key => changeDesign({ colors: key })} />
+                </div>
+              )}
+              <div role="group" aria-label="Show color extras" className="flex flex-wrap gap-1">
+                <Choice label="White flash on strong moments" pressed={design.white_flash}
+                  onClick={() => changeDesign({ white_flash: !design.white_flash })} />
+                <Choice label="Tint beats to the note" pressed={design.note_tint}
+                  onClick={() => changeDesign({ note_tint: !design.note_tint })} />
+              </div>
+              <p className="text-xs text-zinc-500">
+                Used when you open a song, create an automatic show, or press Surprise me. Both extras are off by default,
+                so the show uses only your colors. A Beat Saber map keeps its own colors; an open show changes when you press
+                Surprise me.
+              </p>
+            </div>
+          </div>
+        </div>
 
         {!show && analysisProgress === null && (
           <p className="text-xs text-zinc-500">

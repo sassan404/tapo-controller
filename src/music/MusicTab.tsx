@@ -2,11 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import { invoke } from '../invoke';
 import { ViewLogsLink } from '../components/ViewLogsLink';
-import { segmentStyle } from '../segmentStyle';
 import type { Scene } from '../useSceneLibrary';
 import { SegmentColor } from '../segmentAnimation';
 import { BeatGraph } from './BeatGraph';
+import { ColorPaletteEditor } from './ColorPaletteEditor';
 import { LightDelayCalibration } from './LightDelayCalibration';
+import { PresetSelect } from './PresetSelect';
 import { stopMusic, useLiveOutput } from './liveOutput';
 import { Choice, labelClassName, MusicStyleSettings, rowClassName, Slider, StyleChoice } from './MusicStyleSettings';
 import {
@@ -29,6 +30,8 @@ interface ColorSet {
 }
 
 const STRIP_COLORS: ColorSet = { key: 'on_the_strip_now', name: 'On the strip now', colors: [] };
+const CUSTOM_COLORS = 'custom';
+const RANDOM_COLORS = 'random';
 
 /** Lights the strip with the music. Everything is preselected, so that Start works at once. */
 export function MusicTab({ ip, savedScenes, scenes }: {
@@ -60,13 +63,17 @@ export function MusicTab({ ip, savedScenes, scenes }: {
 
   // A saved scene that was chosen and then deleted gives way to Disco
   useEffect(() => {
-    if (colorSets.length > 0 && scenes.length > 0 && !colorSets.some(set => set.key === choices.colors)) {
+    const isPreset = choices.colors !== CUSTOM_COLORS && choices.colors !== RANDOM_COLORS;
+    if (colorSets.length > 0 && scenes.length > 0 && isPreset && !colorSets.some(set => set.key === choices.colors)) {
       choose({ colors: (colorSets.find(set => set.key === 'disco') ?? colorSets[0]).key });
     }
   }, [colorSets, scenes]);
 
   const musicPlays = live.activity === 'music';
   const chosenSet = colorSets.find(set => set.key === choices.colors);
+  const chosenColors = choices.colors === CUSTOM_COLORS ? choices.custom_colors : chosenSet?.colors ?? [];
+  const ruleColorChoices = choices.colors === RANDOM_COLORS ? [] : chosenColors;
+  const presetKey = colorSets.some(set => set.key === choices.colors) ? choices.colors : '';
   const choose = (changed: Partial<MusicChoices>, command: 'update_music' | 'change_music_look' = 'update_music') => {
     const newChoices = { ...choices, ...changed };
     setChoices(newChoices);
@@ -129,13 +136,23 @@ export function MusicTab({ ip, savedScenes, scenes }: {
       .catch(rulesError => setError(String(rulesError)));
   };
 
-  /** Picks another style and other colors, and keeps the sliders and what the app listens to. */
+  const chooseRandom = () => {
+    if (choices.colors !== RANDOM_COLORS || !musicPlays) {
+      choose({ colors: RANDOM_COLORS });
+      return;
+    }
+    // Picking Random again while it plays picks fresh colors
+    const newChoices = { ...choices, colors: RANDOM_COLORS };
+    setChoices(newChoices);
+    rememberChoices(newChoices);
+    invoke('change_music_look', { settings: musicSettings(newChoices) }).catch(changeError => setError(String(changeError)));
+  };
+
+  /** Picks another style and fresh colors, and keeps the sliders and what the app listens to. */
   const surprise = () => {
     const styles = (Object.keys(STYLE_LABELS) as MusicChoices['style'][]).filter(style => style !== choices.style);
-    // The colors on the strip would be no surprise
-    const sets = colorSets.filter(set => set.key !== choices.colors && set.key !== STRIP_COLORS.key);
     const pick = <Item,>(items: Item[]) => items[Math.floor(Math.random() * items.length)];
-    const picked = { style: pick(styles), colors: pick(sets).key, use_rules: false };
+    const picked = { style: pick(styles), colors: RANDOM_COLORS, use_rules: false };
     choose(picked, 'change_music_look');
     if (!musicPlays) start({ ...choices, ...picked });
   };
@@ -183,23 +200,58 @@ export function MusicTab({ ip, savedScenes, scenes }: {
 
         {choices.use_rules ? (
           <RuleEditor rules={choices.rules} onChange={rules => choose({ rules })}
-            colorChoices={chosenSet?.colors ?? []} calming={live.held_back_share > 0.1} />
+            colorChoices={ruleColorChoices} colorCountHint={choices.colors === RANDOM_COLORS ? 4 : undefined}
+            calming={live.held_back_share > 0.1} />
         ) : (
           <MusicStyleSettings choices={choices} onChange={changed => choose(changed)} />
         )}
 
         <div className={rowClassName}>
           <span className={labelClassName} id="music-colors">Colors</span>
-          <div role="group" aria-labelledby="music-colors" className="flex flex-wrap gap-1">
-            {colorSets.map(set => (
-              <Choice key={set.key} label={set.name} pressed={choices.colors === set.key} onClick={() => choose({ colors: set.key })}>
-                {set.colors.length > 0 && (
-                  <span aria-hidden="true" className="flex w-6 h-2 rounded overflow-hidden">
-                    {set.colors.map((color, index) => <span key={index} className="flex-1" style={segmentStyle(color, 1)} />)}
-                  </span>
-                )}
-              </Choice>
-            ))}
+          <div className="flex-1 min-w-0 space-y-3">
+            <div role="group" aria-labelledby="music-colors" className="flex flex-wrap gap-1">
+              <Choice label="My colors" pressed={choices.colors === CUSTOM_COLORS}
+                onClick={() => choose({ colors: CUSTOM_COLORS })} />
+              <Choice label="Random" pressed={choices.colors === RANDOM_COLORS} onClick={chooseRandom} />
+            </div>
+            {choices.colors === CUSTOM_COLORS && (
+              <ColorPaletteEditor colors={choices.custom_colors}
+                onChange={custom_colors => choose({ colors: CUSTOM_COLORS, custom_colors })} />
+            )}
+            {choices.colors === RANDOM_COLORS && (
+              <p className="text-xs text-zinc-500">
+                The app picks colors that suit each other when the music starts, or when you pick Random again while it plays.
+              </p>
+            )}
+            <div className="space-y-1">
+              <span className="block text-xs text-zinc-500">Or use a preset</span>
+              <PresetSelect sets={colorSets} value={presetKey} onChange={key => choose({ colors: key })} />
+            </div>
+          </div>
+        </div>
+
+        <div className={rowClassName}>
+          <span className={labelClassName}>Extras</span>
+          <div className="flex-1 min-w-0 space-y-1.5">
+            <div role="group" aria-label="Music color extras" className="flex flex-wrap gap-1">
+              <Choice label="Only my colors" pressed={choices.strict_colors}
+                onClick={() => choose({ strict_colors: !choices.strict_colors })} />
+              <Choice label="White flash on beats" pressed={!choices.strict_colors && choices.white_flash}
+                onClick={() => {
+                  if (choices.strict_colors) choose({ strict_colors: false, white_flash: true });
+                  else choose({ white_flash: !choices.white_flash });
+                }} />
+              <Choice label="Tint beats to the note" pressed={!choices.strict_colors && choices.note_tint}
+                onClick={() => {
+                  if (choices.strict_colors) choose({ strict_colors: false, note_tint: true });
+                  else choose({ note_tint: !choices.note_tint });
+                }} />
+            </div>
+            <p className="text-xs text-zinc-500">
+              {choices.strict_colors
+                ? 'Only the selected colors are shown: only which color is where and the brightness change.'
+                : 'White flash and note tint may add white or note colours outside your selected palette.'}
+            </p>
           </div>
         </div>
 
@@ -237,8 +289,9 @@ export function MusicTab({ ip, savedScenes, scenes }: {
           </>
         )}
 
-        {!choices.use_rules && chosenSet && chosenSet.key !== STRIP_COLORS.key && chosenSet.colors.length === 1 && (
-          <p className="text-xs text-zinc-500">This set has only one color, so the colors cannot change.</p>
+        {!choices.use_rules && choices.colors !== STRIP_COLORS.key && choices.colors !== RANDOM_COLORS
+          && chosenColors.length === 1 && (
+          <p className="text-xs text-zinc-500">This palette has only one color, so the colors cannot change.</p>
         )}
 
         <div className="flex flex-wrap gap-4">
@@ -265,7 +318,7 @@ export function MusicTab({ ip, savedScenes, scenes }: {
               Start
             </button>
           )}
-          <button type="button" onClick={surprise} disabled={starting || colorSets.length === 0}
+          <button type="button" onClick={surprise} disabled={starting}
             className="flex flex-1 items-center justify-center gap-1.5 py-2.5 text-sm font-medium rounded-lg bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700 disabled:opacity-50">
             <Sparkles size={14} /> Surprise me
           </button>
