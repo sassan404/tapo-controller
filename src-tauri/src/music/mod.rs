@@ -18,6 +18,7 @@ pub mod music_commands;
 pub mod music_looks;
 pub mod music_rules;
 pub mod music_styles;
+pub mod note_analysis;
 pub mod sound_analysis;
 pub mod sound_devices;
 pub mod sound_input;

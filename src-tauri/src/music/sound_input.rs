@@ -8,6 +8,7 @@ use cpal::{Device, Host};
 use serde::{Deserialize, Serialize};
 
 use super::beat_detection::{BeatLine, GraphStep, HitDetector, Tempo};
+use super::note_analysis::{ChromaAnalyzer, ChromaStep, DetectedKey, KeyTracker};
 use super::sound_analysis::{smooth_level, SoundAnalyzer, SoundLevels, SpectrumAnalyzer, STEP_LENGTH};
 use super::sound_devices::{device_id, output_listener, sound_host};
 
@@ -42,6 +43,16 @@ pub struct LiveSound {
     pub above_noise: f32,
     /// From 0 to 1, low for deep sounds and high for bright ones.
     pub tone: f32,
+    /// The strongest note, C = 0, and how clear it is.
+    pub note: Option<u8>,
+    pub note_clarity: f32,
+    pub chroma: [f32; 12],
+    /// The key the music is in, and from -1 (cool) to 1 (warm).
+    pub key: Option<DetectedKey>,
+    pub mood: f32,
+    /// The drum and melody levels, scaled like the bass, middle and high.
+    pub drums: f32,
+    pub melody: f32,
     /// Why nothing can be heard, if so.
     pub problem: String,
 }
@@ -64,6 +75,13 @@ impl Default for LiveSound {
             tempo: None,
             above_noise: 0.0,
             tone: 0.0,
+            note: None,
+            note_clarity: 0.0,
+            chroma: [0.0; 12],
+            key: None,
+            mood: 0.0,
+            drums: 0.0,
+            melody: 0.0,
             problem: String::new(),
         }
     }
@@ -100,6 +118,7 @@ pub struct SoundInput {
     /// Shared with the audio callback, so a new line takes effect without reopening the stream.
     beat_line: Arc<Mutex<Option<BeatLine>>>,
     hit_threshold: Arc<Mutex<f32>>,
+    drum_beats: Arc<Mutex<bool>>,
     _stop: Sender<()>,
 }
 
@@ -110,28 +129,33 @@ impl SoundInput {
     }
 
     pub fn start_with_beat_line(source: SoundSource, beat_line: Option<BeatLine>) -> Self {
-        Self::start_with_settings(source, beat_line, 3.0)
+        Self::start_with_settings(source, beat_line, 3.0, false)
     }
 
-    pub fn start_with_settings(source: SoundSource, beat_line: Option<BeatLine>, hit_threshold: f32) -> Self {
+    pub fn start_with_settings(source: SoundSource, beat_line: Option<BeatLine>, hit_threshold: f32, drum_beats: bool) -> Self {
         let sound = Arc::new(Mutex::new(LiveSound::default()));
         let steps = Arc::new(Mutex::new(SoundStepBuffer::default()));
         let beat_line = Arc::new(Mutex::new(beat_line));
         let hit_threshold = Arc::new(Mutex::new(corrected_hit_threshold(hit_threshold)));
+        let drum_beats = Arc::new(Mutex::new(drum_beats));
         let (stop, stopped) = channel::<()>();
         let (thread_source, thread_sound) = (source.clone(), sound.clone());
-        let (thread_steps, thread_beat_line, thread_hit_threshold) = (steps.clone(), beat_line.clone(), hit_threshold.clone());
+        let (thread_steps, thread_beat_line, thread_hit_threshold, thread_drum_beats) =
+            (steps.clone(), beat_line.clone(), hit_threshold.clone(), drum_beats.clone());
         std::thread::spawn(move || {
             let mut listening = None;
             loop {
-                listening = keep_listening(listening, &thread_source, &thread_sound, &thread_steps, &thread_beat_line, &thread_hit_threshold);
+                listening = keep_listening(
+                    listening, &thread_source, &thread_sound, &thread_steps,
+                    &thread_beat_line, &thread_hit_threshold, &thread_drum_beats,
+                );
                 match stopped.recv_timeout(CHECK_INTERVAL) {
                     Err(RecvTimeoutError::Timeout) => {}
                     _ => break,
                 }
             }
         });
-        Self { source, sound, steps, beat_line, hit_threshold, _stop: stop }
+        Self { source, sound, steps, beat_line, hit_threshold, drum_beats, _stop: stop }
     }
 
     pub fn set_beat_line(&self, beat_line: Option<BeatLine>) {
@@ -140,6 +164,10 @@ impl SoundInput {
 
     pub fn set_hit_threshold(&self, hit_threshold: f32) {
         *self.hit_threshold.lock().unwrap() = corrected_hit_threshold(hit_threshold);
+    }
+
+    pub fn set_drum_beats(&self, drum_beats: bool) {
+        *self.drum_beats.lock().unwrap() = drum_beats;
     }
 
     /// Takes every graph step since the last call, and the length of one step.
@@ -158,6 +186,7 @@ impl SoundInput {
             steps: Default::default(),
             beat_line: Arc::new(Mutex::new(None)),
             hit_threshold: Arc::new(Mutex::new(3.0)),
+            drum_beats: Arc::new(Mutex::new(false)),
             _stop: channel().0,
         }
     }
@@ -192,6 +221,7 @@ fn keep_listening(
     steps: &Arc<Mutex<SoundStepBuffer>>,
     beat_line: &Arc<Mutex<Option<BeatLine>>>,
     hit_threshold: &Arc<Mutex<f32>>,
+    drum_beats: &Arc<Mutex<bool>>,
 ) -> Option<Listening> {
     let host = match sound_host() {
         Ok(host) => host,
@@ -208,7 +238,10 @@ fn keep_listening(
         .is_some_and(|listening| !listening.failed.load(Ordering::SeqCst) && listening.output_id == current_output_id);
     let listening = if is_usable { listening } else {
         drop(listening);
-        match open_stream(&host, source, current_output_id, sound.clone(), steps.clone(), beat_line.clone(), hit_threshold.clone()) {
+        match open_stream(
+            &host, source, current_output_id, sound.clone(), steps.clone(),
+            beat_line.clone(), hit_threshold.clone(), drum_beats.clone(),
+        ) {
             Ok(listening) => Some(listening),
             Err(problem) => {
                 report_problem(sound, problem);
@@ -248,6 +281,7 @@ fn open_stream(
     steps: Arc<Mutex<SoundStepBuffer>>,
     beat_line: Arc<Mutex<Option<BeatLine>>>,
     hit_threshold: Arc<Mutex<f32>>,
+    drum_beats: Arc<Mutex<bool>>,
 ) -> Result<Listening, String> {
     let device = find_device(host, source)?;
     // On Windows and macOS, This computer opens the output itself
@@ -260,6 +294,11 @@ fn open_stream(
     let last_sound_at = Arc::new(Mutex::new(Instant::now()));
     let mut analyzer = SoundAnalyzer::new(sample_rate);
     let mut spectrum_analyzer = SpectrumAnalyzer::new(sample_rate);
+    let mut chroma_analyzer = ChromaAnalyzer::new(sample_rate);
+    let mut key_tracker = KeyTracker::new(sample_rate);
+    let mut live_chroma = ChromaStep::default();
+    let mut live_key: Option<DetectedKey> = None;
+    let mut live_mood = 0.0f32;
     let mut hit_detector = HitDetector::new(STEP_LENGTH as f64 / f64::from(sample_rate));
     let mut live_spectrum = [0.0; 16];
     let (callback_failed, callback_sound_at) = (failed.clone(), last_sound_at.clone());
@@ -280,10 +319,18 @@ fn open_stream(
                 .collect();
             spectrum_analyzer.push(&mono, |new_spectrum| live_spectrum = new_spectrum);
             let spectrum = live_spectrum;
+            chroma_analyzer.push(&mono, |step| {
+                let (key, mood) = key_tracker.add(&step.chroma);
+                live_chroma = step;
+                live_key = key;
+                live_mood = mood;
+            });
             let beat_line = *beat_line.lock().unwrap();
             let hit_threshold = *hit_threshold.lock().unwrap();
+            let drum_beats = *drum_beats.lock().unwrap();
             let mut sound = sound.lock().unwrap();
             analyzer.set_beat_line(beat_line);
+            analyzer.set_drum_beats(drum_beats);
             analyzer.push(&mono, |step| {
                 if !step.silent {
                     *callback_sound_at.lock().unwrap() = Instant::now();
@@ -298,14 +345,26 @@ fn open_stream(
                 sound.spectrum = spectrum;
                 sound.above_noise = step.above_noise;
                 sound.tone = step.tone;
+                sound.drums = smooth_level(sound.drums, step.drums, step_seconds);
+                sound.melody = smooth_level(sound.melody, step.melody, step_seconds);
                 sound.silent = step.silent;
                 sound.tempo = step.tempo;
+                sound.note = live_chroma.note;
+                sound.note_clarity = live_chroma.clarity;
+                sound.chroma = live_chroma.chroma;
+                sound.key = live_key;
+                sound.mood = live_mood;
                 if let Some(beat_seconds) = step.beat_seconds {
                     sound.beat_count += 1;
                     sound.last_beat_at = Some(time_of(beat_seconds.max(0.0)));
                 }
+                let hit_onsets = if drum_beats {
+                    [step.drum_onsets[1], step.drum_onsets[2], step.drum_onsets[3]]
+                } else {
+                    [step.bass_onset, step.middle_onset, step.high_onset]
+                };
                 for (band, hit_seconds) in hit_detector.add(
-                    [step.bass_onset, step.middle_onset, step.high_onset],
+                    hit_onsets,
                     step.seconds,
                     hit_threshold,
                 ).into_iter().enumerate() {
@@ -368,6 +427,7 @@ mod tests {
             steps: Default::default(),
             beat_line: shared.clone(),
             hit_threshold: Arc::new(Mutex::new(3.0)),
+            drum_beats: Arc::new(Mutex::new(false)),
             _stop: channel().0,
         };
         let line = BeatLine { threshold: 3.5, shortest_gap_milliseconds: 600, sounds: BeatSounds::Bass };
@@ -377,5 +437,7 @@ mod tests {
         assert_eq!(*shared.lock().unwrap(), None);
         input.set_hit_threshold(8.4);
         assert_eq!(*input.hit_threshold.lock().unwrap(), 8.4);
+        input.set_drum_beats(true);
+        assert!(*input.drum_beats.lock().unwrap());
     }
 }

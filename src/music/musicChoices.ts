@@ -22,6 +22,9 @@ export const COLOR_REACTION_LABELS = {
   next_color_on_beat: 'Next color on the beat',
   follow_tone: 'Follow the tone',
   follow_loudness: 'Follow the loudness',
+  notes_as_light: 'Notes as light',
+  notes_from_colors: 'Notes from my colours',
+  follow_mood: 'Follow mood',
   off: 'Off',
 };
 
@@ -29,7 +32,8 @@ export const BEAT_SOUND_LABELS = { all: 'All', bass: 'Bass', middle: 'Middle', h
 
 export const RULE_SOUND_LABELS = {
   beat: 'Beat', bass_hit: 'Bass hit', middle_hit: 'Middle hit', high_hit: 'High hit',
-  volume: 'Volume', bass: 'Bass', middle: 'Middle', high: 'High', tone: 'Tone', bands: 'Bands',
+  volume: 'Volume', bass: 'Bass', middle: 'Middle', high: 'High', tone: 'Tone',
+  note: 'Note', drums: 'Drums', melody: 'Melody', bands: 'Bands',
 };
 
 export const RULE_EFFECT_LABELS = {
@@ -46,7 +50,7 @@ export type TrailSounds = 'volume' | 'bass' | 'middle' | 'high';
 export type SpectrumBands = 3 | 8 | 16;
 export type RuleSound = keyof typeof RULE_SOUND_LABELS;
 export type RuleEffect = keyof typeof RULE_EFFECT_LABELS;
-export type RuleColor = 'own' | 'white' | { set_color: number };
+export type RuleColor = 'own' | 'white' | 'note_light' | { set_color: number };
 
 export const MAXIMUM_LIGHT_RULES = 8;
 export const MAXIMUM_RULE_COLORS = 8;
@@ -61,6 +65,9 @@ export const RULE_EFFECTS_FOR_SOUND: Record<RuleSound, RuleEffect[]> = {
   middle: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
   high: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
   tone: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
+  note: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
+  drums: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
+  melody: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
   bands: ['spectrum'],
 };
 
@@ -160,6 +167,7 @@ export interface MusicChoices {
   sparkle_count: number;
   hit_threshold: number;
   spectrum_bands: SpectrumBands;
+  drum_beats: boolean;
   rules: LightRule[];
   /** Remembered while a style plays, so that My rules can come back later. */
   use_rules: boolean;
@@ -184,6 +192,7 @@ export interface MusicSettings {
   sparkle_count: number;
   hit_threshold: number;
   spectrum_bands: SpectrumBands;
+  drum_beats: boolean;
   rules: LightRule[] | null;
 }
 
@@ -206,7 +215,7 @@ const DEFAULT_CHOICES: MusicChoices = {
   beat_line: null, flash_shape: null, beats_per_flash: 1,
   wave_start: 'center', wave_speed: 25, ripple_tail: 12, trail_sounds: 'volume',
   sparkle_count: 4, hit_threshold: 3.0, spectrum_bands: 16,
-  rules: [], use_rules: false,
+  drum_beats: false, rules: [], use_rules: false,
 };
 
 function correctedReaction(reaction: unknown): ColorReaction {
@@ -262,7 +271,7 @@ function correctedShare(value: unknown, fallback: number): number {
 }
 
 function correctedRuleColor(color: unknown): RuleColor {
-  if (color === 'own' || color === 'white') return color;
+  if (color === 'own' || color === 'white' || color === 'note_light') return color;
   if (typeof color === 'object' && color !== null && !Array.isArray(color)) {
     const index = (color as Record<string, unknown>).set_color;
     if (typeof index === 'number' && Number.isFinite(index)) {
@@ -371,6 +380,7 @@ export function loadChoices(): MusicChoices {
       sparkle_count: correctedRange(merged.sparkle_count, 1, 6, 4),
       hit_threshold: correctedHitThreshold(merged.hit_threshold),
       spectrum_bands: merged.spectrum_bands === undefined ? 16 : correctedSpectrumBands(merged.spectrum_bands),
+      drum_beats: merged.drum_beats === true,
       rules: correctedRules(merged.rules),
       use_rules: merged.use_rules === true,
     };
@@ -390,7 +400,7 @@ export function soundSource({ sourceKind, microphoneId }: MusicChoices): SoundSo
 export function musicSettings({
   style, colors, sensitivity, strength, color_reaction, beats_per_color, color_amount,
   beat_line, flash_shape, beats_per_flash, wave_start, wave_speed, ripple_tail, trail_sounds,
-  sparkle_count, hit_threshold, spectrum_bands, rules, use_rules,
+  sparkle_count, hit_threshold, spectrum_bands, drum_beats, rules, use_rules,
 }: MusicChoices): MusicSettings {
   return {
     style,
@@ -410,6 +420,7 @@ export function musicSettings({
     sparkle_count: correctedRange(sparkle_count, 1, 6, 4),
     hit_threshold: correctedHitThreshold(hit_threshold),
     spectrum_bands: correctedSpectrumBands(spectrum_bands),
+    drum_beats: drum_beats === true,
     rules: use_rules ? correctedRules(rules) : null,
   };
 }
@@ -442,6 +453,7 @@ export function withLook(choices: MusicChoices, { settings }: MusicLook): MusicC
     sparkle_count: correctedRange(settings.sparkle_count, 1, 6, 4),
     hit_threshold: correctedHitThreshold(settings.hit_threshold),
     spectrum_bands: correctedSpectrumBands(settings.spectrum_bands),
+    drum_beats: settings.drum_beats === true,
     rules: use_rules ? lookRules : choices.rules,
     use_rules,
   };

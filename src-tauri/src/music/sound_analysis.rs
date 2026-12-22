@@ -5,6 +5,7 @@ use rustfft::{Fft, FftPlanner};
 use serde::Serialize;
 
 use super::beat_detection::{BeatDetector, BeatLine, GraphStep, Tempo};
+use super::note_analysis::median;
 
 pub(crate) const WINDOW_LENGTH: usize = 1024;
 pub const STEP_LENGTH: usize = 512;
@@ -33,6 +34,11 @@ const LOWEST_TONE_FREQUENCY: f32 = 20.0;
 /// How fast the volume follows louder and quieter sound, before its range is stretched.
 const RISING_VOLUME_SECONDS: f32 = 0.03;
 const FALLING_VOLUME_SECONDS: f32 = 0.25;
+
+/// How many frames the harmonic part of a bin looks back for the harmonic/percussive split.
+pub(crate) const HPSS_FRAMES: usize = 17;
+/// Half the width of the frequency neighbourhood of the percussive estimate.
+const HPSS_NEIGHBORHOOD: usize = 8;
 
 /// Smooths one sound level, rising faster than it falls.
 pub fn smooth_level(shown: f32, heard: f32, step_seconds: f32) -> f32 {
@@ -132,6 +138,11 @@ pub struct AnalysisStep {
     pub high_onset: f32,
     /// How the graph shows the step one before this one, which is known now.
     pub graph: GraphStep,
+    /// The harmonic and percussive (drum) levels, scaled like the bass, middle and high.
+    pub drums: f32,
+    pub melody: f32,
+    /// The growth of the drum-only sound: all, bass, middle and high.
+    pub drum_onsets: [f32; 4],
 }
 
 /// Scales a level by the loudest recent one.
@@ -161,7 +172,15 @@ pub struct SoundAnalyzer {
     samples: Vec<f32>,
     analyzed_sample_count: u64,
     last_magnitudes: Vec<f32>,
-    scales: [LevelScale; 3],
+    scales: [LevelScale; 5],
+    /// Recent magnitudes for the harmonic estimate of each bin.
+    hpss_history: Vec<f32>,
+    hpss_slot: usize,
+    hpss_frames: usize,
+    drum_magnitudes: Vec<f32>,
+    melody_magnitudes: Vec<f32>,
+    last_drum_magnitudes: Vec<f32>,
+    drum_beats: bool,
     volume_range: RecentRange,
     tone_range: RecentRange,
     last_tone: f32,
@@ -192,6 +211,13 @@ impl SoundAnalyzer {
             analyzed_sample_count: 0,
             last_magnitudes: vec![0.0; WINDOW_LENGTH / 2],
             scales: std::array::from_fn(|_| LevelScale::new(step_seconds)),
+            hpss_history: vec![0.0; (WINDOW_LENGTH / 2) * HPSS_FRAMES],
+            hpss_slot: HPSS_FRAMES - 1,
+            hpss_frames: 0,
+            drum_magnitudes: vec![0.0; WINDOW_LENGTH / 2],
+            melody_magnitudes: vec![0.0; WINDOW_LENGTH / 2],
+            last_drum_magnitudes: vec![0.0; WINDOW_LENGTH / 2],
+            drum_beats: false,
             volume_range: RecentRange::new(f64::from(step_seconds), RECENT_RANGE_SECONDS),
             tone_range: RecentRange::new(f64::from(step_seconds), RECENT_RANGE_SECONDS),
             last_tone: 0.0,
@@ -208,6 +234,11 @@ impl SoundAnalyzer {
 
     pub fn set_beat_line(&mut self, beat_line: Option<BeatLine>) {
         self.beat_line = beat_line;
+    }
+
+    /// When on, beats are found from the drum (percussive) part only.
+    pub fn set_drum_beats(&mut self, drum_beats: bool) {
+        self.drum_beats = drum_beats;
     }
 
     /// Returns how many samples have been taken, so that the caller can tell their time.
@@ -252,6 +283,48 @@ impl SoundAnalyzer {
         let middle = self.scales[1].scale(unscaled[2]);
         let high = self.scales[2].scale(unscaled[3]);
 
+        let bin_count = magnitudes.len();
+        self.hpss_slot = (self.hpss_slot + 1) % HPSS_FRAMES;
+        self.hpss_frames = (self.hpss_frames + 1).min(HPSS_FRAMES);
+        for (bin, &magnitude) in magnitudes.iter().enumerate() {
+            self.hpss_history[bin * HPSS_FRAMES + self.hpss_slot] = magnitude;
+        }
+        let frames = self.hpss_frames;
+        let mut drum_power = 0.0f32;
+        let mut melody_power = 0.0f32;
+        for bin in 0..bin_count {
+            let base = bin * HPSS_FRAMES;
+            let mut harmonic_values = [0.0f32; HPSS_FRAMES];
+            harmonic_values[..frames].copy_from_slice(&self.hpss_history[base..base + frames]);
+            let harmonic = median(&mut harmonic_values[..frames]);
+            let lowest_bin = bin.saturating_sub(HPSS_NEIGHBORHOOD);
+            let highest_bin = (bin + HPSS_NEIGHBORHOOD).min(bin_count - 1);
+            let neighbor_count = highest_bin - lowest_bin + 1;
+            let mut neighbor_values = [0.0f32; 2 * HPSS_NEIGHBORHOOD + 1];
+            for (slot, source) in (lowest_bin..=highest_bin).enumerate() {
+                neighbor_values[slot] = magnitudes[source];
+            }
+            let percussive = median(&mut neighbor_values[..neighbor_count]);
+            let harmonic_power = harmonic * harmonic;
+            let percussive_power = percussive * percussive;
+            let percussive_mask = percussive_power / (percussive_power + harmonic_power + f32::EPSILON);
+            let harmonic_mask = 1.0 - percussive_mask;
+            let magnitude = magnitudes[bin];
+            let drum_magnitude = magnitude * percussive_mask;
+            let melody_magnitude = magnitude * harmonic_mask;
+            self.drum_magnitudes[bin] = drum_magnitude;
+            self.melody_magnitudes[bin] = melody_magnitude;
+            let frequency = bin as f32 * bin_width;
+            if (bin_width..HIGH_END).contains(&frequency) {
+                drum_power += drum_magnitude * drum_magnitude;
+                melody_power += melody_magnitude * melody_magnitude;
+            }
+        }
+        let drum_level = (drum_power * self.power_scale).sqrt();
+        let melody_level = (melody_power * self.power_scale).sqrt();
+        let drums = self.scales[3].scale(drum_level);
+        let melody = self.scales[4].scale(melody_level);
+
         let (tone_weight, tone_weight_total) = magnitudes.iter().enumerate().skip(1)
             .fold((0.0f32, 0.0f32), |(weight, total), (bin, magnitude)| {
                 let frequency = bin as f32 * bin_width;
@@ -288,6 +361,23 @@ impl SoundAnalyzer {
                 high_growth += growth;
             }
         }
+        let mut drum_total_growth = 0.0f32;
+        let mut drum_bass_growth = 0.0f32;
+        let mut drum_middle_growth = 0.0f32;
+        let mut drum_high_growth = 0.0f32;
+        for (bin, (magnitude, last)) in self.drum_magnitudes.iter().zip(&self.last_drum_magnitudes).enumerate() {
+            let frequency = bin as f32 * bin_width;
+            let growth = (magnitude - last).max(0.0);
+            drum_total_growth += growth;
+            if (bin_width..BASS_END).contains(&frequency) {
+                drum_bass_growth += growth;
+            } else if (BASS_END..MIDDLE_END).contains(&frequency) {
+                drum_middle_growth += growth;
+            } else if (MIDDLE_END..HIGH_END).contains(&frequency) {
+                drum_high_growth += growth;
+            }
+        }
+        self.last_drum_magnitudes.copy_from_slice(&self.drum_magnitudes);
         self.last_magnitudes = magnitudes;
 
         let seconds = (self.analyzed_sample_count + WINDOW_LENGTH as u64) as f64 / f64::from(self.sample_rate);
@@ -296,7 +386,12 @@ impl SoundAnalyzer {
         } else {
             [onset, bass_growth, middle_growth, high_growth]
         };
-        let beat_step = self.beats.add(growth, seconds, self.beat_line);
+        let drum_onsets = if silent {
+            [0.0; 4]
+        } else {
+            [drum_total_growth, drum_bass_growth, drum_middle_growth, drum_high_growth]
+        };
+        let beat_step = self.beats.add(if self.drum_beats { drum_onsets } else { growth }, seconds, self.beat_line);
         let is_beat = beat_step.is_beat;
         let step_seconds = STEP_LENGTH as f64 / f64::from(self.sample_rate);
         self.silent_seconds = if silent { self.silent_seconds + step_seconds } else { 0.0 };
@@ -320,6 +415,9 @@ impl SoundAnalyzer {
             middle_onset: growth[2],
             high_onset: growth[3],
             graph: beat_step.graph,
+            drums: if silent { 0.0 } else { drums },
+            melody: if silent { 0.0 } else { melody },
+            drum_onsets,
         }
     }
 
@@ -725,5 +823,125 @@ mod tests {
         let mixed = spectrum_of_tones(&[(60.0, 0.001), (8000.0, 0.5)]);
         assert!(mixed[1] < 0.1, "an almost empty band was boosted: {mixed:?}");
         assert!(mixed[14] > 0.9);
+    }
+
+    fn steady_tone_with_clicks(seconds: f32, beat_seconds: f32) -> Vec<f32> {
+        let sample_count = (seconds * SAMPLE_RATE as f32) as usize;
+        (0..sample_count).map(|position| {
+            let time = position as f32 / SAMPLE_RATE as f32;
+            let tone = 0.3 * (time * 440.0 * std::f32::consts::TAU).sin();
+            let since_click = time % beat_seconds;
+            let click = if since_click < 0.02 {
+                0.9 * (1.0 - since_click / 0.02)
+                    * ((since_click * 150.0 * std::f32::consts::TAU).sin()
+                        + 0.5 * (since_click * 3000.0 * std::f32::consts::TAU).sin())
+            } else {
+                0.0
+            };
+            tone + click
+        }).collect()
+    }
+
+    fn pitched_note_changes(seconds: f32, note_seconds: f32) -> Vec<f32> {
+        let sample_count = (seconds * SAMPLE_RATE as f32) as usize;
+        let frequencies = [220.0f32, 330.0, 440.0, 550.0, 660.0];
+        (0..sample_count).map(|position| {
+            let time = position as f32 / SAMPLE_RATE as f32;
+            let note_number = (time / note_seconds) as usize;
+            let frequency = frequencies[note_number % frequencies.len()];
+            let within = time % note_seconds;
+            let attack = (within / 0.12).min(1.0);
+            let release = ((note_seconds - within) / 0.12).min(1.0);
+            let envelope = 0.5 - 0.5 * (std::f32::consts::PI * attack.min(release)).cos();
+            0.55 * envelope * (within * frequency * std::f32::consts::TAU).sin()
+        }).collect()
+    }
+
+    fn steps_of(sound: &[f32], drum_beats: bool) -> Vec<AnalysisStep> {
+        let mut analyzer = SoundAnalyzer::new(SAMPLE_RATE);
+        analyzer.set_drum_beats(drum_beats);
+        let mut steps = Vec::new();
+        for piece in sound.chunks(441) {
+            analyzer.push(piece, |step| steps.push(step));
+        }
+        steps
+    }
+
+    #[test]
+    fn hpss_puts_clicks_in_the_drums_and_keeps_a_steady_tone_in_the_melody() {
+        let sound = steady_tone_with_clicks(4.0, 0.5);
+        let steps = steps_of(&sound, false);
+        let played: Vec<&AnalysisStep> = steps.iter().filter(|step| step.seconds >= 1.0).collect();
+        assert!(!played.is_empty());
+        let melody_min = played.iter().map(|step| step.melody).fold(f32::MAX, f32::min);
+        let melody_mean = played.iter().map(|step| step.melody).sum::<f32>() / played.len() as f32;
+        assert!(melody_mean > 0.55, "steady tone melody mean {melody_mean}, min {melody_min}");
+
+        let mut on_click_drums = Vec::new();
+        let mut between_clicks_drums = Vec::new();
+        for step in &played {
+            let since_click = step.seconds % 0.5;
+            if since_click < 0.15 || since_click > 0.35 {
+                on_click_drums.push(step.drums);
+            } else {
+                between_clicks_drums.push(step.drums);
+            }
+        }
+        let peak = on_click_drums.iter().copied().fold(0.0f32, f32::max);
+        let quiet = between_clicks_drums.iter().copied().fold(f32::MAX, f32::min);
+        assert!(peak > 0.5, "drum level never peaked on the clicks: {peak}");
+        assert!(peak > quiet + 0.3, "drum peak {peak} against quiet {quiet}");
+        assert!(melody_min > 0.35, "melody dipped to {melody_min}");
+    }
+
+    #[test]
+    fn drum_beats_still_find_clicks_with_a_tone_and_ignore_pitched_note_changes() {
+        let clicks = steady_tone_with_clicks(6.0, 0.5);
+        let off_beats: Vec<f64> = steps_of(&clicks, false).into_iter().filter_map(|step| step.beat_seconds).collect();
+        let on_beats: Vec<f64> = steps_of(&clicks, true).into_iter().filter_map(|step| step.beat_seconds).collect();
+        assert!(off_beats.len() >= 6, "off heard {} beats", off_beats.len());
+        assert!(on_beats.len() >= 5, "drum-only heard {} beats", on_beats.len());
+
+        let notes = pitched_note_changes(6.0, 0.5);
+        let pitched_off: Vec<f64> = steps_of(&notes, false).into_iter().filter_map(|step| step.beat_seconds).collect();
+        let pitched_on: Vec<f64> = steps_of(&notes, true).into_iter().filter_map(|step| step.beat_seconds).collect();
+        assert!(pitched_off.len() >= 4, "off heard only {} note-change beats", pitched_off.len());
+        assert!(pitched_on.len() < pitched_off.len(),
+            "drum-only heard {} against {} pitched note-change beats", pitched_on.len(), pitched_off.len());
+    }
+
+    #[test]
+    fn drum_beats_off_keeps_the_old_beats_and_hit_onsets() {
+        let sound = steady_tone_with_clicks(4.0, 0.4);
+        let default_steps = steps_of(&sound, false);
+        let mut analyzer = SoundAnalyzer::new(SAMPLE_RATE);
+        let mut explicit_off = Vec::new();
+        for piece in sound.chunks(441) {
+            analyzer.push(piece, |step| explicit_off.push(step));
+        }
+        assert_eq!(default_steps.len(), explicit_off.len());
+        for (first, second) in default_steps.iter().zip(&explicit_off) {
+            assert_eq!(first.beat_seconds, second.beat_seconds);
+            assert_eq!(first.tempo, second.tempo);
+            assert_eq!(first.onset.to_bits(), second.onset.to_bits());
+            assert_eq!(first.bass_onset.to_bits(), second.bass_onset.to_bits());
+            assert_eq!(first.middle_onset.to_bits(), second.middle_onset.to_bits());
+            assert_eq!(first.high_onset.to_bits(), second.high_onset.to_bits());
+            assert_eq!(first.graph, second.graph);
+            assert_eq!(first.levels, second.levels);
+        }
+        let hits = |steps: &[AnalysisStep]| {
+            let mut detector = HitDetector::new(STEP_LENGTH as f64 / f64::from(SAMPLE_RATE));
+            let mut found = [[0usize; 3]; 1];
+            for step in steps {
+                for (band, hit) in detector.add(
+                    [step.bass_onset, step.middle_onset, step.high_onset], step.seconds, 3.0,
+                ).into_iter().enumerate() {
+                    found[0][band] += usize::from(hit.is_some());
+                }
+            }
+            found
+        };
+        assert_eq!(hits(&default_steps), hits(&explicit_off));
     }
 }

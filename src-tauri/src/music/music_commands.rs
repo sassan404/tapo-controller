@@ -10,7 +10,8 @@ use super::click_player::ClickPlayer;
 use super::color_sets::{all_color_sets, palette, ColorSet};
 use super::light_delay::{ClickFlashes, LightDelays, MAXIMUM_LIGHT_DELAY_MILLISECONDS};
 use super::live_music::{MusicChoices, MusicSettings, MusicSource};
-use super::music_rules::{rules_from_style as convert_rules_from_style, LightRule};
+use super::music_rules::{rules_from_style as convert_rules_from_style, RulesFromStyle};
+use super::note_analysis::DetectedKey;
 use super::live_output::{LiveOutputReport, OutputLabel};
 use super::live_session::{live_output_status, start_live_session, stop_live_session};
 use super::sound_analysis::SoundLevels;
@@ -43,6 +44,13 @@ struct SoundEvent {
     beat_count: u64,
     hit_counts: [u64; 3],
     tempo: Option<Tempo>,
+    note: Option<u8>,
+    note_clarity: f32,
+    chroma: [f32; 12],
+    key: Option<DetectedKey>,
+    mood: f32,
+    drums: f32,
+    melody: f32,
     problem: String,
     /// Every analysis step since the last event.
     steps: Vec<GraphStep>,
@@ -81,6 +89,13 @@ fn report_sound(app: AppHandle, input: Weak<SoundInput>) {
                 beat_count: sound.beat_count,
                 hit_counts: sound.hits.map(|hit| hit.count),
                 tempo: sound.tempo,
+                note: sound.note,
+                note_clarity: sound.note_clarity,
+                chroma: sound.chroma,
+                key: sound.key,
+                mood: sound.mood,
+                drums: sound.drums,
+                melody: sound.melody,
                 problem: sound.problem,
                 steps,
                 step_milliseconds,
@@ -92,8 +107,8 @@ fn report_sound(app: AppHandle, input: Weak<SoundInput>) {
     });
 }
 
-fn start_input(app: &AppHandle, source: SoundSource, beat_line: Option<BeatLine>, hit_threshold: f32) -> Arc<SoundInput> {
-    let input = Arc::new(SoundInput::start_with_settings(source, beat_line, hit_threshold));
+fn start_input(app: &AppHandle, source: SoundSource, beat_line: Option<BeatLine>, hit_threshold: f32, drum_beats: bool) -> Arc<SoundInput> {
+    let input = Arc::new(SoundInput::start_with_settings(source, beat_line, hit_threshold, drum_beats));
     report_sound(app.clone(), Arc::downgrade(&input));
     input
 }
@@ -142,10 +157,11 @@ pub async fn start_music(
         let palette = palette(&settings.colors, started.segment_count, &started.earlier_lights, &saved_scenes)?;
         let beat_line = settings.beat_line;
         let hit_threshold = settings.hit_threshold;
+        let drum_beats = settings.drum_beats;
         let choices = Arc::new(Mutex::new(MusicChoices {
             settings,
             palette,
-            input: start_input(&source_app, req.source, beat_line, hit_threshold),
+            input: start_input(&source_app, req.source, beat_line, hit_threshold, drum_beats),
             test_light_rule: None,
         }));
         *source_app.state::<CurrentMusic>().0.lock().unwrap() = Some(PlayingMusic {
@@ -201,15 +217,17 @@ fn change_playing_music(settings: MusicSettings, current: &CurrentMusic, library
     }
     let beat_line = settings.beat_line;
     let hit_threshold = settings.hit_threshold;
+    let drum_beats = settings.drum_beats;
     choices.settings = settings;
     choices.input.set_beat_line(beat_line);
     choices.input.set_hit_threshold(hit_threshold);
+    choices.input.set_drum_beats(drum_beats);
     Ok(())
 }
 
 /// The rules that play like the chosen style with its color change.
 #[tauri::command]
-pub fn rules_from_style(settings: MusicSettings) -> Vec<LightRule> {
+pub fn rules_from_style(settings: MusicSettings) -> RulesFromStyle {
     convert_rules_from_style(&settings)
 }
 
@@ -238,11 +256,11 @@ pub fn test_light_rule(index: usize, current: State<'_, CurrentMusic>) -> Result
 #[tauri::command]
 pub fn change_music_source(source: SoundSource, app: AppHandle, current: State<'_, CurrentMusic>) {
     if let Some((choices, _, _)) = playing_choices(&current) {
-        let (beat_line, hit_threshold) = {
+        let (beat_line, hit_threshold, drum_beats) = {
             let choices = choices.lock().unwrap();
-            (choices.settings.beat_line, choices.settings.hit_threshold)
+            (choices.settings.beat_line, choices.settings.hit_threshold, choices.settings.drum_beats)
         };
-        let input = start_input(&app, source, beat_line, hit_threshold);
+        let input = start_input(&app, source, beat_line, hit_threshold, drum_beats);
         choices.lock().unwrap().input = input;
     }
 }
@@ -290,7 +308,7 @@ mod tests {
     use super::*;
     use crate::music::color_reaction::ColorReaction;
     use crate::music::fake_strip::strip_data;
-    use crate::music::music_rules::{RuleEffect, RuleSound};
+    use crate::music::music_rules::{LightRule, RuleColor, RuleEffect, RuleSound};
     use crate::music::music_styles::MusicStyle;
     use crate::music::sound_input::SoundInput;
     use serde_json::Value;
@@ -314,6 +332,7 @@ mod tests {
             sparkle_count: 4,
             hit_threshold: 3.0,
             spectrum_bands: 3,
+            drum_beats: false,
             rules: Some(vec![LightRule::default()]),
         }
     }
@@ -343,8 +362,38 @@ mod tests {
     #[test]
     fn rules_from_style_converts_the_chosen_style() {
         let settings = MusicSettings { rules: None, ..rule_settings() };
-        let rules = rules_from_style(settings);
-        assert_eq!(rules.len(), 1);
-        assert_eq!((rules[0].sound, rules[0].effect), (RuleSound::Beat, RuleEffect::Flash));
+        let converted = rules_from_style(settings);
+        assert_eq!(converted.rules.len(), 1);
+        assert_eq!((converted.rules[0].sound, converted.rules[0].effect), (RuleSound::Beat, RuleEffect::Flash));
+        assert_eq!(converted.message, None);
+    }
+
+    #[test]
+    fn rules_from_style_keeps_note_reactions_and_says_follow_mood_is_not_carried_over() {
+        let base = MusicSettings { rules: None, ..rule_settings() };
+
+        let mut notes_from_colors = base.clone();
+        notes_from_colors.color_reaction = ColorReaction::NotesFromColors;
+        notes_from_colors.color_amount = 0.6;
+        let converted = rules_from_style(notes_from_colors);
+        assert_eq!(converted.message, None);
+        assert_eq!(converted.rules.len(), 2);
+        assert_eq!((converted.rules[1].sound, converted.rules[1].effect, converted.rules[1].amount),
+            (RuleSound::Note, RuleEffect::FollowColor, 0.6));
+
+        let mut notes_as_light = base.clone();
+        notes_as_light.color_reaction = ColorReaction::NotesAsLight;
+        let converted = rules_from_style(notes_as_light);
+        assert_eq!(converted.message, None);
+        assert_eq!(converted.rules.len(), 2);
+        assert_eq!((converted.rules[1].sound, converted.rules[1].effect, converted.rules[1].color),
+            (RuleSound::Note, RuleEffect::Fill, RuleColor::NoteLight));
+        assert_eq!((converted.rules[1].area.from_percent, converted.rules[1].area.to_percent), (0.0, 100.0));
+
+        let mut follow_mood = base;
+        follow_mood.color_reaction = ColorReaction::FollowMood;
+        let converted = rules_from_style(follow_mood);
+        assert_eq!(converted.rules.len(), 1, "only the style rule remains");
+        assert_eq!(converted.message.as_deref(), Some("Follow mood is not carried over to rules"));
     }
 }

@@ -8,6 +8,7 @@ use super::beat_clock::BeatClock;
 pub use super::beat_clock::FlashShape;
 pub use super::beat_detection::BeatLine;
 use super::color_reaction::{apply as apply_reaction, corrected_beats_per_color, ColorReaction, ReactionMoment};
+use super::note_analysis::circle_of_fifths_target;
 use super::frame::{keep_short_flashes, Frame};
 use super::frame_writer::FrameSource;
 use super::live_activity::{ActivityReader, LiveActivity, LiveSource};
@@ -87,6 +88,9 @@ pub struct MusicSettings {
     pub hit_threshold: f32,
     #[serde(default = "default_spectrum_bands")]
     pub spectrum_bands: u8,
+    /// When on, beats and hits are found from the drums only.
+    #[serde(default)]
+    pub drum_beats: bool,
     /// `Some` makes the rules replace the style.
     #[serde(default)]
     pub rules: Option<Vec<LightRule>>,
@@ -159,7 +163,7 @@ pub struct MusicSource {
     last_hit_counts: [u64; 3],
     style_pulses: VecDeque<StylePulse>,
     style_hits: VecDeque<StyleHit>,
-    trails: [TrailHistory; 5],
+    trails: [TrailHistory; 8],
     pending_test_rule: Option<usize>,
     test_level: Option<TestLevel>,
 }
@@ -266,6 +270,9 @@ impl MusicSource {
             self.test_level = None;
         }
 
+        let mut test_drums = 0.0f32;
+        let mut test_melody = 0.0f32;
+        let mut test_note_level: Option<f32> = None;
         let sensitivity = settings.sensitivity.clamp(0.0, 1.0);
         let needed_ratio = LEAST_SENSITIVE_RATIO * (MOST_SENSITIVE_RATIO / LEAST_SENSITIVE_RATIO).powf(sensitivity);
         if !sound.silent {
@@ -285,8 +292,14 @@ impl MusicSource {
             Some(RuleSound::Bass) => levels.bass = 1.0,
             Some(RuleSound::Middle) => levels.middle = 1.0,
             Some(RuleSound::High) => levels.high = 1.0,
+            Some(RuleSound::Drums) => test_drums = 1.0,
+            Some(RuleSound::Melody) => test_melody = 1.0,
+            Some(RuleSound::Note) => test_note_level = Some(1.0),
             _ => {}
         }
+        let drums = if test_drums > 0.0 { test_drums } else if sound.silent { 0.0 } else { sound.drums };
+        let melody = if test_melody > 0.0 { test_melody } else if sound.silent { 0.0 } else { sound.melody };
+        let note_level = test_note_level.unwrap_or_else(|| sound.note.map(circle_of_fifths_target).unwrap_or(0.0));
         let mut shown_spectrum = sound.spectrum;
         if active_test_sound == Some(RuleSound::Bands) {
             shown_spectrum = [1.0; 16];
@@ -297,6 +310,9 @@ impl MusicSource {
             levels.middle,
             levels.high,
             if sound.silent { 0.0 } else { self.tone_target },
+            note_level,
+            drums,
+            melody,
         ];
         if active_test_sound == Some(RuleSound::Tone) {
             heard_levels[4] = 1.0;
@@ -369,7 +385,7 @@ impl MusicSource {
         let reaction_target = match reaction {
             ColorReaction::FollowTone => self.tone_target,
             ColorReaction::FollowLoudness => self.loudness_target,
-            ColorReaction::Off | ColorReaction::NextColorOnBeat => 0.0,
+            _ => 0.0,
         };
         self.clock.start_frame(until);
         let clock = &mut self.clock;
@@ -380,10 +396,10 @@ impl MusicSource {
             TrailSounds::Middle => 2,
             TrailSounds::High => 3,
         };
-        let sound_trail_samples: [Vec<TrailSample>; 5] = std::array::from_fn(|index| {
+        let sound_trail_samples: [Vec<TrailSample>; 8] = std::array::from_fn(|index| {
             self.trails[index].samples.iter().copied().collect()
         });
-        let sound_trail_slices: [&[TrailSample]; 5] = std::array::from_fn(|index| sound_trail_samples[index].as_slice());
+        let sound_trail_slices: [&[TrailSample]; 8] = std::array::from_fn(|index| sound_trail_samples[index].as_slice());
         let trail_samples: Vec<TrailSample> = sound_trail_samples[selected_trail].clone();
         let hits: Vec<StyleHit> = self.style_hits.iter().copied().collect();
         let colors = keep_short_flashes(from, until, |moment| {
@@ -396,6 +412,8 @@ impl MusicSource {
                 pulse_steps: beat_count / color_beats,
                 target: reaction_target,
                 amount: color_amount * presence,
+                note: sound.note,
+                mood: sound.mood,
             });
             let seconds_before_until = until.saturating_duration_since(moment).as_secs_f32();
             let moment = StyleMoment {
@@ -418,6 +436,10 @@ impl MusicSource {
                 strength: settings.strength,
                 drift: drift_at_until - drift_speed * seconds_before_until,
                 tone: shown_tone,
+                note: sound.note,
+                note_level,
+                drums,
+                melody,
                 sound_trails: sound_trail_slices,
             };
             match settings.rules.as_deref() {
@@ -500,6 +522,7 @@ mod tests {
             sparkle_count: 4,
             hit_threshold: 3.0,
             spectrum_bands: 3,
+            drum_beats: false,
             rules: None,
         }
     }
@@ -1212,7 +1235,7 @@ mod tests {
                 original.spectrum_bands = if style == MusicStyle::Spectrum { 8 } else { 3 };
                 original.trail_sounds = TrailSounds::Bass;
                 let mut converted = original.clone();
-                converted.rules = Some(rules_from_style(&original));
+                converted.rules = Some(rules_from_style(&original).rules);
                 let (start, standard_start) = (Instant::now(), std::time::Instant::now());
                 let original_frames = frames_from(original.clone(), &vivid, &SoundSource::ThisComputer, frame_count, start, standard_start, rich_music);
                 let converted_frames = frames_from(converted.clone(), &vivid, &SoundSource::ThisComputer, frame_count, start, standard_start, rich_music);
@@ -1290,5 +1313,70 @@ mod tests {
             let changed = limiter_changed_frame_percentage(look.settings, &vivid, sound_at);
             assert!(changed <= 10.0, "{name}: limiter changed {changed:.1}% of frames");
         }
+    }
+
+    #[test]
+    fn a_tested_note_drums_or_melody_rule_is_lit_for_about_200_milliseconds() {
+        let palette = vec![[0, 100, 100, 0]; 50];
+        let mut settings = settings(MusicStyle::Pulse);
+        settings.strength = 1.0;
+        settings.rules = Some(vec![
+            LightRule { sound: RuleSound::Note, effect: RuleEffect::Fill, color: RuleColor::White, ..LightRule::default() },
+            LightRule { sound: RuleSound::Drums, effect: RuleEffect::Glow, color: RuleColor::White, ..LightRule::default() },
+            LightRule { sound: RuleSound::Melody, effect: RuleEffect::Glow, color: RuleColor::White, ..LightRule::default() },
+        ]);
+        let quiet = LiveSound { levels: SoundLevels::default(), silent: false, above_noise: 8.0, ..Default::default() };
+        let start = Instant::now();
+        let mut source = MusicSource::new_for_test();
+        let mut from = start;
+        for number in 1..=12 {
+            let until = start + FRAME * number;
+            source.frame_from(&quiet, &settings, &palette, &SoundSource::ThisComputer, from, until);
+            from = until;
+        }
+        for (index, expected_frames) in [(0usize, 2usize), (1, 2), (2, 2)] {
+            source.pending_test_rule = Some(index);
+            let mut lit_frames = 0;
+            for _ in 0..4 {
+                let until = from + FRAME;
+                let frame = source.frame_from(&quiet, &settings, &palette, &SoundSource::ThisComputer, from, until);
+                from = until;
+                if frame.segments[25][2] > 50 {
+                    lit_frames += 1;
+                }
+            }
+            assert_eq!(lit_frames, expected_frames, "rule {index}");
+        }
+    }
+
+    #[test]
+    fn live_note_and_mood_reactions_follow_the_heard_sound() {
+        let palette = vec![[0, 100, 100, 0]; 50];
+        let steady = |_seconds: f64, _: std::time::Instant| {
+            LiveSound {
+                levels: SoundLevels { volume: 0.8, bass: 0.5, middle: 0.5, high: 0.5 },
+                silent: false,
+                above_noise: 8.0,
+                note: Some(9),
+                mood: -1.0,
+                ..Default::default()
+            }
+        };
+        let mut note_settings = settings(MusicStyle::Pulse);
+        note_settings.color_reaction = ColorReaction::NotesAsLight;
+        note_settings.color_amount = 1.0;
+        note_settings.strength = 1.0;
+        let frame = frames_for(note_settings, &palette, &SoundSource::ThisComputer, 20, steady).pop().unwrap();
+        let light = crate::music::note_analysis::note_light(9);
+        assert_eq!((frame.segments[0][0], frame.segments[0][1]), (light.hue, light.saturation));
+
+        let mut mood_settings = settings(MusicStyle::Pulse);
+        mood_settings.color_reaction = ColorReaction::FollowMood;
+        mood_settings.color_amount = 1.0;
+        mood_settings.strength = 1.0;
+        let frame = frames_for(mood_settings, &palette, &SoundSource::ThisComputer, 20, steady).pop().unwrap();
+        let hue = frame.segments[0][0];
+        let expected = (2 * 360 - 60) % 360;
+        assert!((hue as i32 - expected as i32).abs() <= 1, "cool mood hue {hue}");
     }
 }

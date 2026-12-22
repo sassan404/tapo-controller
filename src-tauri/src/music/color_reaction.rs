@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::note_analysis::{circle_of_fifths_target, move_hue, note_light, shortest_hue_delta};
 use crate::segments::SegmentState;
 
 /// How the colors react to the music, before the style draws them.
@@ -11,6 +12,9 @@ pub enum ColorReaction {
     NextColorOnBeat,
     FollowTone,
     FollowLoudness,
+    NotesAsLight,
+    NotesFromColors,
+    FollowMood,
 }
 
 /// Values for one moment of the color reaction.
@@ -22,6 +26,10 @@ pub struct ReactionMoment {
     pub target: f32,
     /// From 0 to 1, with the presence of music already included.
     pub amount: f32,
+    /// The strongest note that is heard, C = 0.
+    pub note: Option<u8>,
+    /// From -1 (cool) to 1 (warm).
+    pub mood: f32,
 }
 
 pub fn corrected_beats_per_color(beats_per_color: u8) -> u8 {
@@ -37,7 +45,61 @@ pub fn apply(reaction: ColorReaction, palette: &[SegmentState], moment: &Reactio
         ColorReaction::Off => palette.to_vec(),
         ColorReaction::NextColorOnBeat => next_on_beat(palette, moment.pulse_steps),
         ColorReaction::FollowTone | ColorReaction::FollowLoudness => follow(palette, moment.target, moment.amount),
+        ColorReaction::NotesAsLight => notes_as_light(palette, moment.note, moment.amount),
+        ColorReaction::NotesFromColors => notes_from_colors(palette, moment.note, moment.amount),
+        ColorReaction::FollowMood => follow_mood(palette, moment.mood, moment.amount),
     }
+}
+
+/// Tints every lit segment with the light colour of the note, along the shortest hue arc.
+pub fn notes_as_light(palette: &[SegmentState], note: Option<u8>, amount: f32) -> Vec<SegmentState> {
+    let amount = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
+    let Some(note) = note else { return palette.to_vec() };
+    if amount <= 0.0 {
+        return palette.to_vec();
+    }
+    let light = note_light(note);
+    palette.iter().map(|&[hue, saturation, brightness, _]| {
+        if brightness == 0 {
+            return [hue, saturation, brightness, 0];
+        }
+        let new_hue = move_hue(hue, light.hue, amount);
+        let new_saturation = (f32::from(saturation)
+            + (f32::from(light.saturation) - f32::from(saturation)) * amount)
+            .round().clamp(0.0, 100.0) as u16;
+        [new_hue, new_saturation, brightness, 0]
+    }).collect()
+}
+
+/// Moves each lit segment along the palette towards the note's place in the circle of fifths.
+pub fn notes_from_colors(palette: &[SegmentState], note: Option<u8>, amount: f32) -> Vec<SegmentState> {
+    let Some(note) = note else { return palette.to_vec() };
+    follow(palette, circle_of_fifths_target(note), amount)
+}
+
+/// Shifts lit segments towards warm or cool for the mood, and changes their brightness a little.
+pub fn follow_mood(palette: &[SegmentState], mood: f32, amount: f32) -> Vec<SegmentState> {
+    let mood = if mood.is_finite() { mood.clamp(-1.0, 1.0) } else { 0.0 };
+    let amount = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
+    if mood.abs() <= f32::EPSILON || amount <= 0.0 {
+        return palette.to_vec();
+    }
+    let target: u16 = if mood > 0.0 { 30 } else { 220 };
+    let largest_shift = 60.0 * mood.abs() * amount;
+    let brightness_factor = 1.0 + 0.15 * mood * amount;
+    palette.iter().map(|&[hue, saturation, brightness, _]| {
+        if brightness == 0 {
+            return [hue, saturation, brightness, 0];
+        }
+        let delta = shortest_hue_delta(hue, target);
+        let distance = delta.abs();
+        let shift = largest_shift.min(distance);
+        let shifted = if delta >= 0.0 { f32::from(hue) + shift } else { f32::from(hue) - shift };
+        let new_hue = (shifted.rem_euclid(360.0).round() as u16) % 360;
+        let new_brightness = (f32::from(brightness) * brightness_factor)
+            .round().clamp(1.0, 100.0) as u16;
+        [new_hue, saturation, new_brightness, 0]
+    }).collect()
 }
 
 /// Moves every lit segment to the next distinct lit color, or rotates a gradient by a quarter.
@@ -202,11 +264,14 @@ mod tests {
     #[test]
     fn apply_dispatches_each_reaction() {
         let palette = blocks();
-        let off = ReactionMoment { pulse_steps: 2, target: 1.0, amount: 1.0 };
+        let off = ReactionMoment { pulse_steps: 2, target: 1.0, amount: 1.0, note: Some(9), mood: 0.5 };
         assert_eq!(apply(ColorReaction::Off, &palette, &off), palette);
         assert_eq!(apply(ColorReaction::NextColorOnBeat, &palette, &off), next_on_beat(&palette, 2));
         assert_eq!(apply(ColorReaction::FollowTone, &palette, &off), follow(&palette, 1.0, 1.0));
         assert_eq!(apply(ColorReaction::FollowLoudness, &palette, &off), follow(&palette, 1.0, 1.0));
+        assert_eq!(apply(ColorReaction::NotesAsLight, &palette, &off), notes_as_light(&palette, Some(9), 1.0));
+        assert_eq!(apply(ColorReaction::NotesFromColors, &palette, &off), notes_from_colors(&palette, Some(9), 1.0));
+        assert_eq!(apply(ColorReaction::FollowMood, &palette, &off), follow_mood(&palette, 0.5, 1.0));
     }
 
     #[test]
@@ -220,11 +285,14 @@ mod tests {
             ColorReaction::NextColorOnBeat,
             ColorReaction::FollowTone,
             ColorReaction::FollowLoudness,
+            ColorReaction::NotesAsLight,
+            ColorReaction::NotesFromColors,
+            ColorReaction::FollowMood,
         ];
         for palette in &palette_choices {
             for reaction in reactions {
                 for amount in [0.0, 0.5, 1.0] {
-                    let moment = ReactionMoment { pulse_steps: 1, target: 0.75, amount };
+                    let moment = ReactionMoment { pulse_steps: 1, target: 0.75, amount, note: Some(0), mood: 0.75 };
                     let result = apply(reaction, palette, &moment);
                     for (position, &segment) in palette.iter().enumerate() {
                         if segment[2] == 0 {
@@ -241,5 +309,65 @@ mod tests {
         assert_eq!(follow(&single(), 1.0, 1.0), single());
         let gradient_result = follow(&gradient(), 0.5, 1.0);
         assert!(gradient_result.windows(2).all(|pair| pair[0] == pair[1]), "amount 1 makes the whole strip one color");
+    }
+
+    #[test]
+    fn notes_as_light_tints_lit_segments_and_keeps_dark_ones_dark() {
+        let palette = blocks();
+        assert_eq!(notes_as_light(&palette, None, 1.0), palette, "no note yet keeps the palette");
+        assert_eq!(notes_as_light(&palette, Some(9), 0.0), palette, "amount 0 keeps the palette");
+        let colored = notes_as_light(&palette, Some(9), 1.0);
+        let light = note_light(9);
+        for (position, &segment) in colored.iter().enumerate() {
+            if palette[position][2] == 0 {
+                assert_eq!(segment, DARK, "dark segment {position} stayed dark");
+            } else {
+                assert_eq!((segment[0], segment[1], segment[2]), (light.hue, light.saturation, palette[position][2]),
+                    "lit segment {position} took the note colour and kept its brightness");
+            }
+        }
+        let red = [0, 100, 80, 0];
+        let half = notes_as_light(&[red], Some(9), 0.5);
+        assert_eq!(half[0][0], move_hue(0, light.hue, 0.5));
+        assert_eq!(half[0][2], 80, "brightness stays");
+    }
+
+    #[test]
+    fn notes_from_my_colours_follow_the_circle_of_fifths_and_keep_dark_segments_dark() {
+        let palette: Vec<SegmentState> = (0..12).map(|position| [position * 30, 100, 100, 0]).collect();
+        let mut with_dark = palette.clone();
+        with_dark[5] = DARK;
+        // A (=9) sits at circle position 3, so amount 1 picks a segment around 3/11 along the lit strip
+        let moved = notes_from_colors(&palette, Some(9), 1.0);
+        let expected_index = ((circle_of_fifths_target(9) * 11.0).round()) as usize;
+        assert_eq!(moved[0], palette[expected_index]);
+        assert_eq!(moved[11], palette[expected_index]);
+        assert_eq!(notes_from_colors(&with_dark, Some(9), 1.0)[5], DARK);
+        assert_eq!(notes_from_colors(&with_dark, None, 1.0), with_dark);
+        assert_eq!(notes_from_colors(&palette, Some(9), 0.0), palette);
+    }
+
+    #[test]
+    fn follow_mood_shifts_warm_and_cool_and_nothing_at_zero_amount() {
+        let palette = blocks();
+        assert_eq!(follow_mood(&palette, 1.0, 0.0), palette, "amount 0 changes nothing");
+        assert_eq!(follow_mood(&palette, 0.0, 1.0), palette, "mood 0 changes nothing");
+
+        let starting_hue = 180u16;
+        let warm = follow_mood(&[[starting_hue, 100, 100, 0], DARK], 1.0, 1.0);
+        let warm_delta = shortest_hue_delta(starting_hue, 30);
+        let warm_shift = 60.0f32.min(warm_delta.abs());
+        let expected_warm = (f32::from(starting_hue) + warm_shift * warm_delta.signum()).rem_euclid(360.0) as u16;
+        assert!((warm[0][0] as i32 - expected_warm as i32).abs() <= 1, "warm hue {} expected {expected_warm}", warm[0][0]);
+        assert_eq!(warm[0][2], 100, "brightness is clamped to 100");
+        assert_eq!(warm[1], DARK, "dark stays dark");
+
+        let cool = follow_mood(&[[starting_hue, 100, 80, 0], DARK], -1.0, 1.0);
+        let cool_delta = shortest_hue_delta(starting_hue, 220);
+        let cool_shift = 60.0f32.min(cool_delta.abs());
+        let expected_cool = (f32::from(starting_hue) + cool_shift * cool_delta.signum()).rem_euclid(360.0) as u16;
+        assert!((cool[0][0] as i32 - expected_cool as i32).abs() <= 1, "cool hue {} expected {expected_cool}", cool[0][0]);
+        assert_eq!(cool[0][2], 68, "cool dims by 15% at full amount (80 * 0.85)");
+        assert_eq!(cool[1], DARK);
     }
 }

@@ -42,6 +42,9 @@ pub enum RuleSound {
     Middle,
     High,
     Tone,
+    Note,
+    Drums,
+    Melody,
     Bands,
 }
 
@@ -67,6 +70,7 @@ pub enum RuleColor {
     Own,
     SetColor(usize),
     White,
+    NoteLight,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
@@ -149,6 +153,9 @@ where
         Some("middle") => RuleSound::Middle,
         Some("high") => RuleSound::High,
         Some("tone") => RuleSound::Tone,
+        Some("note") => RuleSound::Note,
+        Some("drums") => RuleSound::Drums,
+        Some("melody") => RuleSound::Melody,
         Some("bands") => RuleSound::Bands,
         _ => RuleSound::Beat,
     })
@@ -181,6 +188,7 @@ where
     Ok(match value {
         serde_json::Value::String(text) if text == "white" => RuleColor::White,
         serde_json::Value::String(text) if text == "own" => RuleColor::Own,
+        serde_json::Value::String(text) if text == "note_light" => RuleColor::NoteLight,
         serde_json::Value::Object(fields) => fields.get("set_color")
             .and_then(|index| index.as_f64())
             .filter(|index| index.is_finite())
@@ -269,7 +277,8 @@ pub fn effects_for_sound(sound: RuleSound) -> &'static [RuleEffect] {
         RuleSound::Beat | RuleSound::BassHit | RuleSound::MiddleHit | RuleSound::HighHit => {
             &[RuleEffect::Flash, RuleEffect::Ripple, RuleEffect::ColorWave, RuleEffect::Sparkle, RuleEffect::NextColor]
         }
-        RuleSound::Volume | RuleSound::Bass | RuleSound::Middle | RuleSound::High | RuleSound::Tone => {
+        RuleSound::Volume | RuleSound::Bass | RuleSound::Middle | RuleSound::High | RuleSound::Tone
+        | RuleSound::Note | RuleSound::Drums | RuleSound::Melody => {
             &[RuleEffect::Fill, RuleEffect::Glow, RuleEffect::Trail, RuleEffect::Drift, RuleEffect::FollowColor]
         }
         RuleSound::Bands => &[RuleEffect::Spectrum],
@@ -284,11 +293,19 @@ fn first_effect_for(sound: RuleSound) -> RuleEffect {
     effects_for_sound(sound)[0]
 }
 
+/// The rules that play like the chosen style, and why something could not be carried over.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RulesFromStyle {
+    pub rules: Vec<LightRule>,
+    pub message: Option<String>,
+}
+
 /// The rules that play like the chosen style with its color change.
-pub fn rules_from_style(settings: &MusicSettings) -> Vec<LightRule> {
+pub fn rules_from_style(settings: &MusicSettings) -> RulesFromStyle {
     let settings = settings.clone().corrected();
     let whole = RuleArea::default();
     let mut rules = Vec::new();
+    let mut message = None;
     match settings.style {
         MusicStyle::Pulse => {
             rules.push(LightRule {
@@ -435,8 +452,32 @@ pub fn rules_from_style(settings: &MusicSettings) -> Vec<LightRule> {
                     ..LightRule::default()
                 });
             }
+            ColorReaction::NotesFromColors => {
+                rules.push(LightRule {
+                    sound: RuleSound::Note,
+                    effect: RuleEffect::FollowColor,
+                    area: whole,
+                    amount: settings.color_amount,
+                    ..LightRule::default()
+                });
+            }
+            ColorReaction::NotesAsLight => {
+                rules.push(LightRule {
+                    sound: RuleSound::Note,
+                    effect: RuleEffect::Fill,
+                    area: whole,
+                    color: RuleColor::NoteLight,
+                    ..LightRule::default()
+                });
+            }
+            ColorReaction::FollowMood => {
+                message = Some("Follow mood is not carried over to rules".to_string());
+            }
             ColorReaction::Off => {}
         }
     }
-    rules.into_iter().map(LightRule::corrected).collect()
+    RulesFromStyle {
+        rules: rules.into_iter().map(LightRule::corrected).collect(),
+        message,
+    }
 }

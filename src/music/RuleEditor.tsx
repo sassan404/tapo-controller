@@ -163,6 +163,7 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
               <div role="group" aria-label={`Color of rule ${number}`} className="flex flex-wrap gap-1">
                 <Choice label="Own" pressed={rule.color === 'own'} onClick={() => setColor('own')} />
                 <Choice label="White" pressed={rule.color === 'white'} onClick={() => setColor('white')} />
+                <Choice label="Colour of the note" pressed={rule.color === 'note_light'} onClick={() => setColor('note_light')} />
                 {Array.from({ length: colorOptionCount }, (_, colorIndex) => (
                   <Choice key={colorIndex} label={`Color ${colorIndex + 1}`}
                     pressed={typeof rule.color === 'object' && rule.color.set_color === colorIndex}

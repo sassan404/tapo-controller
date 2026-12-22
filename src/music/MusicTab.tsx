@@ -51,6 +51,7 @@ export function MusicTab({ ip, savedScenes, scenes }: {
   const [starting, setStarting] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [error, setError] = useState('');
+  const [rulesMessage, setRulesMessage] = useState('');
 
   useEffect(() => {
     invoke<ColorSet[]>('music_color_sets').then(setBuiltInSets).catch(listError => setError(String(listError)));
@@ -114,13 +115,17 @@ export function MusicTab({ ip, savedScenes, scenes }: {
   };
 
   const chooseMyRules = () => {
+    setRulesMessage('');
     if (choices.rules.length > 0) {
       choose({ use_rules: true });
       return;
     }
     setError('');
-    invoke<LightRule[]>('rules_from_style', { settings: musicSettings({ ...choices, use_rules: false }) })
-      .then(rules => choose({ rules: correctedRules(rules), use_rules: true }))
+    invoke<{ rules: LightRule[]; message: string | null }>('rules_from_style', { settings: musicSettings({ ...choices, use_rules: false }) })
+      .then(result => {
+        choose({ rules: correctedRules(result.rules), use_rules: true });
+        if (result.message) setRulesMessage(result.message);
+      })
       .catch(rulesError => setError(String(rulesError)));
   };
 
@@ -222,7 +227,9 @@ export function MusicTab({ ip, savedScenes, scenes }: {
               </div>
             )}
 
-            {(choices.color_reaction === 'follow_tone' || choices.color_reaction === 'follow_loudness') && (
+            {(choices.color_reaction === 'follow_tone' || choices.color_reaction === 'follow_loudness'
+              || choices.color_reaction === 'notes_as_light' || choices.color_reaction === 'notes_from_colors'
+              || choices.color_reaction === 'follow_mood') && (
               <div className="flex flex-wrap gap-4">
                 <Slider label="Amount" value={choices.color_amount} onChange={color_amount => choose({ color_amount })} />
               </div>
@@ -264,6 +271,7 @@ export function MusicTab({ ip, savedScenes, scenes }: {
           </button>
         </div>
         <SaveMusicLook settings={musicSettings(choices)} />
+        {rulesMessage && <p role="status" className="text-xs text-amber-400">{rulesMessage}</p>}
         {error && <p role="alert" className="text-xs text-red-400 break-words">{error} <ViewLogsLink /></p>}
         {live.activity !== 'music' && live.musicMessage && <p role="status" className="text-xs text-amber-400">{live.musicMessage}</p>}
       </section>
@@ -287,6 +295,12 @@ export function MusicTab({ ip, savedScenes, scenes }: {
                 onClick={() => choose({ beat_line: choices.beat_line ?? { ...DEFAULT_BEAT_LINE } })} />
             </div>
           </div>
+
+          <label className="flex items-center gap-2 text-sm text-zinc-300">
+            <input type="checkbox" checked={choices.drum_beats}
+              onChange={event => choose({ drum_beats: event.target.checked })} />
+            Find beats in the drums only
+          </label>
 
           {choices.beat_line && (
             <>

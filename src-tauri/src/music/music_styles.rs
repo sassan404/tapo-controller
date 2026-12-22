@@ -4,6 +4,7 @@ use tokio::time::Instant;
 
 use super::color_reaction::{follow as follow_colors, next_on_beat};
 use super::music_rules::{LightRule, RuleArea, RuleColor, RuleEffect, RuleSound};
+use super::note_analysis::note_light;
 use super::sound_analysis::SoundLevels;
 use crate::segments::SegmentState;
 
@@ -136,8 +137,14 @@ pub struct StyleMoment<'moment> {
     pub drift: f32,
     /// From 0 to 1, low for deep sounds and high for bright ones.
     pub tone: f32,
-    /// Recent trail samples for volume, bass, middle, high and tone, in that order.
-    pub sound_trails: [&'moment [TrailSample]; 5],
+    /// The strongest note, C = 0, and its place in the circle of fifths.
+    pub note: Option<u8>,
+    pub note_level: f32,
+    /// The drum and melody levels.
+    pub drums: f32,
+    pub melody: f32,
+    /// Recent trail samples for volume, bass, middle, high, tone, note, drums and melody.
+    pub sound_trails: [&'moment [TrailSample]; 8],
 }
 
 /// Returns the color of every segment.
@@ -301,6 +308,7 @@ pub fn render_rules(rules: &[LightRule], moment: &StyleMoment) -> Vec<SegmentSta
                     best_color = match rule.color {
                         RuleColor::Own => colors[position],
                         RuleColor::White => [0, 0, 100, 0],
+                        RuleColor::NoteLight => note_light_color(moment.note).unwrap_or(colors[position]),
                         RuleColor::SetColor(index) => palette_colors.get(index)
                             .or_else(|| palette_colors.last())
                             .copied()
@@ -455,6 +463,13 @@ fn rule_events(rule: &LightRule, moment: &StyleMoment) -> Vec<RuleEvent> {
     }
 }
 
+fn note_light_color(note: Option<u8>) -> Option<SegmentState> {
+    note.map(|note| {
+        let light = note_light(note);
+        [light.hue, light.saturation, 100, 0]
+    })
+}
+
 fn sound_level(sound: RuleSound, moment: &StyleMoment) -> f32 {
     match sound {
         RuleSound::Volume => moment.levels.volume,
@@ -462,6 +477,9 @@ fn sound_level(sound: RuleSound, moment: &StyleMoment) -> f32 {
         RuleSound::Middle => moment.levels.middle,
         RuleSound::High => moment.levels.high,
         RuleSound::Tone => moment.tone,
+        RuleSound::Note => moment.note_level,
+        RuleSound::Drums => moment.drums,
+        RuleSound::Melody => moment.melody,
         _ => 0.0,
     }
 }
@@ -523,6 +541,9 @@ fn trail_samples_for<'a>(sound: RuleSound, moment: &'a StyleMoment<'_>) -> &'a [
         RuleSound::Middle => 2,
         RuleSound::High => 3,
         RuleSound::Tone => 4,
+        RuleSound::Note => 5,
+        RuleSound::Drums => 6,
+        RuleSound::Melody => 7,
         _ => return &[],
     };
     moment.sound_trails[index]
@@ -805,7 +826,11 @@ mod tests {
             strength: 1.0,
             drift: 0.0,
             tone: 0.0,
-            sound_trails: [&[], &[], &[], &[], &[]],
+            note: None,
+            note_level: 0.0,
+            drums: 0.0,
+            melody: 0.0,
+            sound_trails: [&[], &[], &[], &[], &[], &[], &[], &[]],
         }
     }
 
@@ -1603,7 +1628,7 @@ mod tests {
                 StyleHit { started_at: start + Duration::from_millis(400), range: HitRange::High, seed: 3 },
             ];
             let samples = [TrailSample { at: start, level: 0.8 }];
-            let trails = [samples.as_slice(); 5];
+            let trails = [samples.as_slice(); 8];
             let mut frame_moment = moment(&palette, SoundLevels { volume: 0.7, bass: 0.5, middle: 0.6, high: 0.4 }, 0.5);
             frame_moment.at = start + Duration::from_millis(350);
             frame_moment.pulses = &pulses;
@@ -1618,5 +1643,52 @@ mod tests {
             assert_eq!(frame[5][2], 0, "iteration {iteration} lit a dark segment");
             assert_eq!(frame[30][2], 0, "iteration {iteration} lit a dark segment");
         }
+    }
+
+    #[test]
+    fn note_drums_and_melody_rules_use_their_levels_and_the_note_colour() {
+        let palette = vec![[0, 100, 100, 0]; 50];
+        let mut base = moment(&palette, SoundLevels::default(), 0.0);
+        base.note = Some(9);
+        base.note_level = 0.5;
+        base.drums = 1.0;
+        base.melody = 0.25;
+        assert_eq!(sound_level(RuleSound::Note, &base), 0.5);
+        assert_eq!(sound_level(RuleSound::Drums, &base), 1.0);
+        assert_eq!(sound_level(RuleSound::Melody, &base), 0.25);
+
+        let light = note_light(9);
+        let note_rule = LightRule {
+            sound: RuleSound::Note,
+            effect: RuleEffect::Glow,
+            color: RuleColor::NoteLight,
+            area: RuleArea { from_percent: 0.0, to_percent: 20.0, mirrored: false },
+            ..LightRule::default()
+        };
+        let frame = render_rules(&[note_rule], &base);
+        assert_eq!((frame[0][0], frame[0][1]), (light.hue, light.saturation));
+        assert!(frame[0][2] > 50 && frame[0][2] < 100, "note level 0.5 brightness {}", frame[0][2]);
+        assert!(frame[40][2] < frame[0][2], "outside the area stays calm");
+
+        let drums = LightRule {
+            sound: RuleSound::Drums,
+            effect: RuleEffect::Glow,
+            area: RuleArea { from_percent: 0.0, to_percent: 10.0, mirrored: false },
+            ..LightRule::default()
+        };
+        let melody = LightRule {
+            sound: RuleSound::Melody,
+            effect: RuleEffect::Glow,
+            area: RuleArea { from_percent: 50.0, to_percent: 60.0, mirrored: false },
+            ..LightRule::default()
+        };
+        let frame = render_rules(&[drums, melody], &base);
+        assert!(frame[2][2] > frame[25][2], "drums at full level are brighter than melody at a quarter: {:?} {:?}", frame[2], frame[25]);
+        assert!(frame[25][2] > 15 || frame[27][2] > 15, "melody level shows");
+        let mut dark = base;
+        dark.drums = 0.0;
+        dark.melody = 0.0;
+        let quiet = render_rules(&[drums, melody], &dark);
+        assert!(quiet[2][2] <= 15 && quiet[27][2] <= 15, "levels at zero stay calm");
     }
 }

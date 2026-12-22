@@ -71,7 +71,7 @@ pub struct Show {
 /// Limits for a show from a file, which may hold anything.
 const MOST_MOMENTS: usize = 1_000_000;
 const MOST_BEATS: usize = 200_000;
-const MOST_COLORS: usize = 32;
+const MOST_COLORS: usize = 512;
 const LONGEST_SECONDS: f64 = 3.0 * 60.0 * 60.0;
 /// The brightest a moment may be, as a strength above 1 brightens an on light.
 const STRONGEST: f32 = 2.0;

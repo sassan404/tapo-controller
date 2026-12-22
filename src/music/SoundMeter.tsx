@@ -11,12 +11,29 @@ interface SoundEvent {
   silent: boolean;
   beat_count: number;
   tempo: { beats_per_minute: number; steady: boolean } | null;
+  note: number | null;
+  note_clarity: number;
+  chroma: number[];
+  key: { tonic: number; minor: boolean } | null;
+  mood: number;
+  drums: number;
+  melody: number;
   problem: string;
 }
 
 const BEAT_LIGHT_MILLISECONDS = 120;
 const LEVEL_LABELS = { volume: 'Volume', bass: 'Bass', middle: 'Middle', high: 'High' } as const;
 const HIT_RANGES = ['bass', 'middle', 'high'] as const;
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
+
+function noteLabel(note: number | null): string {
+  return note === null || note < 0 || note > 11 ? 'No note' : NOTE_NAMES[note];
+}
+
+function keyLabel(key: SoundEvent['key']): string {
+  if (!key) return 'No key yet';
+  return `${NOTE_NAMES[key.tonic % 12]} ${key.minor ? 'minor' : 'major'}`;
+}
 
 /** Says in the title bar while the app listens, also on other screens. */
 export function ListeningIndicator() {
@@ -145,6 +162,41 @@ export function SoundMeter() {
             );
           })}
         </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="w-14 shrink-0 text-xs text-zinc-500">Drums</span>
+        <div role="meter" aria-label="Drums" aria-valuemin={0} aria-valuemax={100}
+          aria-valuenow={Math.round(sound.drums * 100)}
+          className="flex-1 h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+          <div className="h-full bg-violet-500" style={{ width: `${sound.drums * 100}%` }} />
+        </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="w-14 shrink-0 text-xs text-zinc-500">Melody</span>
+        <div role="meter" aria-label="Melody" aria-valuemin={0} aria-valuemax={100}
+          aria-valuenow={Math.round(sound.melody * 100)}
+          className="flex-1 h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+          <div className="h-full bg-violet-500" style={{ width: `${sound.melody * 100}%` }} />
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400">
+        <span>Note: <span className="font-medium text-zinc-200">{noteLabel(sound.note)}</span></span>
+        <span>Key: <span className="font-medium text-zinc-200">{keyLabel(sound.key)}</span></span>
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="w-14 shrink-0 text-xs text-zinc-500">Mood</span>
+        <div role="meter" aria-label="Mood from cool to warm" aria-valuemin={-1} aria-valuemax={1}
+          aria-valuenow={Math.round(sound.mood * 100) / 100}
+          className="relative flex-1 h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+          <span aria-hidden="true" className="absolute left-1/2 top-0 h-full w-px bg-zinc-600" />
+          <span aria-hidden="true"
+            className={`absolute top-0 h-full ${sound.mood >= 0 ? 'bg-amber-400' : 'bg-sky-400'}`}
+            style={{
+              width: `${Math.min(1, Math.abs(sound.mood)) * 50}%`,
+              left: sound.mood >= 0 ? '50%' : `${50 - Math.min(1, Math.abs(sound.mood)) * 50}%`,
+            }} />
+        </div>
+        <span className="w-10 shrink-0 text-right text-zinc-500">{sound.mood > 0.05 ? 'Warm' : sound.mood < -0.05 ? 'Cool' : 'Calm'}</span>
       </div>
       <p className="text-xs text-zinc-400">
         {sound.tempo ? `${Math.round(sound.tempo.beats_per_minute)} BPM${sound.tempo.steady ? ', steady' : ''}` : 'No tempo yet'}

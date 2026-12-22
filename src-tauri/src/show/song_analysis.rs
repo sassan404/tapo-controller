@@ -4,6 +4,7 @@ use std::sync::Arc;
 use rodio::{Decoder, Source};
 
 use crate::music::beat_detection::{strongest_beat_length, BeatLength};
+use crate::music::note_analysis::{key_and_mood, strongest_note, ChromaAnalyzer};
 use crate::music::sound_analysis::{SoundAnalyzer, STEP_LENGTH};
 
 /// Songs are analyzed at no more than this rate, which is plenty for beats and saves half the work.
@@ -37,6 +38,10 @@ pub struct Section {
     pub intensity: Intensity,
     /// Sections that sound alike share a number.
     pub kind: usize,
+    /// The tonic pitch class and whether it is minor.
+    pub key: Option<(u8, bool)>,
+    /// From -1 (cool) to 1 (warm).
+    pub mood: f32,
 }
 
 /// What an automatic show needs to know about a song.
@@ -54,6 +59,8 @@ pub struct SongAnalysis {
     pub sections: Vec<Section>,
     /// Beats that stand out, such as the first beat of a drop.
     pub strong_beats: Vec<usize>,
+    /// The strongest note between each beat and the next.
+    pub beat_notes: Vec<Option<u8>>,
     /// Tells songs apart, so that the same song gives the same show.
     pub fingerprint: u64,
 }
@@ -111,6 +118,8 @@ fn analyze_samples(
     let step_seconds = STEP_LENGTH as f64 / f64::from(analyzed_rate);
 
     let mut analyzer = SoundAnalyzer::new(analyzed_rate);
+    let mut chroma_analyzer = ChromaAnalyzer::new(analyzed_rate);
+    let mut chroma_steps: Vec<(f64, [f32; 12])> = Vec::new();
     let mut steps = Vec::new();
     let mut mono = Vec::with_capacity(analyzed_rate as usize);
     let mut frame_sum = 0.0;
@@ -134,6 +143,7 @@ fn analyze_samples(
         analyzer.push(&mono, |step| steps.push(Step {
             volume: step.loudness.volume, bass: step.loudness.bass, high: step.loudness.high, onset: step.onset,
         }));
+        chroma_analyzer.push(&mono, |step| chroma_steps.push((step.seconds, step.chroma)));
         mono.clear();
         if let Some(total_seconds) = total_seconds.filter(|total| *total > 0.0) {
             progress(((analyzed_count as f64 / f64::from(analyzed_rate)) / total_seconds).min(0.99) as f32);
@@ -142,12 +152,13 @@ fn analyze_samples(
     analyzer.push(&mono, |step| steps.push(Step {
         volume: step.loudness.volume, bass: step.loudness.bass, high: step.loudness.high, onset: step.onset,
     }));
+    chroma_analyzer.push(&mono, |step| chroma_steps.push((step.seconds, step.chroma)));
     analyzed_count += mono.len() as u64;
     let length_seconds = analyzed_count as f64 / f64::from(analyzed_rate.max(1));
     if steps.len() < 8 {
         return Err("The song is too short for a light show".to_string());
     }
-    let analysis = study(&steps, step_seconds, length_seconds, fingerprint);
+    let analysis = study(&steps, step_seconds, length_seconds, fingerprint, &chroma_steps);
     progress(1.0);
     Ok(analysis)
 }
@@ -244,12 +255,30 @@ fn find_sections(beat_loudness: &[f32], beat_bass: &[f32], beat_high: &[f32]) ->
                 kinds.len() - 1
             });
             let intensity = if sound[0] < quiet_below { Intensity::Quiet } else if sound[0] > loud_above { Intensity::Loud } else { Intensity::Medium };
-            Section { start_beat, end_beat, intensity, kind }
+            Section { start_beat, end_beat, intensity, kind, key: None, mood: 0.0 }
         })
         .collect()
 }
 
-fn study(steps: &[Step], step_seconds: f64, length_seconds: f64, fingerprint: u64) -> SongAnalysis {
+fn chroma_between(chroma_steps: &[(f64, [f32; 12])], start: f64, end: f64) -> [f32; 12] {
+    let mut sum = [0.0f32; 12];
+    for (seconds, chroma) in chroma_steps {
+        if *seconds > start && *seconds <= end {
+            for (target, value) in sum.iter_mut().zip(chroma) {
+                *target += *value;
+            }
+        }
+    }
+    sum
+}
+
+fn study(
+    steps: &[Step],
+    step_seconds: f64,
+    length_seconds: f64,
+    fingerprint: u64,
+    chroma_steps: &[(f64, [f32; 12])],
+) -> SongAnalysis {
     let (beats_per_minute, mut beats) = find_beats(steps, step_seconds);
     let step_of = |seconds: f64| ((seconds / step_seconds - 1.0).round().max(0.0) as usize).min(steps.len() - 1);
     let beat_steps = |number: usize, beats: &[f64]| {
@@ -288,7 +317,23 @@ fn study(steps: &[Step], step_seconds: f64, length_seconds: f64, fingerprint: u6
     let typical = percentile(&beat_onsets, 0.5).max(f32::EPSILON);
     let beat_strength: Vec<f32> = beat_onsets.iter().map(|onset| onset / typical).collect();
 
-    let sections = find_sections(&beat_loudness, &beat_bass, &beat_high);
+    let mut sections = find_sections(&beat_loudness, &beat_bass, &beat_high);
+    for section in &mut sections {
+        let start = beats.get(section.start_beat).copied().unwrap_or(0.0);
+        let end = beats.get(section.end_beat).copied().unwrap_or(length_seconds);
+        let chroma = chroma_between(chroma_steps, start, end);
+        let (key, mood) = key_and_mood(&chroma);
+        section.key = key.map(|key| (key.tonic, key.minor));
+        section.mood = mood;
+    }
+    let beat_notes: Vec<Option<u8>> = (0..beats.len())
+        .map(|number| {
+            let start = beats[number];
+            let end = beats.get(number + 1).copied().unwrap_or(length_seconds);
+            let chroma = chroma_between(chroma_steps, start, end);
+            strongest_note(&chroma)
+        })
+        .collect();
     let mut strong_beats: Vec<usize> = Vec::new();
     let mut candidates: Vec<usize> = (0..beats.len())
         .filter(|&number| number >= BEATS_PER_BAR)
@@ -309,7 +354,10 @@ fn study(steps: &[Step], step_seconds: f64, length_seconds: f64, fingerprint: u6
     }
     strong_beats.sort();
 
-    SongAnalysis { length_seconds, beats_per_minute, beats, beat_loudness, beat_strength, sections, strong_beats, fingerprint }
+    SongAnalysis {
+        length_seconds, beats_per_minute, beats, beat_loudness, beat_strength,
+        sections, strong_beats, beat_notes, fingerprint,
+    }
 }
 
 fn sound_rank(intensity: Intensity) -> u8 {
@@ -360,6 +408,15 @@ pub mod tests {
                 beat_sound + crash + pad
             })
             .collect()
+    }
+
+    /// A steady chord of these frequencies, for key and mood tests.
+    pub fn chord_song(frequencies: &[f32], seconds: f32) -> Vec<f32> {
+        let sample_count = (seconds * SAMPLE_RATE as f32) as usize;
+        (0..sample_count).map(|position| {
+            let seconds = position as f32 / SAMPLE_RATE as f32;
+            frequencies.iter().map(|&frequency| (seconds * frequency * TAU).sin() * 0.2).sum()
+        }).collect()
     }
 
     pub fn analyze(sound: Vec<f32>, cancelled: &AtomicBool, progress: &mut dyn FnMut(f32)) -> Result<SongAnalysis, String> {
@@ -431,5 +488,20 @@ pub mod tests {
         assert!((first.beats_per_minute.unwrap() - 120.0).abs() < 2.4);
         assert_eq!(first, analyze_file());
         assert!(analyze_song(Arc::from(&b"not a song"[..]), "mp3", AnalysisControl { cancelled: &cancelled, progress: &mut |_| {} }).is_err());
+    }
+
+    #[test]
+    fn chord_sections_get_their_key_mood_and_beat_notes() {
+        let major = analyze(chord_song(&[261.63, 329.63, 392.0], 3.0), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let section = major.sections.first().expect("a section");
+        assert_eq!(section.key, Some((0, false)), "{:?}", major.sections);
+        assert!(section.mood > 0.2, "major mood {}", section.mood);
+        assert!(major.beat_notes.iter().flatten().any(|&note| matches!(note, 0 | 4 | 7)),
+            "{:?}", major.beat_notes);
+
+        let minor = analyze(chord_song(&[261.63, 311.13, 392.0], 3.0), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let section = minor.sections.first().expect("a section");
+        assert_eq!(section.key, Some((0, true)), "{:?}", minor.sections);
+        assert!(section.mood < -0.2, "minor mood {}", section.mood);
     }
 }

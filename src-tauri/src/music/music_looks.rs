@@ -92,6 +92,7 @@ pub(super) fn built_in_looks() -> Vec<SavedMusicLook> {
                 sparkle_count: 4,
                 hit_threshold: 3.0,
                 spectrum_bands: if style == MusicStyle::Spectrum { 16 } else { 3 },
+                drum_beats: false,
                 rules: None,
             },
         })
@@ -119,6 +120,7 @@ fn rule_look_settings(rules: Vec<LightRule>) -> MusicSettings {
         sparkle_count: 4,
         hit_threshold: 3.0,
         spectrum_bands: 3,
+        drum_beats: false,
         rules: Some(rules),
     }
 }
@@ -332,6 +334,7 @@ mod tests {
             sparkle_count: 4,
             hit_threshold: 3.0,
             spectrum_bands: 3,
+            drum_beats: false,
             rules: None,
         }
     }
@@ -480,6 +483,7 @@ mod tests {
         assert_eq!((old.settings.wave_start, old.settings.wave_speed, old.settings.ripple_tail,
             old.settings.trail_sounds, old.settings.sparkle_count, old.settings.hit_threshold, old.settings.spectrum_bands),
             (Default::default(), 25, 12, Default::default(), 4, 3.0, 3));
+        assert!(!old.settings.drum_beats, "old looks listen for beats in everything");
         assert_eq!(old.settings.rules, None, "old looks have no rules");
 
         let beat_line = BeatLine { threshold: 3.2, shortest_gap_milliseconds: 700, sounds: BeatSounds::Middle };
@@ -665,5 +669,48 @@ mod tests {
             assert!(looks.save("Evening", settings("jazz")).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), content);
         }
+    }
+
+    #[test]
+    fn new_reactions_sounds_colour_and_drum_beats_round_trip() {
+        let folder = TestFolder::new();
+        let looks = library(&folder);
+        let rules = vec![
+            LightRule {
+                sound: RuleSound::Note,
+                effect: RuleEffect::Fill,
+                color: RuleColor::NoteLight,
+                ..LightRule::default()
+            },
+            LightRule { sound: RuleSound::Drums, effect: RuleEffect::Glow, ..LightRule::default() },
+            LightRule { sound: RuleSound::Melody, effect: RuleEffect::Trail, ..LightRule::default() },
+        ];
+        for (name, reaction) in [
+            ("Notes as light", ColorReaction::NotesAsLight),
+            ("Notes from colours", ColorReaction::NotesFromColors),
+            ("Follow mood", ColorReaction::FollowMood),
+        ] {
+            let settings = MusicSettings {
+                color_reaction: reaction,
+                drum_beats: true,
+                rules: Some(rules.clone()),
+                ..settings("vivid")
+            }.corrected();
+            looks.save(name, settings.clone()).unwrap();
+            let saved = library(&folder).list(&[]).looks.into_iter().find(|look| look.name == name).unwrap();
+            assert_eq!(saved.settings, settings, "{name}");
+            assert_eq!(saved.settings.color_reaction, reaction);
+            assert!(saved.settings.drum_beats);
+            assert_eq!(saved.settings.rules.as_ref().unwrap(), &rules.clone().into_iter().map(LightRule::corrected).collect::<Vec<_>>());
+        }
+        let content: serde_json::Value = serde_json::from_slice(&fs::read(folder.0.join("music_looks.json")).unwrap()).unwrap();
+        let stored = content["looks"].as_array().unwrap().iter().find(|look| look["name"] == "Notes from colours").unwrap();
+        assert_eq!(stored["settings"]["color_reaction"], "notes_from_colors");
+        assert_eq!(stored["settings"]["drum_beats"], true);
+        assert_eq!(stored["settings"]["rules"][0]["sound"], "note");
+        assert_eq!(stored["settings"]["rules"][0]["color"], "note_light");
+        assert_eq!(stored["settings"]["rules"][1]["sound"], "drums");
+        assert_eq!(stored["settings"]["rules"][2]["sound"], "melody");
+        assert_eq!(stored["settings"]["rules"][0]["effect"], "fill");
     }
 }

@@ -1,6 +1,6 @@
 # Handoff
 
-Where the work stands, for whoever continues it. Updated on 2026-12-22 after removing the unused commands.
+Where the work stands, for whoever continues it. Updated on 2026-12-22 after adding music step 5 (notes, key/mood and drums/melody).
 Rules for working in this repository are in [`AGENTS.md`](../AGENTS.md). What the app does, and where the code is, are in
 [`README.md`](../README.md). This file only has what those two don't.
 
@@ -19,7 +19,7 @@ Update or delete this file when it no longer matches the code. The code is right
    npm run build:frontend
    ```
 
-   All four checks pass with no warnings, and there are 369 Rust tests. There are no frontend tests.
+   All four checks pass with no warnings, and there are 389 Rust tests. There are no frontend tests.
    A lower test count only follows removed tests.
 
 ## State
@@ -40,6 +40,18 @@ Update or delete this file when it no longer matches the code. The code is right
   **My rules** and *Your own rules (N)*. The nine styles, beat detection, My line, hits, bands and
   the flash limiter behave as before.
 - Music step 4 was tried on the real strip and reported: **all fine**.
+- Music step 5 is added in code and tests, **not yet tried on the real strip**. It adds:
+  note/chroma analysis, key and mood (Krumhansl-Schmuckler), and the drum/melody split (HPSS) in
+  `music/note_analysis.rs` and `music/sound_analysis.rs`; the three new color changes *Notes as
+  light*, *Notes from my colours* and *Follow mood*; the rule sounds *Note*, *Drums* and *Melody*
+  and rule color *Colour of the note*; the *Find beats in the drums only* switch (shared with the
+  audio callback without reopening the stream, saved with looks, off for old looks); the note,
+  key, mood and drum/melody levels in the live sound meter; and automatic shows choosing warm or
+  cool six-set palettes by each section's mood and tinting beats halfway to the beat note. A
+  song's sections and beats are analyzed with the same chroma analyzer. *Follow mood* has no
+  rule equivalent: switching to **My rules** says *Follow mood is not carried over to rules*.
+  `Show.colors` now holds the used set colors and note-tinted colors (the saved-show color limit
+  was raised from 32 to 512).
 - The 13 unused commands (`last_ip`, `device_info`, `device_effect`, `available_effects`,
   `list_presets`, `create_preset`, `delete_preset_cmd`, `apply_preset`, `list_schedules`,
   `create_schedule`, `update_schedule`, `delete_schedule_cmd` and `toggle_schedule`) were removed on
@@ -62,7 +74,18 @@ plays elsewhere, several strips at once, finding a strip whose IP address change
 
 ### Still to try on the real strip
 
-Music steps 1, 2, 3 and 4 have been tried and reported as all fine.
+Music steps 1, 2, 3 and 4 have been tried and reported as all fine. Music step 5 has not been
+tried on the strip yet.
+
+Music step 5:
+
+- [ ] Each new color change with a song: *Notes as light*, *Notes from my colours* and *Follow mood*
+- [ ] The note and key in the Sound meter with a song in a known key
+- [ ] *Find beats in the drums only*, on and off, with a song
+- [ ] The three new rule sounds (*Note*, *Drums*, *Melody*) and *Colour of the note*
+- [ ] An automatic show of a major song and of a minor song
+- [ ] Old looks and saved shows load and behave as before with the switch off
+
 These other behaviors are not confirmed:
 
 - [ ] A Beat Saber map, an automatic show, and playing a saved show from the Gallery
@@ -127,7 +150,10 @@ An L930 with 50 segments on firmware 1.4.3. L900 and L920 are untested.
   `music/color_reaction.rs`. Beat colour steps use the visible pulses counted once in
   `beat_clock.rs`, never going back across prediction switches. Dark segments stay dark. Vivid and
   Neon are music colour sets only, not scenes; `color_sets()` stays the six old scenes for
-  automatic shows.
+  automatic shows, now chosen per section by mood (three warmest for major, three coolest for
+  minor, all six otherwise) with beat colors tinted halfway to the beat note. *Follow mood* has no
+  rule equivalent; switching to **My rules** says so. *Find beats in the drums only* is off by
+  default so old looks behave as before.
 - **What stops when:** ever-changing and over-time scenes stop when the window closes, and the strip keeps
   the last frame. Music and shows go on in the tray, and stopping them brings the earlier lights back.
 - **Words in the interface:** Still, Moving, Ever-changing, Over time. In code and files they are
