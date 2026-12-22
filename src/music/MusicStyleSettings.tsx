@@ -4,15 +4,16 @@ import { MusicChoices, SpectrumBands, STYLE_DESCRIPTIONS, STYLE_LABELS } from '.
 export const rowClassName = 'flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-3';
 export const labelClassName = 'w-24 shrink-0 text-sm text-zinc-400 sm:pt-1.5';
 
-export function Choice({ label, pressed, onClick, children }: {
+export function Choice({ label, pressed, onClick, disabled, children }: {
   label: string;
   pressed: boolean;
   onClick: () => void;
+  disabled?: boolean;
   children?: ReactNode;
 }) {
   return (
-    <button type="button" aria-pressed={pressed} onClick={onClick}
-      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg transition-colors ${pressed ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'}`}>
+    <button type="button" aria-pressed={pressed} onClick={onClick} disabled={disabled}
+      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg transition-colors ${pressed ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'} ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}>
       {label}{children}
     </button>
   );
@@ -39,6 +40,15 @@ export function Slider({ label, value, onChange, disabled, note, lowest = 0, hig
         onChange={event => onChange(Number(event.target.value))}
         className="w-full disabled:cursor-not-allowed" />
     </label>
+  );
+}
+
+/** How quickly flashes fade and colors change. A look or rule without a value keeps its older timing,
+ * so the handle waits in the middle until it is moved. */
+export function SmoothnessSlider({ value, onChange }: { value: number | null; onChange: (value: number) => void }) {
+  return (
+    <Slider label="Sharp ↔ Smooth" value={value ?? 50} onChange={onChange}
+      format={number => value === null ? 'Older timing' : `${number}%`} />
   );
 }
 

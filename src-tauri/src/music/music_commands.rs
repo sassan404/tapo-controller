@@ -327,6 +327,7 @@ mod tests {
             color_amount: 0.7,
             beat_line: None,
             flash_shape: None,
+            smoothness: None,
             beats_per_flash: 1,
             wave_start: Default::default(),
             wave_speed: 25,

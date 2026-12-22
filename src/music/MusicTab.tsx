@@ -9,10 +9,10 @@ import { ColorPaletteEditor } from './ColorPaletteEditor';
 import { LightDelayCalibration } from './LightDelayCalibration';
 import { PresetSelect } from './PresetSelect';
 import { stopMusic, useLiveOutput } from './liveOutput';
-import { Choice, labelClassName, MusicStyleSettings, rowClassName, Slider, StyleChoice } from './MusicStyleSettings';
+import { Choice, labelClassName, MusicStyleSettings, rowClassName, Slider, SmoothnessSlider, StyleChoice } from './MusicStyleSettings';
 import {
-  BEAT_SOUND_LABELS, BeatLine, COLOR_REACTION_LABELS, correctedRules, DEFAULT_BEAT_LINE, DEFAULT_FLASH_SHAPE,
-  FlashShape, LightRule, loadChoices, MusicChoices, musicSettings, rememberChoices, soundSource, STYLE_LABELS,
+  BEAT_SOUND_LABELS, BeatLine, COLOR_REACTION_LABELS, correctedRules, DEFAULT_BEAT_LINE,
+  LightRule, loadChoices, MusicChoices, musicSettings, rememberChoices, soundSource, STYLE_LABELS,
 } from './musicChoices';
 import { RuleEditor } from './RuleEditor';
 import { SaveMusicLook } from './SaveMusicLook';
@@ -70,6 +70,10 @@ export function MusicTab({ ip, savedScenes, scenes }: {
   }, [colorSets, scenes]);
 
   const musicPlays = live.activity === 'music';
+  const styleUsesSmoothness = !choices.use_rules && (
+    choices.style === 'pulse' || choices.style === 'sparkle' || choices.style === 'drums'
+    || (choices.style !== 'wave' && choices.color_reaction === 'next_color_on_beat')
+  );
   const chosenSet = colorSets.find(set => set.key === choices.colors);
   const chosenColors = choices.colors === CUSTOM_COLORS ? choices.custom_colors : chosenSet?.colors ?? [];
   const ruleColorChoices = choices.colors === RANDOM_COLORS ? [] : chosenColors;
@@ -94,17 +98,6 @@ export function MusicTab({ ip, savedScenes, scenes }: {
         threshold: changed.threshold ?? current.threshold,
         shortest_gap_milliseconds: changed.shortest_gap_milliseconds ?? current.shortest_gap_milliseconds,
         sounds: changed.sounds ?? current.sounds,
-      },
-    });
-  };
-
-  const setFlashShape = (changed: Partial<FlashShape>) => {
-    const current = choices.flash_shape ?? DEFAULT_FLASH_SHAPE;
-    choose({
-      flash_shape: {
-        rise_milliseconds: changed.rise_milliseconds ?? current.rise_milliseconds,
-        hold_milliseconds: changed.hold_milliseconds ?? current.hold_milliseconds,
-        fade_milliseconds: changed.fade_milliseconds ?? current.fade_milliseconds,
       },
     });
   };
@@ -201,7 +194,9 @@ export function MusicTab({ ip, savedScenes, scenes }: {
         {choices.use_rules ? (
           <RuleEditor rules={choices.rules} onChange={rules => choose({ rules })}
             colorChoices={ruleColorChoices} colorCountHint={choices.colors === RANDOM_COLORS ? 4 : undefined}
-            calming={live.held_back_share > 0.1} />
+            calming={live.held_back_share > 0.1}
+            strictColors={choices.strict_colors}
+            onTurnOffStrictColors={() => choose({ strict_colors: false })} />
         ) : (
           <MusicStyleSettings choices={choices} onChange={changed => choose(changed)} />
         )}
@@ -287,6 +282,13 @@ export function MusicTab({ ip, savedScenes, scenes }: {
               </div>
             )}
           </>
+        )}
+
+        {styleUsesSmoothness && (
+          <div className="flex flex-wrap gap-4">
+            <SmoothnessSlider value={choices.smoothness}
+              onChange={smoothness => choose({ smoothness, flash_shape: null })} />
+          </div>
         )}
 
         {!choices.use_rules && choices.colors !== STRIP_COLORS.key && choices.colors !== RANDOM_COLORS
@@ -381,40 +383,16 @@ export function MusicTab({ ip, savedScenes, scenes }: {
           </p>
 
           {!choices.use_rules && choices.style === 'pulse' && (
-            <>
-              <div className={rowClassName}>
-                <span className={labelClassName} id="flash-every">Flash</span>
-                <div role="group" aria-labelledby="flash-every" className="flex flex-wrap gap-1">
-                  {([1, 2, 4] as const).map(beats => (
-                    <Choice key={beats} label={`${beats} ${beats === 1 ? 'beat' : 'beats'}`}
-                      pressed={choices.beats_per_flash === beats}
-                      onClick={() => choose({ beats_per_flash: beats })} />
-                  ))}
-                </div>
+            <div className={rowClassName}>
+              <span className={labelClassName} id="flash-every">Flash</span>
+              <div role="group" aria-labelledby="flash-every" className="flex flex-wrap gap-1">
+                {([1, 2, 4] as const).map(beats => (
+                  <Choice key={beats} label={`${beats} ${beats === 1 ? 'beat' : 'beats'}`}
+                    pressed={choices.beats_per_flash === beats}
+                    onClick={() => choose({ beats_per_flash: beats })} />
+                ))}
               </div>
-              <div className={rowClassName}>
-                <span className={labelClassName} id="flash-shape">Flash shape</span>
-                <div role="group" aria-labelledby="flash-shape" className="flex flex-wrap gap-1">
-                  <Choice label="Automatic" pressed={choices.flash_shape === null}
-                    onClick={() => choose({ flash_shape: null })} />
-                  <Choice label="Custom" pressed={choices.flash_shape !== null}
-                    onClick={() => choose({ flash_shape: choices.flash_shape ?? { ...DEFAULT_FLASH_SHAPE } })} />
-                </div>
-              </div>
-              {choices.flash_shape && (
-                <div className="flex flex-wrap gap-4">
-                  <Slider label="Rise" value={choices.flash_shape.rise_milliseconds}
-                    lowest={0} highest={500} step={50} format={value => `${value} ms`}
-                    onChange={rise_milliseconds => setFlashShape({ rise_milliseconds })} />
-                  <Slider label="Hold" value={choices.flash_shape.hold_milliseconds}
-                    lowest={0} highest={500} step={50} format={value => `${value} ms`}
-                    onChange={hold_milliseconds => setFlashShape({ hold_milliseconds })} />
-                  <Slider label="Fade" value={choices.flash_shape.fade_milliseconds}
-                    lowest={100} highest={2000} step={50} format={value => `${value} ms`}
-                    onChange={fade_milliseconds => setFlashShape({ fade_milliseconds })} />
-                </div>
-              )}
-            </>
+            </div>
           )}
 
           {!choices.use_rules && choices.style !== 'pulse' && choices.style !== 'wave' && choices.style !== 'ripple'

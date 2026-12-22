@@ -2,7 +2,8 @@ use std::time::Duration;
 use serde::{Deserialize, Deserializer, Serialize};
 use tokio::time::Instant;
 
-use super::color_reaction::{follow as follow_colors, next_on_beat};
+use super::beat_clock::{automatic_flash_level, fade_level_limited, shaped_flash_level, smooth_flash_level};
+use super::color_reaction::{color_change_progress, follow as follow_colors, next_on_beat, next_on_beat_transition};
 use super::music_rules::{LightRule, RuleArea, RuleColor, RuleEffect, RuleSound};
 use super::note_analysis::note_light;
 use super::sound_analysis::SoundLevels;
@@ -12,9 +13,11 @@ use crate::segments::SegmentState;
 pub const CALM_BRIGHTNESS: f32 = 0.15;
 /// A broad glow keeps the moving wave below the strip's brightness-change limit.
 pub(crate) const WAVE_FRONT_WIDTH_SEGMENTS: f32 = 24.0;
-/// The time a sparkle or a drum hit takes to fade in the styles.
-const SPARKLE_FADE_SECONDS: f32 = 0.4;
-const DRUM_FADE_SECONDS: f32 = 0.2;
+/// The time a sparkle or a drum hit takes to fade in the older styles.
+const SPARKLE_FADE_MILLISECONDS: u16 = 400;
+const DRUM_FADE_MILLISECONDS: u16 = 200;
+/// Hits are remembered for a second, so a smooth flash on a hit must be nearly gone by then.
+const LONGEST_SMOOTH_HIT_INTERVAL: Duration = Duration::from_millis(500);
 const RIPPLE_GAP: Duration = Duration::from_millis(1200);
 const WHITE: SegmentState = [0, 0, 100, 0];
 /// Above this share of the beat flash, White flash shows white.
@@ -128,8 +131,18 @@ pub struct StyleMoment<'moment> {
     pub trail_samples: &'moment [TrailSample],
     pub sparkle_count: u8,
     pub beats_per_color: u8,
+    /// From 0 sharp to 100 smooth. `None` keeps the older timing.
+    pub smoothness: Option<u8>,
+    /// The measured time between pulses and between hits of each range.
+    pub pulse_interval: Option<Duration>,
+    /// How long a beat flash without any chosen timing takes to fade to about a third.
+    pub automatic_fade: Duration,
+    pub hit_intervals: [Option<Duration>; 3],
     pub pulses: &'moment [StylePulse],
     pub hits: &'moment [StyleHit],
+    /// Cumulative counts that never go down during a music session, for next-color rules.
+    pub pulse_count: u64,
+    pub hit_counts: [u64; 3],
     /// From 1 at a beat to 0 before the next.
     pub pulse: f32,
     /// From 0 in silence to 1 while music plays.
@@ -138,8 +151,8 @@ pub struct StyleMoment<'moment> {
     pub strength: f32,
     /// Flash beat flashes white.
     pub white_flash: bool,
-    /// Allow note-coloured and note-light rules.
-    pub note_tint: bool,
+    /// Keep all colors within the selected palette.
+    pub strict_colors: bool,
     /// How many segments the colors have drifted, for Flow.
     pub drift: f32,
     /// From 0 to 1, low for deep sounds and high for bright ones.
@@ -210,19 +223,23 @@ pub fn render(style: MusicStyle, moment: &StyleMoment) -> Vec<SegmentState> {
                     (moment.palette[position], share)
                 }
                 MusicStyle::Sparkle => {
-                    let fade = Duration::from_secs_f32(SPARKLE_FADE_SECONDS);
                     let share = moment.hits.iter()
                         .filter(|hit| hit.range == HitRange::High && hit.started_at <= moment.at)
                         .filter(|hit| sparkle_positions(hit.seed, segment_count, moment.sparkle_count).contains(&position))
-                        .map(|hit| fade_level(moment.at.saturating_duration_since(hit.started_at), fade))
+                        .map(|hit| {
+                            let age = moment.at.saturating_duration_since(hit.started_at);
+                            hit_flash_level(moment.smoothness, SPARKLE_FADE_MILLISECONDS, age, moment.hit_intervals[hit_range_index(HitRange::High)])
+                        })
                         .fold(0.0f32, f32::max);
                     (moment.palette[position], share)
                 }
                 MusicStyle::Drums => {
-                    let fade = Duration::from_secs_f32(DRUM_FADE_SECONDS);
                     let share = moment.hits.iter()
                         .filter(|hit| hit.started_at <= moment.at && hit_lights_position(hit.range, position, segment_count))
-                        .map(|hit| fade_level(moment.at.saturating_duration_since(hit.started_at), fade))
+                        .map(|hit| {
+                            let age = moment.at.saturating_duration_since(hit.started_at);
+                            hit_flash_level(moment.smoothness, DRUM_FADE_MILLISECONDS, age, moment.hit_intervals[hit_range_index(hit.range)])
+                        })
                         .fold(0.0f32, f32::max);
                     (moment.palette[position], share)
                 }
@@ -252,9 +269,13 @@ pub fn render_rules(rules: &[LightRule], moment: &StyleMoment) -> Vec<SegmentSta
                 if steps == 0 {
                     continue;
                 }
+                let progress = next_color_progress(rule, moment, steps);
                 for copy in &frame.copies {
                     let sub: Vec<SegmentState> = copy.segments.iter().map(|&(position, _)| colors[position]).collect();
-                    let changed = next_on_beat(&sub, steps);
+                    let changed = match progress {
+                        Some(progress) => next_on_beat_transition(&sub, steps, progress, moment.strict_colors),
+                        None => next_on_beat(&sub, steps),
+                    };
                     for (&(position, _), color) in copy.segments.iter().zip(changed) {
                         colors[position] = color;
                     }
@@ -318,17 +339,18 @@ pub fn render_rules(rules: &[LightRule], moment: &StyleMoment) -> Vec<SegmentSta
                     brightest = intensity;
                     best_color = match rule.color {
                         RuleColor::Own => {
-                            if moment.white_flash && rule.effect == RuleEffect::Flash && rule.sound == RuleSound::Beat {
+                            let is_white = !rule.flashes_like_pulse() || raw >= WHITE_FLASH_FROM;
+                            if moment.white_flash && is_white && rule.effect == RuleEffect::Flash && rule.sound == RuleSound::Beat {
                                 WHITE
                             } else {
                                 colors[position]
                             }
                         }
-                        RuleColor::White => if moment.white_flash { WHITE } else { colors[position] },
-                        RuleColor::NoteLight => if moment.note_tint {
-                            note_light_color(moment.note).unwrap_or(colors[position])
-                        } else {
+                        RuleColor::White => if moment.strict_colors { colors[position] } else { WHITE },
+                        RuleColor::NoteLight => if moment.strict_colors {
                             colors[position]
+                        } else {
+                            note_light_color(moment.note).unwrap_or(colors[position])
                         },
                         RuleColor::SetColor(index) => palette_colors.get(index)
                             .or_else(|| palette_colors.last())
@@ -509,13 +531,50 @@ fn is_light_effect(effect: RuleEffect) -> bool {
     !matches!(effect, RuleEffect::NextColor | RuleEffect::FollowColor)
 }
 
+fn hit_flash_level(smoothness: Option<u8>, legacy_fade_milliseconds: u16, age: Duration, interval: Option<Duration>) -> f32 {
+    match smoothness {
+        Some(smoothness) => smooth_hit_level(smoothness, age, interval),
+        None => fade_level_limited(legacy_fade_milliseconds, age, interval),
+    }
+}
+
+fn smooth_hit_level(smoothness: u8, age: Duration, interval: Option<Duration>) -> f32 {
+    smooth_flash_level(smoothness, age, interval.map(|interval| interval.min(LONGEST_SMOOTH_HIT_INTERVAL)))
+}
+
+fn rule_interval(rule: &LightRule, moment: &StyleMoment) -> Option<Duration> {
+    match rule.sound {
+        RuleSound::Beat => moment.pulse_interval.map(|interval| interval * u32::from(rule.every_beats.max(1))),
+        _ => hit_range_for_sound(rule.sound).and_then(|range| moment.hit_intervals[hit_range_index(range)]),
+    }
+}
+
+fn rule_flash_level(rule: &LightRule, age: Duration, interval: Option<Duration>, moment: &StyleMoment) -> f32 {
+    if let Some(smoothness) = rule.smoothness {
+        if rule.sound == RuleSound::Beat {
+            smooth_flash_level(smoothness, age, interval)
+        } else {
+            smooth_hit_level(smoothness, age, interval)
+        }
+    } else if let Some(shape) = rule.flash_shape {
+        shaped_flash_level(shape, age, interval)
+    } else if rule.automatic_fade {
+        automatic_flash_level(moment.automatic_fade, age)
+    } else {
+        fade_level_limited(rule.fade_milliseconds, age, interval)
+    }
+}
+
 fn light_rule_share(rule: &LightRule, frame: &RuleFrame, moment: &StyleMoment, local: usize, length: usize) -> f32 {
     match rule.effect {
         RuleEffect::Flash => {
-            let fade = Duration::from_millis(u64::from(rule.fade_milliseconds.max(1)));
+            let interval = rule_interval(rule, moment);
             frame.events.iter()
                 .filter(|event| event.started_at <= moment.at)
-                .map(|event| fade_level(moment.at.saturating_duration_since(event.started_at), fade))
+                .map(|event| {
+                    let age = moment.at.saturating_duration_since(event.started_at);
+                    rule_flash_level(rule, age, interval, moment)
+                })
                 .fold(0.0f32, f32::max)
         }
         RuleEffect::Ripple => {
@@ -532,11 +591,14 @@ fn light_rule_share(rule: &LightRule, frame: &RuleFrame, moment: &StyleMoment, l
             wave_front_from_launches(&frame.wave_launches, along, speed, moment.at, width)
         }
         RuleEffect::Sparkle => {
-            let fade = Duration::from_millis(u64::from(rule.fade_milliseconds.max(1)));
+            let interval = rule_interval(rule, moment);
             frame.events.iter()
                 .filter(|event| event.started_at <= moment.at)
                 .filter(|event| sparkle_positions(event.seed, length, rule.count).contains(&local))
-                .map(|event| fade_level(moment.at.saturating_duration_since(event.started_at), fade))
+                .map(|event| {
+                    let age = moment.at.saturating_duration_since(event.started_at);
+                    rule_flash_level(rule, age, interval, moment)
+                })
                 .fold(0.0f32, f32::max)
         }
         RuleEffect::Fill => fill_share(sound_level(rule.sound, moment), local, length, rule.start),
@@ -570,24 +632,62 @@ fn trail_samples_for<'a>(sound: RuleSound, moment: &'a StyleMoment<'_>) -> &'a [
     moment.sound_trails[index]
 }
 
+fn hit_range_index(range: HitRange) -> usize {
+    match range {
+        HitRange::Bass => 0,
+        HitRange::Middle => 1,
+        HitRange::High => 2,
+    }
+}
+
 fn next_color_steps(rule: &LightRule, moment: &StyleMoment) -> u64 {
     match rule.sound {
         RuleSound::Beat => {
             let every = u64::from(rule.every_beats.max(1));
-            let count = moment.pulses.iter()
-                .filter(|pulse| pulse.started_at <= moment.at)
-                .map(|pulse| pulse.pulse_count)
-                .max()
-                .unwrap_or(0);
+            let count = if moment.pulse_count > 0 {
+                moment.pulse_count
+            } else {
+                moment.pulses.iter()
+                    .filter(|pulse| pulse.started_at <= moment.at)
+                    .map(|pulse| pulse.pulse_count)
+                    .max()
+                    .unwrap_or(0)
+            };
             count / every
         }
         _ => match hit_range_for_sound(rule.sound) {
-            Some(range) => moment.hits.iter()
-                .filter(|hit| hit.range == range && hit.started_at <= moment.at)
-                .count() as u64,
+            Some(range) => {
+                let count = moment.hit_counts[hit_range_index(range)];
+                if count > 0 {
+                    count
+                } else {
+                    moment.hits.iter()
+                        .filter(|hit| hit.range == range && hit.started_at <= moment.at)
+                        .count() as u64
+                }
+            }
             None => 0,
         },
     }
+}
+
+/// How far the newest color change of a rule has come. `None` changes at once, as older rules do.
+fn next_color_progress(rule: &LightRule, moment: &StyleMoment, steps: u64) -> Option<f32> {
+    let smoothness = rule.smoothness?;
+    let every = u64::from(rule.every_beats.max(1));
+    let newest_change = match rule.sound {
+        RuleSound::Beat => moment.pulses.iter().rev()
+            .find(|pulse| pulse.pulse_count == steps * every)
+            .map(|pulse| pulse.started_at),
+        _ => hit_range_for_sound(rule.sound).and_then(|range| {
+            moment.hits.iter().rev().find(|hit| hit.range == range).map(|hit| hit.started_at)
+        }),
+    };
+    // A change that is no longer remembered finished long ago
+    let Some(started_at) = newest_change else { return Some(1.0) };
+    let interval = rule_interval(rule, moment)
+        .unwrap_or_else(|| Duration::from_millis(500) * u32::from(rule.every_beats.max(1)));
+    Some(color_change_progress(smoothness, moment.at.saturating_duration_since(started_at), interval))
 }
 
 fn fill_share(level: f32, local: usize, length: usize, start: WaveStart) -> f32 {
@@ -647,11 +747,6 @@ fn drift_colors(colors: &mut [SegmentState], drift: f32) {
     for (position, color) in colors.iter_mut().enumerate() {
         *color = original[(position + length - shift) % length];
     }
-}
-
-fn fade_level(age: Duration, fade: Duration) -> f32 {
-    let fade_seconds = fade.as_secs_f32().max(f32::EPSILON);
-    (1.0 - age.as_secs_f32() / fade_seconds).clamp(0.0, 1.0)
 }
 
 fn ripple_launches_from_events(events: &[RuleEvent], moment: Instant) -> Vec<Instant> {
@@ -840,13 +935,19 @@ mod tests {
             trail_samples: &[],
             sparkle_count: 4,
             beats_per_color: 1,
+            smoothness: None,
+            pulse_interval: None,
+            automatic_fade: Duration::from_millis(150),
+            hit_intervals: [None; 3],
             pulses: &EMPTY_PULSES,
             hits: &EMPTY_HITS,
+            pulse_count: 0,
+            hit_counts: [0; 3],
             pulse,
             presence: 1.0,
             strength: 1.0,
             white_flash: false,
-            note_tint: false,
+            strict_colors: false,
             drift: 0.0,
             tone: 0.0,
             note: None,
@@ -1432,7 +1533,10 @@ mod tests {
         assert_eq!(frame[40][..3], [0, 0, 100], "white still shows outside");
         bright.white_flash = false;
         let frame = render_rules(&[white], &bright);
-        assert_eq!(frame[0][..3], palette[0][..3], "white waits for White flash");
+        assert_eq!(frame[0][..3], [0, 0, 100], "white shows without White flash on beats");
+        bright.strict_colors = true;
+        let frame = render_rules(&[white], &bright);
+        assert_eq!(frame[0][..3], palette[0][..3], "white waits for Only my colors to be off");
     }
 
     #[test]
@@ -1595,6 +1699,9 @@ mod tests {
             fade_milliseconds: 50,
             bands: 12,
             amount: 5.0,
+            smoothness: Some(150),
+            flash_shape: None,
+            automatic_fade: false,
         }.corrected();
         assert_eq!(invalid.effect, RuleEffect::Flash, "an effect that does not fit the sound is replaced");
         assert_eq!((invalid.area.from_percent, invalid.area.to_percent), (10.0, 90.0));
@@ -1655,6 +1762,9 @@ mod tests {
                     fade_milliseconds: (bits % 3000) as u16,
                     bands: (bits % 20) as u8,
                     amount: f32::from((bits % 200) as u16) / 100.0,
+                    smoothness: None,
+                    flash_shape: None,
+                    automatic_fade: false,
                 }.corrected()
             }).collect();
             let start = Instant::now();
@@ -1686,6 +1796,107 @@ mod tests {
     }
 
     #[test]
+    fn smoothness_slows_sparkle_drums_and_rule_flashes_without_changing_old_timing() {
+        let palette = vec![[0, 100, 100, 0]; 50];
+        let start = Instant::now();
+        let high_hit = [StyleHit { started_at: start, range: HitRange::High, seed: 1 }];
+        let bass_hit = [StyleHit { started_at: start, range: HitRange::Bass, seed: 1 }];
+        let brightest = |style: MusicStyle, smoothness: Option<u8>, hits: &[StyleHit]| {
+            let mut frame_moment = moment(&palette, SoundLevels::default(), 0.0);
+            frame_moment.at = start + Duration::from_millis(200);
+            frame_moment.strength = 1.0;
+            frame_moment.smoothness = smoothness;
+            frame_moment.hit_intervals = [Some(Duration::from_millis(500)); 3];
+            frame_moment.hits = hits;
+            brightness(&render(style, &frame_moment)).into_iter().max().unwrap()
+        };
+        assert!(brightest(MusicStyle::Sparkle, Some(100), &high_hit) > brightest(MusicStyle::Sparkle, Some(0), &high_hit));
+        assert!(brightest(MusicStyle::Drums, Some(100), &bass_hit) > brightest(MusicStyle::Drums, Some(0), &bass_hit));
+
+        let rule_at = |smoothness: Option<u8>| {
+            let pulses = [StylePulse { started_at: start, pulse_count: 1 }];
+            let mut frame_moment = moment(&palette, SoundLevels::default(), 0.0);
+            frame_moment.at = start + Duration::from_millis(200);
+            frame_moment.strength = 1.0;
+            frame_moment.pulses = &pulses;
+            frame_moment.pulse_interval = Some(Duration::from_millis(500));
+            let rules = [
+                LightRule { sound: RuleSound::Beat, effect: RuleEffect::Flash, smoothness, ..LightRule::default() },
+                LightRule { sound: RuleSound::HighHit, effect: RuleEffect::Sparkle, smoothness, ..LightRule::default() },
+            ];
+            frame_moment.hits = &high_hit;
+            brightness(&render_rules(&rules, &frame_moment)).into_iter().max().unwrap()
+        };
+        assert!(rule_at(Some(100)) > rule_at(Some(0)));
+        assert!(rule_at(None) > 15, "an old rule without the new value still flashes");
+    }
+
+    #[test]
+    fn a_next_color_rule_blends_or_spreads_over_a_short_time_and_finishes_before_the_next() {
+        let palette: Vec<SegmentState> = (0..50)
+            .map(|position| if position < 25 { [0, 100, 100, 0] } else { [240, 100, 100, 0] })
+            .collect();
+        let start = Instant::now();
+        let pulses = [StylePulse { started_at: start, pulse_count: 1 }];
+        let make_rule = |smoothness: Option<u8>| vec![LightRule {
+            sound: RuleSound::Beat,
+            effect: RuleEffect::NextColor,
+            smoothness,
+            ..LightRule::default()
+        }];
+        let moment_at = |at: Duration, strict_colors: bool| {
+            let mut frame_moment = moment(&palette, SoundLevels::default(), 0.0);
+            frame_moment.at = start + at;
+            frame_moment.strength = 0.0;
+            frame_moment.pulses = &pulses;
+            frame_moment.pulse_count = 1;
+            frame_moment.pulse_interval = Some(Duration::from_millis(500));
+            frame_moment.strict_colors = strict_colors;
+            frame_moment
+        };
+        let red = [0, 100, 100, 0];
+        let blue = [240, 100, 100, 0];
+        let blended = render_rules(&make_rule(Some(100)), &moment_at(Duration::from_millis(175), false));
+        assert_ne!(blended[0], red, "the color jumped immediately instead of blending");
+        assert_ne!(blended[0], blue, "the blend finished too early");
+        assert!(!palette.contains(&blended[0]), "blending did not use the light mixing: {:?}", blended[0]);
+        let spread = render_rules(&make_rule(Some(100)), &moment_at(Duration::from_millis(175), true));
+        assert_eq!(spread[0], red, "the edges had already changed");
+        assert_eq!(spread[25], red, "the center had not spread yet");
+        assert_eq!(spread[49], blue, "the edges had already changed");
+        assert!(spread.iter().all(|color| *color == red || *color == blue), "Only my colors mixed new colors: {spread:?}");
+        let finished = render_rules(&make_rule(Some(100)), &moment_at(Duration::from_millis(350), false));
+        assert_eq!(finished[0], blue, "the change did not finish before the next one");
+        for smoothness in [None, Some(0)] {
+            let instant = render_rules(&make_rule(smoothness), &moment_at(Duration::from_millis(1), false));
+            assert_eq!(instant[0], blue, "smoothness {smoothness:?} should stay instant");
+        }
+    }
+
+    #[test]
+    fn white_and_note_rules_work_with_only_my_colors_off_and_stay_palette_only_when_on() {
+        let palette = vec![[0, 100, 100, 0]; 50];
+        let note = Some(9);
+        let light = note_light(note.unwrap());
+        let white_rule = LightRule { sound: RuleSound::Volume, effect: RuleEffect::Glow, color: RuleColor::White, ..LightRule::default() };
+        let note_rule = LightRule { sound: RuleSound::Volume, effect: RuleEffect::Glow, color: RuleColor::NoteLight, ..LightRule::default() };
+        let mut base = moment(&palette, SoundLevels { volume: 1.0, ..Default::default() }, 0.0);
+        base.note = note;
+        base.white_flash = false;
+        let white = render_rules(&[white_rule], &base);
+        assert_eq!(white[0][..3], [0, 0, 100], "White rule waited for White flash on beats");
+        let note_color = render_rules(&[note_rule.clone()], &base);
+        assert_eq!((note_color[0][0], note_color[0][1]), (light.hue, light.saturation), "Note rule waited for Tint beats to the note");
+
+        let mut strict = base;
+        strict.strict_colors = true;
+        let white = render_rules(&[white_rule], &strict);
+        assert_eq!(white[0][..2], palette[0][..2], "White rule must not add white with Only my colors on");
+        let note_color = render_rules(&[note_rule], &strict);
+        assert_eq!(note_color[0][..2], palette[0][..2], "Note rule must not add note colors with Only my colors on");
+    }
+
+    #[test]
     fn note_drums_and_melody_rules_use_their_levels_and_the_note_colour() {
         let palette = vec![[0, 100, 100, 0]; 50];
         let mut base = moment(&palette, SoundLevels::default(), 0.0);
@@ -1706,8 +1917,11 @@ mod tests {
             ..LightRule::default()
         };
         let frame = render_rules(&[note_rule.clone()], &base);
-        assert_eq!((frame[0][0], frame[0][1]), (palette[0][0], palette[0][1]), "note colour waits for Tint beats");
-        base.note_tint = true;
+        assert_eq!((frame[0][0], frame[0][1]), (light.hue, light.saturation), "note colour shows without Tint beats");
+        let mut strict_base = base;
+        strict_base.strict_colors = true;
+        let strict_frame = render_rules(&[note_rule.clone()], &strict_base);
+        assert_eq!((strict_frame[0][0], strict_frame[0][1]), (palette[0][0], palette[0][1]), "Only my colors blocks the note colour");
         let frame = render_rules(&[note_rule], &base);
         assert_eq!((frame[0][0], frame[0][1]), (light.hue, light.saturation));
         assert!(frame[0][2] > 50 && frame[0][2] < 100, "note level 0.5 brightness {}", frame[0][2]);

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::beat_clock::FlashShape;
 use super::color_reaction::ColorReaction;
 use super::live_music::MusicSettings;
 use super::music_styles::{MusicStyle, TrailSounds, WaveStart, WAVE_FRONT_WIDTH_SEGMENTS};
@@ -134,6 +135,15 @@ pub struct LightRule {
     pub bands: u8,
     #[serde(default = "default_amount")]
     pub amount: f32,
+    /// From 0 sharp to 100 smooth. `None` keeps the older rule timing.
+    #[serde(default)]
+    pub smoothness: Option<u8>,
+    /// An older Pulse shape carried over when switching to rules.
+    #[serde(default)]
+    pub flash_shape: Option<FlashShape>,
+    /// Set when switching from a Pulse without any chosen timing, to keep its own fade.
+    #[serde(default)]
+    pub automatic_fade: bool,
 }
 
 fn default_sound() -> RuleSound { RuleSound::Beat }
@@ -232,11 +242,19 @@ impl Default for LightRule {
             fade_milliseconds: default_fade_milliseconds(),
             bands: default_bands(),
             amount: default_amount(),
+            smoothness: None,
+            flash_shape: None,
+            automatic_fade: false,
         }
     }
 }
 
 impl LightRule {
+    /// Flashes the way Pulse does, so that switching to My rules looks the same. Older rules don't.
+    pub fn flashes_like_pulse(&self) -> bool {
+        self.smoothness.is_some() || self.flash_shape.is_some() || self.automatic_fade
+    }
+
     /// Limits what a file changed by hand or an older interface could have, and never fails.
     pub fn corrected(self) -> Self {
         let finite = |value: f32, fallback: f32| if value.is_finite() { value.clamp(0.0, 1.0) } else { fallback };
@@ -267,6 +285,9 @@ impl LightRule {
                 _ => default_bands(),
             },
             amount: finite(self.amount, default_amount()),
+            smoothness: self.smoothness.map(|smoothness| smoothness.min(100)),
+            flash_shape: self.flash_shape.map(FlashShape::corrected),
+            automatic_fade: self.automatic_fade,
         }
     }
 }
@@ -313,6 +334,9 @@ pub fn rules_from_style(settings: &MusicSettings) -> RulesFromStyle {
                 effect: RuleEffect::Flash,
                 area: whole,
                 every_beats: settings.beats_per_flash,
+                smoothness: settings.smoothness,
+                flash_shape: settings.flash_shape.filter(|_| settings.smoothness.is_none()),
+                automatic_fade: settings.smoothness.is_none() && settings.flash_shape.is_none(),
                 ..LightRule::default()
             });
         }
@@ -391,6 +415,7 @@ pub fn rules_from_style(settings: &MusicSettings) -> RulesFromStyle {
                 area: whole,
                 count: settings.sparkle_count,
                 fade_milliseconds: 400,
+                smoothness: settings.smoothness,
                 ..LightRule::default()
             });
         }
@@ -400,6 +425,7 @@ pub fn rules_from_style(settings: &MusicSettings) -> RulesFromStyle {
                 effect: RuleEffect::Flash,
                 area: RuleArea { from_percent: 33.0, to_percent: 67.0, mirrored: false },
                 fade_milliseconds: 200,
+                smoothness: settings.smoothness,
                 ..LightRule::default()
             });
             rules.push(LightRule {
@@ -407,6 +433,7 @@ pub fn rules_from_style(settings: &MusicSettings) -> RulesFromStyle {
                 effect: RuleEffect::Flash,
                 area: RuleArea { from_percent: 16.0, to_percent: 32.0, mirrored: true },
                 fade_milliseconds: 200,
+                smoothness: settings.smoothness,
                 ..LightRule::default()
             });
             rules.push(LightRule {
@@ -414,6 +441,7 @@ pub fn rules_from_style(settings: &MusicSettings) -> RulesFromStyle {
                 effect: RuleEffect::Flash,
                 area: RuleArea { from_percent: 0.0, to_percent: 16.0, mirrored: true },
                 fade_milliseconds: 200,
+                smoothness: settings.smoothness,
                 ..LightRule::default()
             });
         }
@@ -431,6 +459,7 @@ pub fn rules_from_style(settings: &MusicSettings) -> RulesFromStyle {
                     effect: RuleEffect::NextColor,
                     area: whole,
                     every_beats,
+                    smoothness: settings.smoothness,
                     ..LightRule::default()
                 });
             }

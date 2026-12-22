@@ -85,6 +85,7 @@ pub(super) fn built_in_looks() -> Vec<SavedMusicLook> {
                 color_amount,
                 beat_line: None,
                 flash_shape: None,
+                smoothness: None,
                 beats_per_flash: 1,
                 wave_start: Default::default(),
                 wave_speed: 25,
@@ -117,6 +118,7 @@ fn rule_look_settings(rules: Vec<LightRule>) -> MusicSettings {
         color_amount: 0.7,
         beat_line: None,
         flash_shape: None,
+        smoothness: None,
         beats_per_flash: 1,
         wave_start: Default::default(),
         wave_speed: 25,
@@ -338,6 +340,7 @@ mod tests {
             color_amount: 0.7,
             beat_line: None,
             flash_shape: None,
+            smoothness: None,
             beats_per_flash: 1,
             wave_start: Default::default(),
             wave_speed: 25,
@@ -505,6 +508,7 @@ mod tests {
         assert!(!old.settings.drum_beats, "old looks listen for beats in everything");
         assert!(old.settings.white_flash && old.settings.note_tint, "old looks keep their white flashes and note colours");
         assert!(!old.settings.strict_colors, "old looks keep their extra colours");
+        assert_eq!(old.settings.smoothness, None, "old looks keep their older flash timing");
         assert_eq!(old.settings.rules, None, "old looks have no rules");
 
         let beat_line = BeatLine { threshold: 3.2, shortest_gap_milliseconds: 700, sounds: BeatSounds::Middle };
@@ -524,6 +528,9 @@ mod tests {
             fade_milliseconds: 750,
             bands: 16,
             amount: 0.35,
+            smoothness: Some(35),
+            flash_shape: Some(FlashShape { rise_milliseconds: 50, hold_milliseconds: 75, fade_milliseconds: 500 }),
+            automatic_fade: true,
         };
         let new_settings = MusicSettings {
             color_reaction: ColorReaction::FollowTone,
@@ -531,6 +538,7 @@ mod tests {
             color_amount: 0.25,
             beat_line: Some(beat_line),
             flash_shape: Some(flash_shape),
+            smoothness: Some(65),
             beats_per_flash: 4,
             wave_start: super::super::music_styles::WaveStart::End,
             wave_speed: 42,
@@ -556,6 +564,7 @@ mod tests {
         assert_eq!(stored["settings"]["flash_shape"]["rise_milliseconds"], 120);
         assert_eq!(stored["settings"]["flash_shape"]["hold_milliseconds"], 250);
         assert_eq!(stored["settings"]["flash_shape"]["fade_milliseconds"], 650);
+        assert_eq!(stored["settings"]["smoothness"], 65);
         assert_eq!(stored["settings"]["beats_per_flash"], 4);
         assert_eq!(stored["settings"]["wave_start"], "end");
         assert_eq!(stored["settings"]["wave_speed"], 42);
@@ -581,9 +590,36 @@ mod tests {
         assert_eq!(stored_rule["fade_milliseconds"], 750);
         assert_eq!(stored_rule["bands"], 16);
         assert_eq!(stored_rule["amount"], 0.35);
+        assert_eq!(stored_rule["smoothness"], 35);
+        assert_eq!(stored_rule["flash_shape"]["rise_milliseconds"], 50);
+        assert_eq!(stored_rule["flash_shape"]["hold_milliseconds"], 75);
+        assert_eq!(stored_rule["flash_shape"]["fade_milliseconds"], 500);
+        assert_eq!(stored_rule["automatic_fade"], true);
         assert_eq!(content["version"], 1);
         assert_eq!((saved.settings.beat_line, saved.settings.flash_shape, saved.settings.beats_per_flash),
             (Some(beat_line), Some(flash_shape), 4));
+        assert_eq!((saved.settings.smoothness, saved.settings.rules.as_ref().unwrap()[0].smoothness), (Some(65), Some(35)));
+    }
+
+    #[test]
+    fn old_rules_without_smoothness_still_load_with_their_fade() {
+        let folder = TestFolder::new();
+        let path = folder.0.join("music_looks.json");
+        let old_look = serde_json::json!({
+            "version": 1,
+            "looks": [{ "id": "old_rules", "name": "Old rules", "settings": {
+                "style": "pulse", "colors": "disco", "sensitivity": 0.5, "strength": 0.7,
+                "rules": [{ "sound": "bass_hit", "effect": "flash", "fade_milliseconds": 700 }]
+            } }]
+        });
+        fs::write(&path, serde_json::to_vec(&old_look).unwrap()).unwrap();
+        let look = library(&folder).list(&[]).looks.into_iter().find(|look| look.id == "old_rules").unwrap();
+        let rules = look.settings.rules.unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!((rules[0].sound, rules[0].effect, rules[0].fade_milliseconds),
+            (RuleSound::BassHit, RuleEffect::Flash, 700));
+        assert_eq!((rules[0].smoothness, rules[0].flash_shape), (None, None));
+        assert_eq!(look.settings.smoothness, None);
     }
 
     #[test]
@@ -605,6 +641,9 @@ mod tests {
             fade_milliseconds: 5,
             bands: 12,
             amount: -1.0,
+            smoothness: None,
+            flash_shape: None,
+            automatic_fade: false,
         };
         let settings = MusicSettings { rules: Some(vec![invalid; 10]), ..settings("jazz") };
         looks.save("Many", settings).unwrap();

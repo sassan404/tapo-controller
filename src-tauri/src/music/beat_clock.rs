@@ -18,6 +18,20 @@ const REMEMBERED_BEATS: usize = 8;
 /// Flashes are kept this long, which covers the longest custom shape.
 const REMEMBERED_FLASH_SECONDS: u64 = 4;
 const REMEMBERED_FLASHES: usize = 32;
+/// One frame on the strip. A flash must have dimmed this long before the next one, so that a frame
+/// shows it.
+const FRAME_MILLISECONDS: f32 = 130.0;
+/// The most a flash may still show by then: at full strength this is just below half the light.
+const MOST_BEFORE_NEXT_FLASH: f32 = 0.4;
+/// The smoothest flash falls further. A slower fade makes the flash limiter hold back many frames
+/// from 120 beats per minute, which looks worse than a slightly shorter fade.
+const SMOOTHEST_BEFORE_NEXT_FLASH: f32 = 0.12;
+/// Used until the time between flashes is known.
+const DEFAULT_FLASH_INTERVAL_MILLISECONDS: f32 = 500.0;
+/// How long the sharpest flash takes to fade to about a third.
+const SHARPEST_FADE_MILLISECONDS: f32 = 70.0;
+/// Heard beats come unevenly, so the shortest of the last few gaps counts.
+pub const REMEMBERED_GAPS: usize = 3;
 
 pub const LOWEST_RISE_MILLISECONDS: u16 = 0;
 pub const HIGHEST_RISE_MILLISECONDS: u16 = 500;
@@ -60,25 +74,86 @@ impl FlashShape {
         }
     }
 
-    /// From 0 at the start of the rise to 1, down to a tenth at the end of the fade, then gone.
-    pub fn level(&self, since: Duration) -> f32 {
-        let rise = f32::from(self.rise_milliseconds);
-        let hold = f32::from(self.hold_milliseconds);
-        let fade = f32::from(self.fade_milliseconds);
-        let elapsed = since.as_secs_f32() * 1000.0;
-        if rise > 0.0 && elapsed < rise {
-            (elapsed / rise).clamp(0.0, 1.0)
-        } else if elapsed < rise + hold {
-            1.0
-        } else {
-            let fade_elapsed = elapsed - rise - hold;
-            if fade_elapsed <= fade {
-                (1.0 - 0.9 * fade_elapsed / fade).max(0.1)
-            } else {
-                0.0
-            }
-        }
+}
+
+fn automatic_fade(predicted_period: Option<Duration>) -> Duration {
+    predicted_period.map_or(Duration::from_secs_f32(DIRECT_FADE_SECONDS), |period| period.mul_f32(PREDICTED_FADE_SHARE))
+}
+
+fn interval_milliseconds(interval: Option<Duration>) -> f32 {
+    interval
+        .map(|duration| duration.as_secs_f32() * 1000.0)
+        .filter(|milliseconds| milliseconds.is_finite() && *milliseconds > 0.0)
+        .unwrap_or(DEFAULT_FLASH_INTERVAL_MILLISECONDS)
+}
+
+/// How long after a flash the light must have dimmed, whenever the last frame before the next flash
+/// comes.
+fn low_time_milliseconds(interval_milliseconds: f32) -> f32 {
+    (interval_milliseconds - FRAME_MILLISECONDS).max(interval_milliseconds * 0.5)
+}
+
+/// The shortest time between flashes to expect after a new gap between heard sounds. A heard sound
+/// shows up to one frame late, so the light may have one frame less than the gap.
+pub fn shortest_recent_gap(gaps: &mut VecDeque<Duration>, gap: Duration) -> Duration {
+    gaps.push_back(gap.saturating_sub(Duration::from_millis(FRAME_MILLISECONDS as u64)).max(gap / 2));
+    while gaps.len() > REMEMBERED_GAPS {
+        gaps.pop_front();
     }
+    gaps.iter().copied().min().unwrap_or(gap)
+}
+
+/// The flash for a Sharp to Smooth value. 0 fades quickly at any tempo, and 100 as slowly as the
+/// time between flashes allows.
+pub fn smooth_flash_level(smoothness: u8, since: Duration, interval: Option<Duration>) -> f32 {
+    let share = f32::from(smoothness.min(100)) / 100.0;
+    let slowest = low_time_milliseconds(interval_milliseconds(interval)) / -SMOOTHEST_BEFORE_NEXT_FLASH.ln();
+    let sharpest = SHARPEST_FADE_MILLISECONDS.min(slowest);
+    let fade = (sharpest + (slowest - sharpest) * share).max(1.0);
+    (-since.as_secs_f32() * 1000.0 / fade).exp()
+}
+
+/// An older Rise, Hold and Fade. The rise is left out, as the light has to peak within one frame of
+/// the beat. Hold and Fade are shortened together only if the light would still be too bright before
+/// the next flash.
+pub fn shaped_flash_level(shape: FlashShape, since: Duration, interval: Option<Duration>) -> f32 {
+    let shape = shape.corrected();
+    let low = low_time_milliseconds(interval_milliseconds(interval));
+    let (hold, fade) = (f32::from(shape.hold_milliseconds), f32::from(shape.fade_milliseconds));
+    let level_at = |milliseconds: f32, scale: f32| {
+        let (hold, fade) = (hold * scale, fade * scale);
+        if milliseconds <= hold {
+            1.0
+        } else if milliseconds <= hold + fade {
+            1.0 - 0.9 * (milliseconds - hold) / fade
+        } else {
+            0.0
+        }
+    };
+    let scale = if level_at(low, 1.0) > MOST_BEFORE_NEXT_FLASH { low / (hold + fade) } else { 1.0 };
+    level_at(since.as_secs_f32() * 1000.0, scale)
+}
+
+/// An older even fade, shortened if the light would still be too bright before the next flash.
+pub fn fade_level_limited(fade_milliseconds: u16, since: Duration, interval: Option<Duration>) -> f32 {
+    let low = low_time_milliseconds(interval_milliseconds(interval));
+    let longest = low / (1.0 - MOST_BEFORE_NEXT_FLASH);
+    let fade = f32::from(fade_milliseconds).min(longest).max(1.0);
+    (1.0 - since.as_secs_f32() * 1000.0 / fade).clamp(0.0, 1.0)
+}
+
+/// Pulse without any chosen timing: about a third is left after this time.
+pub fn automatic_flash_level(fade: Duration, since: Duration) -> f32 {
+    (-since.as_secs_f32() / fade.as_secs_f32().max(f32::EPSILON)).exp()
+}
+
+/// How the pulse turns from its bright peak back to calm.
+#[derive(Debug, Clone, Copy)]
+pub enum FlashStyle {
+    /// The older ordinary fade or custom Rise, Hold and Fade.
+    Legacy(Option<FlashShape>),
+    /// 0 sharp to 100 smooth, limited by the time between flashes.
+    Smooth(u8),
 }
 
 #[derive(Clone, Copy)]
@@ -100,6 +175,8 @@ struct FlashStart {
     started_at: Instant,
     /// Set for a predicted pulse, to keep its own fade.
     predicted_period: Option<Duration>,
+    /// The time between this flash and the next one, when known.
+    interval: Option<Duration>,
 }
 
 struct PulseInfo {
@@ -111,7 +188,6 @@ struct PulseInfo {
 #[derive(Debug, Clone, Copy)]
 pub struct PulseStart {
     pub started_at: Instant,
-    pub pulse_count: u64,
 }
 
 /// Turns beats into a pulse from 0 to 1, which also lasts until moments that are still to come.
@@ -126,6 +202,12 @@ pub struct BeatClock {
     pulses_seen: u64,
     /// The flashes that started, for the fade or the shape.
     flashes: VecDeque<FlashStart>,
+    /// The time between visible pulses, kept across breaks.
+    pulse_interval: Option<Duration>,
+    /// The last few gaps between heard pulses, the newest last.
+    heard_gaps: VecDeque<Duration>,
+    /// The time between pulses if the newest one was predicted.
+    predicted_period: Option<Duration>,
 }
 
 impl BeatClock {
@@ -157,6 +239,15 @@ impl BeatClock {
         self.beats.clear();
         self.direct_pulses.clear();
         self.flashes.clear();
+    }
+
+    pub fn pulse_interval(&self) -> Option<Duration> {
+        self.pulse_interval
+    }
+
+    /// How long the newest pulse takes to fade to about a third without any chosen timing.
+    pub fn automatic_fade(&self) -> Duration {
+        automatic_fade(self.predicted_period)
     }
 
     /// Returns when a predicted pulse lies, and the time between pulses.
@@ -222,11 +313,11 @@ impl BeatClock {
     /// Counts every visible pulse once, also when the clock switches between predicted and heard
     /// beats, and never goes back. Only a pulse every `beats_per_flash` starts a flash.
     pub fn flash_and_count(&mut self, moment: Instant, tempo: Option<Tempo>, beats_per_flash: u32, shape: Option<FlashShape>) -> (f32, u64) {
-        let (pulse, count, _) = self.flash_and_count_with_start(moment, tempo, beats_per_flash, shape);
+        let (pulse, count, _) = self.flash_and_count_with_style(moment, tempo, beats_per_flash, FlashStyle::Legacy(shape));
         (pulse, count)
     }
 
-    /// Also reports the start of a newly counted pulse for effects that move over time.
+    #[allow(dead_code)] // used directly by tests
     pub fn flash_and_count_with_start(
         &mut self,
         moment: Instant,
@@ -234,9 +325,21 @@ impl BeatClock {
         beats_per_flash: u32,
         shape: Option<FlashShape>,
     ) -> (f32, u64, Option<PulseStart>) {
+        self.flash_and_count_with_style(moment, tempo, beats_per_flash, FlashStyle::Legacy(shape))
+    }
+
+    /// Also reports the start of a newly counted pulse for effects that move over time.
+    pub fn flash_and_count_with_style(
+        &mut self,
+        moment: Instant,
+        tempo: Option<Tempo>,
+        beats_per_flash: u32,
+        style: FlashStyle,
+    ) -> (f32, u64, Option<PulseStart>) {
         let beats_per_flash = beats_per_flash.max(1);
         let mut started = None;
         if let Some(pulse) = self.current_pulse(moment, tempo) {
+            let previous_pulse = self.last_counted_pulse;
             let shortest_gap = Duration::from_secs_f32(60.0 / FASTEST_PULSED_TEMPO);
             let same_pulse_window = shortest_gap / 2;
             let is_new = match self.last_counted_pulse {
@@ -253,17 +356,33 @@ impl BeatClock {
                 Some(_) => false,
             };
             if is_new {
-                started = Some(PulseStart { started_at: pulse.display_start, pulse_count: self.pulses_seen });
+                started = Some(PulseStart { started_at: pulse.display_start });
+                self.predicted_period = pulse.predicted_period;
+                if let Some(period) = pulse.predicted_period {
+                    self.heard_gaps.clear();
+                    self.pulse_interval = Some(period);
+                } else if let Some(gap) = previous_pulse
+                    .and_then(|previous| pulse.counted_start.checked_duration_since(previous))
+                    .filter(|gap| *gap <= Duration::from_secs(4)) {
+                    self.pulse_interval = Some(shortest_recent_gap(&mut self.heard_gaps, gap));
+                }
             }
             if is_new && self.pulses_seen % u64::from(beats_per_flash) == 0 {
+                let interval = self.pulse_interval.map(|interval| interval * beats_per_flash);
+                if let (Some(interval), Some(previous)) = (interval, self.flashes.back_mut()) {
+                    if previous.interval.is_none() && previous.started_at < pulse.display_start {
+                        previous.interval = Some(interval);
+                    }
+                }
                 self.flashes.push_back(FlashStart {
                     started_at: pulse.display_start,
                     predicted_period: pulse.predicted_period,
+                    interval,
                 });
                 self.prune_flashes(moment);
             }
         }
-        (self.flash_pulse(moment, shape), self.pulses_seen, started)
+        (self.flash_pulse(moment, style), self.pulses_seen, started)
     }
 
     /// Counts every visible pulse once, also when the clock switches between predicted and heard
@@ -281,21 +400,15 @@ impl BeatClock {
         }
     }
 
-    fn flash_pulse(&self, moment: Instant, shape: Option<FlashShape>) -> f32 {
-        let shape = shape.map(FlashShape::corrected);
+    fn flash_pulse(&self, moment: Instant, style: FlashStyle) -> f32 {
         self.flashes.iter()
             .filter(|flash| flash.started_at <= moment)
             .map(|flash| {
                 let elapsed = moment.saturating_duration_since(flash.started_at);
-                match shape {
-                    Some(shape) => shape.level(elapsed),
-                    None => match flash.predicted_period {
-                        Some(period) => {
-                            let fade_seconds = (PREDICTED_FADE_SHARE * period.as_secs_f32()).max(f32::EPSILON);
-                            (-elapsed.as_secs_f32() / fade_seconds).exp()
-                        }
-                        None => (-elapsed.as_secs_f32() / DIRECT_FADE_SECONDS).exp(),
-                    },
+                match style {
+                    FlashStyle::Legacy(Some(shape)) => shaped_flash_level(shape, elapsed, flash.interval),
+                    FlashStyle::Smooth(smoothness) => smooth_flash_level(smoothness, elapsed, flash.interval),
+                    FlashStyle::Legacy(None) => automatic_flash_level(automatic_fade(flash.predicted_period), elapsed),
                 }
             })
             .fold(0.0f32, f32::max)
@@ -479,24 +592,24 @@ mod tests {
     }
 
     #[test]
-    fn a_flash_shape_rises_holds_fades_and_overlaps_without_a_dip() {
+    fn a_flash_shape_peaks_at_once_holds_fades_and_overlaps_without_a_dip() {
         let shape = FlashShape { rise_milliseconds: 200, hold_milliseconds: 100, fade_milliseconds: 400 };
-        assert_eq!(shape.level(Duration::ZERO), 0.0);
-        assert!((shape.level(Duration::from_millis(100)) - 0.5).abs() < 0.01);
-        assert_eq!(shape.level(Duration::from_millis(200)), 1.0);
-        assert_eq!(shape.level(Duration::from_millis(300)), 1.0);
-        assert!((shape.level(Duration::from_millis(500)) - 0.55).abs() < 0.01);
-        assert!((shape.level(Duration::from_millis(700)) - 0.1).abs() < 0.01);
-        assert_eq!(shape.level(Duration::from_millis(701)), 0.0);
+        // With enough time between flashes Hold and Fade are not shortened
+        let level = |milliseconds| shaped_flash_level(shape, Duration::from_millis(milliseconds), Some(Duration::from_secs(1)));
+        assert_eq!(level(0), 1.0, "the rise is left out, so it peaks on the beat");
+        assert_eq!(level(100), 1.0);
+        assert!((level(300) - 0.55).abs() < 0.01);
+        assert!((level(500) - 0.1).abs() < 0.01);
+        assert_eq!(level(501), 0.0);
 
         let start = Instant::now();
         let mut clock = BeatClock::default();
         clock.add_beat(start);
         clock.start_frame(start);
         let (first, _) = clock.flash_and_count(start, None, 1, Some(shape));
-        assert_eq!(first, 0.0, "a rise starts from calm");
-        let (held, _) = clock.flash_and_count(start + Duration::from_millis(200), None, 1, Some(shape));
-        assert_eq!(held, 1.0);
+        assert_eq!(first, 1.0, "the limited shape peaks on the beat");
+        let (later, _) = clock.flash_and_count(start + Duration::from_millis(200), None, 1, Some(shape));
+        assert!(later < 1.0 && later > 0.4, "the limited shape fades slowly at 200 ms: {later}");
 
         let second_at = start + Duration::from_millis(400);
         clock.add_beat(second_at);
@@ -505,7 +618,7 @@ mod tests {
         let (overlap, count) = clock.flash_and_count(second_at, None, 1, Some(shape));
         assert_eq!(count, 2);
         assert!(overlap > 0.7 && overlap + 0.01 >= before_overlap, "the new flash dipped to {overlap} from {before_overlap}");
-        assert!((overlap - 0.775).abs() < 0.01);
+        assert_eq!(overlap, 1.0);
     }
 
     #[test]

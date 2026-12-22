@@ -7,7 +7,7 @@ import {
   RULE_EFFECT_LABELS, RULE_EFFECTS_FOR_SOUND, RULE_SOUND_LABELS, RuleArea, RuleColor, RuleEffect, RuleSound,
   SpectrumBands,
 } from './musicChoices';
-import { Choice, labelClassName, rowClassName, Slider } from './MusicStyleSettings';
+import { Choice, labelClassName, rowClassName, Slider, SmoothnessSlider } from './MusicStyleSettings';
 
 const STARTS = {
   center: 'Center',
@@ -42,7 +42,7 @@ function effectUsesColor(effect: RuleEffect): boolean {
   return effect !== 'next_color' && effect !== 'follow_color';
 }
 
-function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTest, colorChoices, colorCountHint }: {
+function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTest, colorChoices, colorCountHint, strictColors, onTurnOffStrictColors }: {
   rule: LightRule;
   index: number;
   total: number;
@@ -53,6 +53,8 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
   onTest: () => void;
   colorChoices: SegmentColor[];
   colorCountHint?: number;
+  strictColors: boolean;
+  onTurnOffStrictColors: () => void;
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [customOpen, setCustomOpen] = useState(() => !AREA_PRESETS.some(preset => areaMatches(rule.area, preset.area)));
@@ -65,11 +67,21 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
   const usesSpeed = effectUsesSpeed(rule.effect);
   const usesTail = rule.effect === 'ripple';
   const usesCount = rule.effect === 'sparkle';
-  const usesFade = rule.effect === 'flash' || rule.effect === 'sparkle' || rule.effect === 'color_wave';
+  const usesFade = rule.effect === 'color_wave';
+  const usesSmoothness = rule.effect === 'flash' || rule.effect === 'sparkle' || rule.effect === 'next_color';
   const usesBands = rule.effect === 'spectrum';
   const usesAmount = rule.effect === 'follow_color';
   const hasSettings = usesColor || usesEveryBeats || usesStart || usesSpeed || usesTail || usesCount
-    || usesFade || usesBands || usesAmount;
+    || usesFade || usesSmoothness || usesBands || usesAmount;
+  const strictNote = (
+    <p role="note" className="text-xs text-zinc-500">
+      White and Colour of the note are off while Only my colors is on, so no other colors appear.{' '}
+      <button type="button" onClick={onTurnOffStrictColors}
+        className="text-violet-400 underline hover:text-violet-300">
+        Turn Only my colors off
+      </button>
+    </p>
+  );
   const uniqueColors = colorChoices
     .filter((color, position, all) => all.findIndex(other => JSON.stringify(other) === JSON.stringify(color)) === position)
     .slice(0, MAXIMUM_RULE_COLORS);
@@ -156,6 +168,9 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
         </button>
       </div>
 
+      {!settingsOpen && strictColors && usesColor
+        && (rule.color === 'white' || rule.color === 'note_light') && strictNote}
+
       {settingsOpen && (
         <div className="space-y-3 border-t border-zinc-800 pt-3">
           {usesColor && (
@@ -163,8 +178,10 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
               <span className={labelClassName}>Color</span>
               <div role="group" aria-label={`Color of rule ${number}`} className="flex flex-wrap gap-1">
                 <Choice label="Own" pressed={rule.color === 'own'} onClick={() => setColor('own')} />
-                <Choice label="White" pressed={rule.color === 'white'} onClick={() => setColor('white')} />
-                <Choice label="Colour of the note" pressed={rule.color === 'note_light'} onClick={() => setColor('note_light')} />
+                <Choice label="White" pressed={rule.color === 'white'} disabled={strictColors}
+                  onClick={() => setColor('white')} />
+                <Choice label="Colour of the note" pressed={rule.color === 'note_light'} disabled={strictColors}
+                  onClick={() => setColor('note_light')} />
                 {Array.from({ length: colorOptionCount }, (_, colorIndex) => (
                   <Choice key={colorIndex} label={`Color ${colorIndex + 1}`}
                     pressed={typeof rule.color === 'object' && rule.color.set_color === colorIndex}
@@ -178,6 +195,7 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
               </div>
             </div>
           )}
+          {strictColors && usesColor && strictNote}
 
           <div className="flex flex-wrap gap-4">
             {usesColor && (
@@ -199,6 +217,10 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
             {usesFade && (
               <Slider label="Fade" value={rule.fade_milliseconds} lowest={100} highest={2000} step={50}
                 format={value => `${value} ms`} onChange={fade_milliseconds => update({ fade_milliseconds })} />
+            )}
+            {usesSmoothness && (
+              <SmoothnessSlider value={rule.smoothness}
+                onChange={smoothness => update({ smoothness, flash_shape: null, automatic_fade: false })} />
             )}
             {usesAmount && (
               <Slider label="Amount" value={Math.round(rule.amount * 100)}
@@ -250,13 +272,15 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
 }
 
 /** The user's rules: when a sound plays, show an effect on part of the strip. */
-export function RuleEditor({ rules, onChange, colorChoices, colorCountHint, calming }: {
+export function RuleEditor({ rules, onChange, colorChoices, colorCountHint, calming, strictColors, onTurnOffStrictColors }: {
   rules: LightRule[];
   onChange: (rules: LightRule[]) => void;
   colorChoices: SegmentColor[];
   /** For Random colors, which are chosen only when the music starts. */
   colorCountHint?: number;
   calming: boolean;
+  strictColors: boolean;
+  onTurnOffStrictColors: () => void;
 }) {
   const [testError, setTestError] = useState('');
   const atLimit = rules.length >= MAXIMUM_LIGHT_RULES;
@@ -301,6 +325,8 @@ export function RuleEditor({ rules, onChange, colorChoices, colorCountHint, calm
           <RuleRow key={index} rule={rule} index={index} total={rules.length}
             colorChoices={colorChoices}
             colorCountHint={colorCountHint}
+            strictColors={strictColors}
+            onTurnOffStrictColors={onTurnOffStrictColors}
             onChange={updated => onChange(rules.map((item, position) => position === index ? updated : item))}
             onMove={direction => move(index, direction)}
             onCopy={() => copy(index)}

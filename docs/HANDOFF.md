@@ -1,6 +1,6 @@
 # Handoff
 
-Where the work stands, for whoever continues it. Updated on 2026-12-22 after music step 6 (own music and show colours).
+Where the work stands, for whoever continues it. Updated on 2026-12-22 after the five music fixes (step 7).
 Rules for working in this repository are in [`AGENTS.md`](../AGENTS.md). What the app does, and where the code is, are in
 [`README.md`](../README.md). This file only has what those two don't.
 
@@ -19,7 +19,7 @@ Update or delete this file when it no longer matches the code. The code is right
    npm run build:frontend
    ```
 
-   All four checks pass with no warnings, and there are 398 Rust tests. There are no frontend tests.
+   All four checks pass with no warnings, and there are 416 Rust tests. There are no frontend tests.
    A lower test count only follows removed tests.
 
 ## State
@@ -68,6 +68,17 @@ Update or delete this file when it no longer matches the code. The code is right
   Random live palettes are resolved in `color_sets.rs`; show design options live in
   `show/automatic_show.rs` and are sent with `open_song`, `design_show_for_map` and `next_variation`.
   Music and Show choices each have their own localStorage entry. Not yet tried on the real strip.
+- **Music step 7** fixes five problems, all in code and tests, **not yet tried on the real strip**:
+  Next color rules for bass, middle, high and beat keep monotonic per-session counts (including the
+  Test button) so breaks do not jump colors back; White and Colour of the note rules work with
+  **Only my colors** off without Extras, and are disabled with an explanation and turn-off button
+  while it is on; a new optional **Sharp ↔ Smooth** value (0–100) drives Pulse, Sparkle, Drums,
+  Flash/Sparkle/Next-color rules and Next-color-on-beat, limited by the time between flashes so it
+  falls to half or less and peaks within one frame, while old looks keep their Hold/Fade or old
+  fade with the same limit (an old Rise is left out); switching to **My rules** carries the smoothness, old shape or automatic fade over; and
+  next-color changes blend with `color_mixing::mix` when **Only my colors** is off, or spread from
+  the center within the palette when it is on, finishing before the next change. Old rules without
+  the new values keep working.
 - The 13 unused commands (`last_ip`, `device_info`, `device_effect`, `available_effects`,
   `list_presets`, `create_preset`, `delete_preset_cmd`, `apply_preset`, `list_schedules`,
   `create_schedule`, `update_schedule`, `delete_schedule_cmd` and `toggle_schedule`) were removed on
@@ -84,14 +95,38 @@ In this order, unless the user says otherwise:
    The AppImage step may need extra packages.
 3. **The screenshot** in `docs/` shows an old layout.
 
-Ideas for later, none agreed: moods as a Gallery filter, colour cycles, following a prepared song that
+Agreed next ideas:
+
+1. A **Play** tool that works without music: my colors, blink or blend, speed, smoothness, and a
+   color echo where the old color fades while the new one spreads.
+2. Playing it with keys and on-screen pads.
+3. **Vibration** with two separate controls: **Tremble** (the color shakes gently, with depth and
+   speed) and **Vividness** (how strong the colors are).
+
+Other ideas, not agreed: moods as a Gallery filter, colour cycles, following a prepared song that
 plays elsewhere, several strips at once, finding a strip whose IP address changed, and offering the
 `tapo` patches to its author.
 
 ### Still to try on the real strip
 
-Music steps 1, 2, 3 and 4 have been tried and reported as all fine. Music step 5 has not been
-tried on the strip yet.
+Music steps 1, 2, 3 and 4 have been tried and reported as all fine. Music steps 5, 6 and 7 have not
+been tried on the strip yet.
+
+Music step 7 (the five fixes):
+
+- [ ] Bass, middle and high hits with a Next color rule go through all four colors in order and wrap around; Test moves one color forward
+- [ ] A pause longer than 8 seconds does not jump a Next color rule back
+- [ ] **Sharp ↔ Smooth** appears in the main settings for Pulse, Sparkle, Drums and *Next color on the beat*, and in Settings for Flash, Sparkle and Next color rules; it is hidden where it does nothing
+- [ ] At 90, 120 and 160 BPM, every 1, 2 and 4 beats, Sharp, middle and Smooth all dim to half or less between flashes and peak on the beat
+- [ ] Old looks with Hold 500, Fade 2000 or Rise 500 now flash and dim on time; old saved looks and remembered choices still load
+- [ ] Switching between Pulse and **My rules** looks the same, for the new slider, for old Hold/Fade looks and for a built-in look such as *Disco Beat*, also with **White flash on beats**
+- [ ] Sharp, middle and Smooth look clearly different, and most of all when flashing every 4 beats
+- [ ] An old look shows *Older timing* on the slider until it is moved
+- [ ] After **Test** on a beat rule, smooth color changes still blend instead of jumping
+- [ ] With **Only my colors** off, a White rule is white and a Colour of the note rule uses the note, without the Extras buttons
+- [ ] With **Only my colors** on, White and Colour of the note are disabled with the reason and button; a rule already using one shows the note; the button turns **Only my colors** off without turning on Extras
+- [ ] With **Only my colors** off, Next color on the beat blends old to new; with it on, the new color spreads from the center and every segment is one of my colors; old looks still jump instantly
+- [ ] The strip still stays within 3 large flashes per second, and saving/loading a music look keeps the new value
 
 Music step 5:
 
@@ -176,6 +211,15 @@ An L930 with 50 segments on firmware 1.4.3. L900 and L920 are untested.
 - **The microphone never starts by itself.** A music look does not say what to listen to, and Surprise me
   never changes it.
 - **At most 3 large flashes per second,** applied to the final frames in `music/flash_limit.rs`.
+- **Next-color rules** use monotonic per-session hit counts per range and a beat pulse count, so
+  history pruning and pauses cannot send colors back. **Sharp ↔ Smooth** is optional (`None` keeps
+  old timing); old shapes and rules are still limited by the measured time between flashes.
+  The smoothest flash falls to about an eighth (`SMOOTHEST_BEFORE_NEXT_FLASH` in `beat_clock.rs`):
+  slower fades made the flash limiter hold back frames from 120 BPM. Heard beats and hits use the
+  shortest of the last 3 gaps, less one frame. The Test button counts as a beat, so `StylePulse`
+  counts can be ahead of the beat clock.
+  **Only my colors** blocks White and Colour of the note rules; when off, mixing uses
+  `live_scenes/color_mixing.rs::mix`, while strict colors spreads from the center to stay palette-only.
 - **Music colour reactions** apply to the palette before the style renders it, in
   `music/color_reaction.rs`. Beat colour steps use the visible pulses counted once in
   `beat_clock.rs`, never going back across prediction switches. Dark segments stay dark. Vivid and

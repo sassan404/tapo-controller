@@ -93,6 +93,12 @@ export interface LightRule {
   fade_milliseconds: number;
   bands: SpectrumBands;
   amount: number;
+  /** 0 sharp to 100 smooth. Null keeps the older rule timing. */
+  smoothness: number | null;
+  /** An older Pulse shape carried over when switching to rules. */
+  flash_shape: FlashShape | null;
+  /** Set when switching from a Pulse without any chosen timing, to keep its own fade. */
+  automatic_fade: boolean;
 }
 
 export function defaultLightRule(): LightRule {
@@ -111,6 +117,9 @@ export function defaultLightRule(): LightRule {
     fade_milliseconds: 300,
     bands: 3,
     amount: 0.7,
+    smoothness: 0,
+    flash_shape: null,
+    automatic_fade: false,
   };
 }
 
@@ -161,6 +170,8 @@ export interface MusicChoices {
   beat_line: BeatLine | null;
   /** Null keeps the ordinary pulse fade. */
   flash_shape: FlashShape | null;
+  /** 0 sharp to 100 smooth. Null keeps the older timing. */
+  smoothness: number | null;
   beats_per_flash: BeatsPerFlash;
   wave_start: WaveStart;
   wave_speed: number;
@@ -191,6 +202,7 @@ export interface MusicSettings {
   color_amount: number;
   beat_line: BeatLine | null;
   flash_shape: FlashShape | null;
+  smoothness: number | null;
   beats_per_flash: number;
   wave_start: WaveStart;
   wave_speed: number;
@@ -224,7 +236,7 @@ const DEFAULT_CHOICES: MusicChoices = {
   custom_colors: DEFAULT_PALETTE_COLORS.map(color => ({ ...color })),
   sensitivity: 50, strength: 70,
   color_reaction: 'next_color_on_beat', beats_per_color: 1, color_amount: 70,
-  beat_line: null, flash_shape: null, beats_per_flash: 1,
+  beat_line: null, flash_shape: null, smoothness: 0, beats_per_flash: 1,
   wave_start: 'center', wave_speed: 25, ripple_tail: 12, trail_sounds: 'volume',
   sparkle_count: 4, hit_threshold: 3.0, spectrum_bands: 16,
   drum_beats: false, white_flash: false, note_tint: false, strict_colors: true, rules: [], use_rules: false,
@@ -282,6 +294,13 @@ function correctedShare(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : fallback;
 }
 
+function correctedSmoothness(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(100, Math.max(0, Math.round(value)))
+    : null;
+}
+
 function correctedRuleColor(color: unknown): RuleColor {
   if (color === 'own' || color === 'white' || color === 'note_light') return color;
   if (typeof color === 'object' && color !== null && !Array.isArray(color)) {
@@ -331,6 +350,9 @@ export function correctedLightRule(value: unknown): LightRule {
     fade_milliseconds: correctedMilliseconds(fields.fade_milliseconds, 100, 2000, fallback.fade_milliseconds),
     bands: correctedSpectrumBands(fields.bands),
     amount: correctedShare(fields.amount, fallback.amount),
+    smoothness: correctedSmoothness(fields.smoothness),
+    flash_shape: correctedFlashShape(fields.flash_shape),
+    automatic_fade: fields.automatic_fade === true,
   };
 }
 
@@ -370,8 +392,12 @@ export function correctedFlashShape(shape: unknown): FlashShape | null {
 /** What was chosen last, in the Studio or with a look. */
 export function loadChoices(): MusicChoices {
   try {
-    const stored = JSON.parse(localStorage.getItem(CHOICES_KEY) ?? '{}');
+    const storedText = localStorage.getItem(CHOICES_KEY);
+    const stored = JSON.parse(storedText ?? '{}');
     const merged = { ...DEFAULT_CHOICES, ...stored };
+    const smoothness = storedText !== null && !Object.prototype.hasOwnProperty.call(stored, 'smoothness')
+      ? null
+      : correctedSmoothness(merged.smoothness);
     return {
       sourceKind: merged.sourceKind,
       microphoneId: merged.microphoneId,
@@ -385,6 +411,7 @@ export function loadChoices(): MusicChoices {
       color_amount: correctedAmount(merged.color_amount),
       beat_line: correctedBeatLine(merged.beat_line),
       flash_shape: correctedFlashShape(merged.flash_shape),
+      smoothness,
       beats_per_flash: correctedBeatsPerFlash(merged.beats_per_flash),
       wave_start: correctedWaveStart(merged.wave_start),
       wave_speed: correctedRange(merged.wave_speed, 10, 45, 25),
@@ -401,7 +428,7 @@ export function loadChoices(): MusicChoices {
       use_rules: merged.use_rules === true,
     };
   } catch {
-    return { ...DEFAULT_CHOICES, rules: [], use_rules: false, beat_line: null, flash_shape: null, beats_per_flash: 1 };
+    return { ...DEFAULT_CHOICES, rules: [], use_rules: false, beat_line: null, flash_shape: null, smoothness: 0, beats_per_flash: 1 };
   }
 }
 
@@ -415,7 +442,7 @@ export function soundSource({ sourceKind, microphoneId }: MusicChoices): SoundSo
 
 export function musicSettings({
   style, colors, custom_colors, sensitivity, strength, color_reaction, beats_per_color, color_amount,
-  beat_line, flash_shape, beats_per_flash, wave_start, wave_speed, ripple_tail, trail_sounds,
+  beat_line, flash_shape, smoothness, beats_per_flash, wave_start, wave_speed, ripple_tail, trail_sounds,
   sparkle_count, hit_threshold, spectrum_bands, drum_beats, white_flash, note_tint, strict_colors, rules, use_rules,
 }: MusicChoices): MusicSettings {
   return {
@@ -429,6 +456,7 @@ export function musicSettings({
     color_amount: color_amount / 100,
     beat_line: correctedBeatLine(beat_line),
     flash_shape: correctedFlashShape(flash_shape),
+    smoothness: correctedSmoothness(smoothness),
     beats_per_flash: correctedBeatsPerFlash(beats_per_flash),
     wave_start: correctedWaveStart(wave_start),
     wave_speed: correctedRange(wave_speed, 10, 45, 25),
@@ -468,6 +496,7 @@ export function withLook(choices: MusicChoices, { settings }: MusicLook): MusicC
     color_amount: correctedAmount(Math.round(settings.color_amount * 100)),
     beat_line: correctedBeatLine(settings.beat_line),
     flash_shape: correctedFlashShape(settings.flash_shape),
+    smoothness: correctedSmoothness(settings.smoothness),
     beats_per_flash: correctedBeatsPerFlash(settings.beats_per_flash),
     wave_start: correctedWaveStart(settings.wave_start),
     wave_speed: correctedRange(settings.wave_speed, 10, 45, 25),

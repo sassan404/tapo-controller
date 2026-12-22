@@ -1,7 +1,12 @@
+use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::note_analysis::{circle_of_fifths_target, move_hue, note_light, shortest_hue_delta};
+use crate::live_scenes::color_mixing::mix;
 use crate::segments::SegmentState;
+
+/// Below the second that hits are remembered, so that a change always finishes.
+const LONGEST_COLOR_CHANGE_SECONDS: f32 = 0.9;
 
 /// How the colors react to the music, before the style draws them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
@@ -30,6 +35,10 @@ pub struct ReactionMoment {
     pub note: Option<u8>,
     /// From -1 (cool) to 1 (warm).
     pub mood: f32,
+    /// How far the next color change has progressed. `None` keeps the instant change.
+    pub color_progress: Option<f32>,
+    /// Keep the spread of a next-color change to the selected palette.
+    pub strict_colors: bool,
 }
 
 pub fn corrected_beats_per_color(beats_per_color: u8) -> u8 {
@@ -43,7 +52,10 @@ pub fn corrected_beats_per_color(beats_per_color: u8) -> u8 {
 pub fn apply(reaction: ColorReaction, palette: &[SegmentState], moment: &ReactionMoment) -> Vec<SegmentState> {
     match reaction {
         ColorReaction::Off => palette.to_vec(),
-        ColorReaction::NextColorOnBeat => next_on_beat(palette, moment.pulse_steps),
+        ColorReaction::NextColorOnBeat => match moment.color_progress {
+            Some(progress) => next_on_beat_transition(palette, moment.pulse_steps, progress, moment.strict_colors),
+            None => next_on_beat(palette, moment.pulse_steps),
+        },
         ColorReaction::FollowTone | ColorReaction::FollowLoudness => follow(palette, moment.target, moment.amount),
         ColorReaction::NotesAsLight => notes_as_light(palette, moment.note, moment.amount),
         ColorReaction::NotesFromColors => notes_from_colors(palette, moment.note, moment.amount),
@@ -180,6 +192,53 @@ pub fn next_on_beat(palette: &[SegmentState], pulse_steps: u64) -> Vec<SegmentSt
     }
 }
 
+/// How far a color change has come. It takes up to 0.6 of the time between changes, so that it
+/// finishes before the next one, and never longer than a short time.
+pub fn color_change_progress(smoothness: u8, since: Duration, between_changes: Duration) -> f32 {
+    let longest = (0.6 * between_changes.as_secs_f32()).min(LONGEST_COLOR_CHANGE_SECONDS);
+    let duration = f32::from(smoothness.min(100)) / 100.0 * longest;
+    if duration <= f32::EPSILON { 1.0 } else { (since.as_secs_f32() / duration).min(1.0) }
+}
+
+/// Moves from the previous colors to the next colors over time. With Only my colors off it blends
+/// as light mixes; with Only my colors on the new color spreads from the center and every segment
+/// stays one of the palette colors.
+pub fn next_on_beat_transition(palette: &[SegmentState], pulse_steps: u64, progress: f32, strict_colors: bool) -> Vec<SegmentState> {
+    if pulse_steps == 0 {
+        return palette.to_vec();
+    }
+    let progress = if progress.is_finite() { progress.clamp(0.0, 1.0) } else { 1.0 };
+    if progress >= 1.0 {
+        return next_on_beat(palette, pulse_steps);
+    }
+    let previous = next_on_beat(palette, pulse_steps - 1);
+    if progress <= 0.0 {
+        return previous;
+    }
+    let next = next_on_beat(palette, pulse_steps);
+    if strict_colors {
+        let center = (palette.len().saturating_sub(1)) as f32 / 2.0;
+        let radius = progress * center.max(1.0);
+        palette.iter().enumerate().map(|(position, &original)| {
+            if original[2] == 0 {
+                original
+            } else if (position as f32 - center).abs() <= radius + 0.001 {
+                next[position]
+            } else {
+                previous[position]
+            }
+        }).collect()
+    } else {
+        palette.iter().enumerate().map(|(position, &original)| {
+            if original[2] == 0 {
+                original
+            } else {
+                mix(&[(previous[position], 1.0 - progress), (next[position], progress)])
+            }
+        }).collect()
+    }
+}
+
 /// Looks up a palette color along the strip, moving it towards one target with the amount.
 pub fn follow(palette: &[SegmentState], target: f32, amount: f32) -> Vec<SegmentState> {
     let amount = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
@@ -296,7 +355,7 @@ mod tests {
     #[test]
     fn apply_dispatches_each_reaction() {
         let palette = blocks();
-        let off = ReactionMoment { pulse_steps: 2, target: 1.0, amount: 1.0, note: Some(9), mood: 0.5 };
+        let off = ReactionMoment { pulse_steps: 2, target: 1.0, amount: 1.0, note: Some(9), mood: 0.5, color_progress: None, strict_colors: false };
         assert_eq!(apply(ColorReaction::Off, &palette, &off), palette);
         assert_eq!(apply(ColorReaction::NextColorOnBeat, &palette, &off), next_on_beat(&palette, 2));
         assert_eq!(apply(ColorReaction::FollowTone, &palette, &off), follow(&palette, 1.0, 1.0));
@@ -324,7 +383,7 @@ mod tests {
         for palette in &palette_choices {
             for reaction in reactions {
                 for amount in [0.0, 0.5, 1.0] {
-                    let moment = ReactionMoment { pulse_steps: 1, target: 0.75, amount, note: Some(0), mood: 0.75 };
+                    let moment = ReactionMoment { pulse_steps: 1, target: 0.75, amount, note: Some(0), mood: 0.75, color_progress: None, strict_colors: false };
                     let result = apply(reaction, palette, &moment);
                     for (position, &segment) in palette.iter().enumerate() {
                         if segment[2] == 0 {

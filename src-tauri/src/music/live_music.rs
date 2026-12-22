@@ -4,11 +4,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use super::beat_clock::BeatClock;
-pub use super::beat_clock::FlashShape;
+use super::beat_clock::{shortest_recent_gap, BeatClock};
+pub use super::beat_clock::{FlashShape, FlashStyle};
 pub use super::beat_detection::BeatLine;
 use super::color_reaction::{
-    apply as apply_reaction, corrected_beats_per_color, follow_mood_in_palette, notes_as_light,
+    apply as apply_reaction, color_change_progress, corrected_beats_per_color, follow_mood_in_palette, notes_as_light,
     notes_as_light_in_palette, ColorReaction, ReactionMoment,
 };
 use super::color_sets::{corrected_custom_colors, CUSTOM_COLORS, RANDOM_COLORS};
@@ -79,6 +79,9 @@ pub struct MusicSettings {
     /// `None` keeps the ordinary pulse fade.
     #[serde(default)]
     pub flash_shape: Option<FlashShape>,
+    /// From 0 sharp to 100 smooth. `None` keeps the older timing.
+    #[serde(default)]
+    pub smoothness: Option<u8>,
     /// 1, 2 or 4 beats between flashes, for Pulse.
     #[serde(default = "default_beats_per_flash")]
     pub beats_per_flash: u8,
@@ -132,6 +135,7 @@ impl MusicSettings {
             color_amount: finite(self.color_amount, 0.7),
             beat_line: self.beat_line.map(BeatLine::corrected),
             flash_shape: self.flash_shape.map(FlashShape::corrected),
+            smoothness: self.smoothness.map(|smoothness| smoothness.min(100)),
             beats_per_flash: match self.beats_per_flash {
                 1 | 2 | 4 => self.beats_per_flash,
                 _ => 1,
@@ -186,6 +190,11 @@ pub struct MusicSource {
     tone_target: f32,
     loudness_target: f32,
     last_hit_counts: [u64; 3],
+    next_color_pulses: u64,
+    next_color_hits: [u64; 3],
+    last_hit_times: [Option<std::time::Instant>; 3],
+    hit_gaps: [VecDeque<Duration>; 3],
+    hit_intervals: [Option<Duration>; 3],
     style_pulses: VecDeque<StylePulse>,
     style_hits: VecDeque<StyleHit>,
     trails: [TrailHistory; 8],
@@ -251,6 +260,11 @@ impl MusicSource {
             tone_target: 0.0,
             loudness_target: 0.0,
             last_hit_counts: [0; 3],
+            next_color_pulses: 0,
+            next_color_hits: [0; 3],
+            last_hit_times: [None; 3],
+            hit_gaps: Default::default(),
+            hit_intervals: [None; 3],
             style_pulses: VecDeque::new(),
             style_hits: VecDeque::new(),
             trails: Default::default(),
@@ -272,8 +286,8 @@ impl MusicSource {
             match rule.sound {
                 RuleSound::Beat => {
                     let every = u64::from(rule.every_beats.max(1));
-                    let highest = self.style_pulses.iter().map(|pulse| pulse.pulse_count).max().unwrap_or(0);
-                    let pulse_count = ((highest / every) + 1) * every;
+                    let pulse_count = ((self.next_color_pulses / every) + 1) * every;
+                    self.next_color_pulses = pulse_count;
                     self.style_pulses.push_back(StylePulse { started_at: until, pulse_count });
                 }
                 RuleSound::BassHit | RuleSound::MiddleHit | RuleSound::HighHit => {
@@ -282,6 +296,11 @@ impl MusicSource {
                         RuleSound::MiddleHit => HitRange::Middle,
                         _ => HitRange::High,
                     };
+                    match range {
+                        HitRange::Bass => self.next_color_hits[0] += 1,
+                        HitRange::Middle => self.next_color_hits[1] += 1,
+                        HitRange::High => self.next_color_hits[2] += 1,
+                    }
                     let seed = self.style_hits.iter().map(|hit| hit.seed).max().unwrap_or(0) + 1;
                     self.style_hits.push_back(StyleHit { started_at: until, range, seed });
                 }
@@ -348,8 +367,18 @@ impl MusicSource {
         let hit_ranges = [HitRange::Bass, HitRange::Middle, HitRange::High];
         for (band, hit) in sound.hits.iter().enumerate() {
             if hears_music && hit.count > self.last_hit_counts[band] && hit.last_at.is_some() {
+                // The time between the hits as they were heard, as frames would round it
+                if let (Some(heard_at), Some(last)) = (hit.last_at, self.last_hit_times[band]) {
+                    let new_hits = u32::try_from(hit.count - self.last_hit_counts[band]).unwrap_or(1).max(1);
+                    let gap = heard_at.saturating_duration_since(last) / new_hits;
+                    if gap > Duration::ZERO && gap <= Duration::from_secs(10) {
+                        self.hit_intervals[band] = Some(shortest_recent_gap(&mut self.hit_gaps[band], gap));
+                    }
+                }
+                self.last_hit_times[band] = hit.last_at;
                 let first_new = (self.last_hit_counts[band] + 1).max(hit.count.saturating_sub(7));
                 for count in first_new..=hit.count {
+                    self.next_color_hits[band] += 1;
                     self.style_hits.push_back(StyleHit { started_at: until, range: hit_ranges[band], seed: count });
                 }
             }
@@ -401,10 +430,13 @@ impl MusicSource {
         } else {
             beats_per_color
         };
-        let flash_shape = if !uses_rules && settings.style == MusicStyle::Pulse {
-            settings.flash_shape.map(FlashShape::corrected)
+        let flash_style = if !uses_rules && settings.style == MusicStyle::Pulse {
+            match settings.smoothness {
+                Some(smoothness) => FlashStyle::Smooth(smoothness),
+                None => FlashStyle::Legacy(settings.flash_shape.map(FlashShape::corrected)),
+            }
         } else {
-            None
+            FlashStyle::Legacy(None)
         };
         let color_amount = settings.color_amount;
         let reaction_target = match reaction {
@@ -427,23 +459,44 @@ impl MusicSource {
         let sound_trail_slices: [&[TrailSample]; 8] = std::array::from_fn(|index| sound_trail_samples[index].as_slice());
         let trail_samples: Vec<TrailSample> = sound_trail_samples[selected_trail].clone();
         let hits: Vec<StyleHit> = self.style_hits.iter().copied().collect();
+        let hit_counts = self.next_color_hits;
+        let hit_intervals = self.hit_intervals;
+        let mut next_color_pulses = self.next_color_pulses;
         let white_flash = settings.white_flash && !settings.strict_colors;
         let note_tint = settings.note_tint && !settings.strict_colors;
         let colors = keep_short_flashes(from, until, |moment| {
-            let (pulse, beat_count, new_pulse) = clock.flash_and_count_with_start(moment, tempo, beats_per_flash as u32, flash_shape);
+            let (pulse, beat_count, new_pulse) = clock.flash_and_count_with_style(moment, tempo, beats_per_flash as u32, flash_style);
             if let Some(new_pulse) = new_pulse {
+                next_color_pulses += 1;
                 let started_at = if new_pulse.started_at < from { until } else { new_pulse.started_at };
-                pulses.push(StylePulse { started_at, pulse_count: new_pulse.pulse_count });
+                // The Test button also counts as a beat, so this can be ahead of the clock
+                pulses.push(StylePulse { started_at, pulse_count: next_color_pulses });
             }
+            let pulse_interval = clock.pulse_interval();
+            let color_steps = beat_count / color_beats;
+            let color_progress = settings.smoothness
+                .filter(|_| reaction == ColorReaction::NextColorOnBeat)
+                .map(|smoothness| {
+                    let counted_ahead = next_color_pulses.saturating_sub(beat_count);
+                    let change = pulses.iter().rev()
+                        .find(|pulse| pulse.pulse_count == color_steps * color_beats + counted_ahead);
+                    let interval = pulse_interval.unwrap_or(Duration::from_millis(500)) * color_beats as u32;
+                    // A change that is no longer remembered finished long ago
+                    change.map_or(1.0, |pulse| {
+                        color_change_progress(smoothness, moment.saturating_duration_since(pulse.started_at), interval)
+                    })
+                });
             let reacted = match (reaction, note_tint) {
                 (ColorReaction::NotesAsLight, false) => notes_as_light_in_palette(palette, sound.note, color_amount * presence),
                 (ColorReaction::FollowMood, _) => follow_mood_in_palette(palette, sound.mood, color_amount * presence),
                 _ => apply_reaction(reaction, palette, &ReactionMoment {
-                    pulse_steps: beat_count / color_beats,
+                    pulse_steps: color_steps,
                     target: reaction_target,
                     amount: color_amount * presence,
                     note: sound.note,
                     mood: sound.mood,
+                    color_progress,
+                    strict_colors: settings.strict_colors,
                 }),
             };
             let reacted = if note_tint && reaction != ColorReaction::NotesAsLight {
@@ -465,13 +518,19 @@ impl MusicSource {
                 trail_samples: &trail_samples,
                 sparkle_count: settings.sparkle_count,
                 beats_per_color: settings.beats_per_color,
+                smoothness: settings.smoothness,
+                pulse_interval,
+                automatic_fade: clock.automatic_fade(),
+                hit_intervals,
                 pulses: &pulses,
                 hits: &hits,
+                pulse_count: next_color_pulses,
+                hit_counts,
                 pulse,
                 presence,
                 strength: settings.strength,
                 white_flash,
-                note_tint,
+                strict_colors: settings.strict_colors,
                 drift: drift_at_until - drift_speed * seconds_before_until,
                 tone: shown_tone,
                 note: sound.note,
@@ -490,6 +549,7 @@ impl MusicSource {
             pulses.remove(0);
         }
         self.style_pulses = pulses.into();
+        self.next_color_pulses = next_color_pulses;
         self.drift = drift_at_until % palette.len().max(1) as f32;
         Frame::still(colors)
     }
@@ -553,6 +613,7 @@ mod tests {
             color_amount: 0.7,
             beat_line: None,
             flash_shape: None,
+            smoothness: None,
             beats_per_flash: 1,
             wave_start: WaveStart::Center,
             wave_speed: 25,
@@ -638,6 +699,11 @@ mod tests {
                 tone_target: 0.0,
                 loudness_target: 0.0,
                 last_hit_counts: [0; 3],
+                next_color_pulses: 0,
+                next_color_hits: [0; 3],
+                last_hit_times: [None; 3],
+                hit_gaps: Default::default(),
+                hit_intervals: [None; 3],
                 style_pulses: VecDeque::new(),
                 style_hits: VecDeque::new(),
                 trails: Default::default(),
@@ -1137,6 +1203,99 @@ mod tests {
         assert_eq!(plain, every_four, "a style other than Pulse should ignore beats per flash");
     }
 
+    fn four_colors() -> Vec<SegmentState> {
+        let colors = [[0, 100, 100, 0], [90, 100, 100, 0], [180, 100, 100, 0], [270, 100, 100, 0]];
+        (0..50).map(|position| colors[position * colors.len() / 50]).collect()
+    }
+
+    fn color_change_sequence(frames: &[Frame]) -> Vec<u16> {
+        let mut changes = Vec::new();
+        let mut previous = frames.first().map_or(0, |frame| frame.segments[0][0]);
+        for frame in &frames[1..] {
+            let hue = frame.segments[0][0];
+            if hue != previous {
+                changes.push(hue);
+                previous = hue;
+            }
+        }
+        changes
+    }
+
+    #[test]
+    fn next_color_rules_step_through_all_four_colors_for_every_hit_range() {
+        for (gap_seconds, duration_seconds) in [(0.5, 4.0), (1.5, 8.0)] {
+            for range_index in 0..3 {
+                let rule_sound = [RuleSound::BassHit, RuleSound::MiddleHit, RuleSound::HighHit][range_index];
+                let mut strict = settings(MusicStyle::Pulse);
+                strict.strength = 0.0;
+                strict.rules = Some(vec![LightRule {
+                    sound: rule_sound,
+                    effect: RuleEffect::NextColor,
+                    ..LightRule::default()
+                }]);
+                let frame_count = (duration_seconds * 1000.0 / FRAME.as_millis() as f64) as usize;
+                let frames = frames_for(strict, &four_colors(), &SoundSource::ThisComputer, frame_count, |seconds, start| {
+                    let count = (seconds / gap_seconds) as u64;
+                    let mut hits = [SoundHit::default(); 3];
+                    hits[range_index] = SoundHit {
+                        count,
+                        last_at: (count > 0).then(|| start + Duration::from_secs_f64(count as f64 * gap_seconds)),
+                    };
+                    LiveSound {
+                        levels: SoundLevels { volume: 0.8, bass: 0.8, middle: 0.8, high: 0.8 },
+                        hits,
+                        silent: false,
+                        above_noise: 8.0,
+                        ..Default::default()
+                    }
+                });
+                let sequence = color_change_sequence(&frames);
+                let expected: Vec<u16> = (0..sequence.len()).map(|step| ((step + 1) % 4 * 90) as u16).collect();
+                assert!(sequence.len() >= 4, "{rule_sound:?} every {gap_seconds}s only changed {} times", sequence.len());
+                assert_eq!(sequence, expected, "{rule_sound:?} every {gap_seconds}s went backwards");
+            }
+        }
+    }
+
+    #[test]
+    fn a_break_longer_than_eight_seconds_does_not_reset_the_next_color_beat_rule() {
+        let mut strict = settings(MusicStyle::Pulse);
+        strict.strength = 0.0;
+        strict.rules = Some(vec![LightRule {
+            sound: RuleSound::Beat,
+            effect: RuleEffect::NextColor,
+            ..LightRule::default()
+        }]);
+        let beat_state = |seconds: f64| -> (u64, Option<f64>) {
+            let mut count = 0u64;
+            let mut last = None;
+            let mut at = 0.5;
+            while at <= seconds + 1e-9 {
+                if at < 5.5 || at >= 16.0 {
+                    count += 1;
+                    last = Some(at);
+                }
+                at += 0.5;
+            }
+            (count, last)
+        };
+        let frame_count = (15_000.0 / FRAME.as_millis() as f64) as usize;
+        let frames = frames_for(strict, &four_colors(), &SoundSource::ThisComputer, frame_count, |seconds, start| {
+            let (beat_count, last) = beat_state(seconds);
+            LiveSound {
+                levels: SoundLevels { volume: 0.8, bass: 0.8, middle: 0.8, high: 0.8 },
+                silent: false,
+                above_noise: 8.0,
+                beat_count,
+                last_beat_at: last.map(|at| start + Duration::from_secs_f64(at)),
+                ..Default::default()
+            }
+        });
+        // Ten beats at 120 BPM leave the palette two colors forward, and the music then pauses.
+        let hue = frames.last().unwrap().segments[0][0];
+        assert_eq!(hue, 180, "the color jumped back during the break");
+    }
+
     #[test]
     fn pulse_colors_change_together_with_every_second_or_fourth_beat() {
         for beats_per_flash in [2u8, 4] {
@@ -1161,8 +1320,104 @@ mod tests {
         }
     }
 
+    fn steady_tempo_music(seconds: f64, start: std::time::Instant, bpm: f64) -> LiveSound {
+        let period = 60.0 / bpm;
+        let beat_count = (seconds / period) as u64;
+        LiveSound {
+            levels: SoundLevels { volume: 0.8, bass: 0.8, middle: 0.7, high: 0.6 },
+            silent: false,
+            above_noise: 8.0,
+            beat_count,
+            last_beat_at: Some(start + Duration::from_secs_f64(beat_count as f64 * period)),
+            tempo: Some(Tempo { beats_per_minute: bpm as f32, steady: true }),
+            ..Default::default()
+        }
+    }
+
+    fn checked_flashes(
+        bpm: f64,
+        beats_per_flash: u8,
+        describe: &str,
+        settings: MusicSettings,
+    ) -> f32 {
+        let frame_count = (11_000.0 / FRAME.as_millis() as f64) as usize;
+        let frames = frames_for(settings, &vec![[0, 100, 100, 0]; 50], &SoundSource::ThisComputer, frame_count, |seconds, start| {
+            steady_tempo_music(seconds, start, bpm)
+        });
+        let period = 60.0 / bpm;
+        let flash_interval = period * f64::from(beats_per_flash);
+        let mut flash_time = flash_interval;
+        let mut checked = 0;
+        let mut tail_sum = 0.0f32;
+        while flash_time < 10.0 {
+            if flash_time >= 6.0 {
+                let window_end = flash_time + flash_interval - 1e-6;
+                let mut peak_index = None;
+                let mut peak_brightness = 0u16;
+                for (index, frame) in frames.iter().enumerate() {
+                    let time = (index + 1) as f64 * FRAME.as_secs_f64();
+                    if time >= flash_time - 1e-6 && time < window_end && frame.segments[0][2] > peak_brightness {
+                        peak_brightness = frame.segments[0][2];
+                        peak_index = Some(index);
+                    }
+                }
+                let peak_index = peak_index.unwrap_or_else(|| panic!("{describe}: no frame after a flash"));
+                let peak_time = (peak_index + 1) as f64 * FRAME.as_secs_f64();
+                assert!(peak_time - flash_time <= 0.133, "{describe}: peak came {:.0} ms after the beat", (peak_time - flash_time) * 1000.0);
+                assert!(peak_brightness > 40, "{describe}: peak brightness was only {peak_brightness}");
+                let mut lowest_between = u16::MAX;
+                for (index, frame) in frames.iter().enumerate() {
+                    let time = (index + 1) as f64 * FRAME.as_secs_f64();
+                    if time > peak_time && time < window_end {
+                        lowest_between = lowest_between.min(frame.segments[0][2]);
+                        tail_sum += f32::from(frame.segments[0][2]);
+                    }
+                }
+                assert!(lowest_between != u16::MAX, "{describe}: no frame between flashes");
+                assert!(lowest_between <= 50, "{describe}: only dimmed to {lowest_between} between flashes");
+                checked += 1;
+            }
+            flash_time += flash_interval;
+        }
+        assert!(checked > 0, "{describe}: no steady flashes checked");
+        tail_sum
+    }
+
     #[test]
-    fn a_custom_flash_shape_rises_holds_and_fades_in_pulse() {
+    fn sharp_middle_and_smooth_pulses_fall_low_and_peak_on_time_at_every_tempo_and_interval() {
+        for bpm in [90.0, 120.0, 160.0] {
+            for beats_per_flash in [1u8, 2, 4] {
+                let mut tails = Vec::new();
+                for smoothness in [0u8, 50, 100] {
+                    let mut pulse = settings(MusicStyle::Pulse);
+                    pulse.strength = 1.0;
+                    pulse.beats_per_flash = beats_per_flash;
+                    pulse.smoothness = Some(smoothness);
+                    let describe = format!("{bpm} BPM, every {beats_per_flash}, smoothness {smoothness}");
+                    tails.push(checked_flashes(bpm, beats_per_flash, &describe, pulse));
+                }
+                assert!(tails[2] > tails[0] + 1.0, "{bpm} BPM, every {beats_per_flash}: smooth {tails:?} was not slower than sharp");
+                assert!(tails[1] >= tails[0] - 0.5, "{bpm} BPM, every {beats_per_flash}: middle {tails:?} fell before sharp");
+            }
+        }
+    }
+
+    #[test]
+    fn old_hold_fade_and_rise_shapes_still_flash_and_follow_the_time_between_flashes() {
+        for (name, flash_shape) in [
+            ("Hold 500", FlashShape { rise_milliseconds: 0, hold_milliseconds: 500, fade_milliseconds: 300 }),
+            ("Fade 2000", FlashShape { rise_milliseconds: 0, hold_milliseconds: 100, fade_milliseconds: 2000 }),
+            ("Rise 500", FlashShape { rise_milliseconds: 500, hold_milliseconds: 100, fade_milliseconds: 300 }),
+        ] {
+            let mut pulse = settings(MusicStyle::Pulse);
+            pulse.strength = 1.0;
+            pulse.flash_shape = Some(flash_shape);
+            checked_flashes(120.0, 1, name, pulse);
+        }
+    }
+
+    #[test]
+    fn a_custom_flash_shape_peaks_on_the_beat_and_fades_within_the_interval() {
         let mut shaped = pulse_settings();
         shaped.strength = 1.0;
         shaped.flash_shape = Some(FlashShape { rise_milliseconds: 200, hold_milliseconds: 200, fade_milliseconds: 500 });
@@ -1188,12 +1443,13 @@ mod tests {
             from = until;
             brightness
         };
-        let calm = brightness_at(0);
-        let holding = brightness_at(300);
-        let fading = brightness_at(600);
-        let late = brightness_at(1200);
-        assert!(calm < holding && holding > fading && fading > late, "shape brightness calm {calm}, hold {holding}, fade {fading}, late {late}");
-        assert!(holding > 95 && late < 30, "hold {holding}, late {late}");
+        let peak = brightness_at(0);
+        let holding = brightness_at(130);
+        let fading = brightness_at(300);
+        let late = brightness_at(500);
+        assert!(peak > 95, "the shape did not peak on the beat: {peak}");
+        assert!(holding >= fading && fading > late, "shape brightness peak {peak}, hold {holding}, fade {fading}, late {late}");
+        assert!(late < 30, "late {late}");
     }
 
     #[test]
@@ -1251,6 +1507,123 @@ mod tests {
             tempo: (seconds > 4.0).then_some(Tempo { beats_per_minute: 120.0, steady: true }),
             tone: 0.65,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn testing_a_next_color_rule_moves_one_color_forward_for_hits_and_beats() {
+        let palette = four_colors();
+        let quiet = LiveSound { levels: SoundLevels::default(), silent: false, above_noise: 8.0, ..Default::default() };
+        for sound in [RuleSound::Beat, RuleSound::BassHit] {
+            let mut tested = settings(MusicStyle::Pulse);
+            tested.strength = 0.0;
+            tested.rules = Some(vec![LightRule {
+                sound,
+                effect: RuleEffect::NextColor,
+                ..LightRule::default()
+            }]);
+            let mut source = MusicSource::new_for_test();
+            let start = Instant::now();
+            let mut from = start;
+            for number in 1..=6 {
+                let until = start + FRAME * number;
+                source.frame_from(&quiet, &tested, &palette, &SoundSource::ThisComputer, from, until);
+                from = until;
+            }
+            assert_eq!(source.frame_from(&quiet, &tested, &palette, &SoundSource::ThisComputer, from, from + FRAME).segments[0][0], 0);
+            from += FRAME;
+            for step in 1..=4u16 {
+                source.pending_test_rule = Some(0);
+                let until = from + FRAME;
+                let frame = source.frame_from(&quiet, &tested, &palette, &SoundSource::ThisComputer, from, until);
+                from = until;
+                assert_eq!(frame.segments[0][0], (step * 90) % 360, "{sound:?} Test step {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_flash_limit_holds_with_the_new_smooth_timing() {
+        let solid = strip_data(true, 0, Value::Null, Value::Null);
+        let vivid = color_palette("vivid", 50, &solid, &[]).unwrap();
+        let color_changes = [(ColorReaction::Off, false), (ColorReaction::NextColorOnBeat, false), (ColorReaction::NextColorOnBeat, true)];
+        for (bpm, smoothness, (color_reaction, strict_colors)) in [90.0, 120.0, 140.0, 160.0].into_iter()
+            .flat_map(|bpm| [0u8, 25, 50, 75, 100].map(|smoothness| (bpm, smoothness)))
+            .flat_map(|(bpm, smoothness)| color_changes.map(|change| (bpm, smoothness, change))) {
+            let mut strong = settings(MusicStyle::Pulse);
+            strong.colors = "vivid".to_string();
+            strong.strength = 1.0;
+            strong.smoothness = Some(smoothness);
+            strong.color_reaction = color_reaction;
+            strong.strict_colors = strict_colors;
+            let frame_count = 20_000 / FRAME.as_millis() as usize;
+            let frames = frames_for(strong, &vivid, &SoundSource::ThisComputer, frame_count, |seconds, start| {
+                let beat_count = (seconds * (bpm / 60.0) - 0.1).max(0.0) as u64;
+                LiveSound {
+                    levels: SoundLevels { volume: 0.8, bass: 0.8, middle: 0.7, high: 0.6 },
+                    silent: false,
+                    above_noise: 8.0,
+                    beat_count,
+                    last_beat_at: Some(start + Duration::from_secs_f64(beat_count as f64 * 60.0 / bpm)),
+                    tempo: (seconds > 2.0).then_some(Tempo { beats_per_minute: bpm as f32, steady: true }),
+                    ..Default::default()
+                }
+            });
+            let start = Instant::now();
+            let mut limiter = FlashLimiter::default();
+            let limited: Vec<(Instant, Vec<SegmentState>)> = frames.into_iter().enumerate()
+                .map(|(number, frame)| {
+                    let time = start + FRAME * (number + 1) as u32;
+                    let mut segments = frame.segments;
+                    limiter.limit(&mut segments, time);
+                    (time, segments)
+                })
+                .collect();
+            let flashes = large_flashes_per_second(&limited);
+            assert!(flashes <= 3.0, "{bpm} BPM, smoothness {smoothness}, {color_reaction:?}, only my colors {strict_colors}: {flashes} large flashes per second");
+        }
+    }
+
+    #[test]
+    fn converting_pulse_to_rules_keeps_smoothness_and_legacy_flash_shapes() {
+        let solid = strip_data(true, 0, Value::Null, Value::Null);
+        let vivid = color_palette("vivid", 50, &solid, &[]).unwrap();
+        let frame_count = 5_000 / FRAME.as_millis() as usize;
+        let compare = |original: MusicSettings, label: &str| {
+            let converted_rules = rules_from_style(&original).rules;
+            let mut converted = original.clone();
+            converted.rules = Some(converted_rules.clone());
+            let (start, standard_start) = (Instant::now(), std::time::Instant::now());
+            let original_frames = frames_from(original, &vivid, &SoundSource::ThisComputer, frame_count, start, standard_start, rich_music);
+            let converted_frames = frames_from(converted, &vivid, &SoundSource::ThisComputer, frame_count, start, standard_start, rich_music);
+            let mut largest = 0i32;
+            for (first, second) in original_frames.iter().zip(&converted_frames) {
+                for (one, two) in first.segments.iter().zip(&second.segments) {
+                    largest = largest.max((i32::from(one[2]) - i32::from(two[2])).abs());
+                }
+            }
+            assert!(largest <= 20, "{label}: Pulse and its rules differed by {largest}");
+            converted_rules
+        };
+        for smoothness in [0u8, 50, 100] {
+            let mut original = settings(MusicStyle::Pulse);
+            original.colors = "vivid".to_string();
+            original.strength = 1.0;
+            original.smoothness = Some(smoothness);
+            let rules = compare(original, &format!("smoothness {smoothness}"));
+            assert_eq!(rules[0].smoothness, Some(smoothness), "the Flash rule lost the smoothness");
+        }
+        for (name, flash_shape) in [
+            ("Hold 500", FlashShape { rise_milliseconds: 0, hold_milliseconds: 500, fade_milliseconds: 300 }),
+            ("Fade 2000", FlashShape { rise_milliseconds: 0, hold_milliseconds: 100, fade_milliseconds: 2000 }),
+            ("Rise 500", FlashShape { rise_milliseconds: 500, hold_milliseconds: 100, fade_milliseconds: 300 }),
+        ] {
+            let mut original = settings(MusicStyle::Pulse);
+            original.colors = "vivid".to_string();
+            original.strength = 1.0;
+            original.flash_shape = Some(flash_shape);
+            let rules = compare(original, name);
+            assert_eq!(rules[0].flash_shape, Some(flash_shape), "{name}: the Flash rule lost the old shape");
         }
     }
 
@@ -1392,6 +1765,80 @@ mod tests {
     }
 
     #[test]
+    fn next_color_on_the_beat_blends_or_spreads_only_with_palette_colors() {
+        let palette: Vec<SegmentState> = (0..50)
+            .map(|position| if position < 25 { [0, 100, 100, 0] } else { [240, 100, 100, 0] })
+            .collect();
+        let red = [0, 100, 100, 0];
+        let blue = [240, 100, 100, 0];
+        let pattern = |frame: &Frame, first: SegmentState, second: SegmentState| {
+            frame.segments.iter().enumerate().all(|(position, segment)| *segment == if position < 25 { first } else { second })
+        };
+        let tick = |strict_colors: bool| {
+            let mut with_reaction = settings(MusicStyle::Pulse);
+            with_reaction.strength = 0.0;
+            with_reaction.color_reaction = ColorReaction::NextColorOnBeat;
+            with_reaction.smoothness = Some(100);
+            with_reaction.strict_colors = strict_colors;
+            let frame_count = (6_000.0 / FRAME.as_millis() as f64) as usize;
+            frames_for(with_reaction, &palette, &SoundSource::ThisComputer, frame_count, |seconds, start| {
+                steady_tempo_music(seconds, start, 120.0)
+            })
+        };
+        let blending = tick(false);
+        let blended_frame = blending[30..].iter().any(|frame| {
+            frame.segments.iter().any(|segment| segment[0] != 0 && segment[0] != 240)
+        });
+        assert!(blended_frame, "Only my colors off never blended the old and new colors");
+
+        let spreading = tick(true);
+        let palette_only = spreading.iter().all(|frame| {
+            frame.segments.iter().all(|segment| {
+                (segment[0] == 0 || segment[0] == 240) && segment[1] == 100
+            })
+        });
+        assert!(palette_only, "Only my colors on showed a mixed color");
+        assert!(spreading[40..].iter().any(|frame| !pattern(frame, red, blue) && !pattern(frame, blue, red)),
+            "Only my colors on jumped straight to one color instead of spreading from the center");
+    }
+
+    #[test]
+    fn white_and_note_rules_work_without_the_extras_and_respect_only_my_colors() {
+        let palette = vec![[0, 100, 100, 0]; 50];
+        let steady = |_seconds: f64, _: std::time::Instant| LiveSound {
+            levels: SoundLevels { volume: 1.0, ..Default::default() },
+            silent: false,
+            above_noise: 8.0,
+            note: Some(9),
+            ..Default::default()
+        };
+        for (color, expected) in [
+            (RuleColor::White, [0, 0, 100]),
+            (RuleColor::NoteLight, {
+                let light = crate::music::note_analysis::note_light(9);
+                [light.hue, light.saturation, 100]
+            }),
+        ] {
+            let mut with_rule = settings(MusicStyle::Level);
+            with_rule.strength = 0.0;
+            with_rule.white_flash = false;
+            with_rule.note_tint = false;
+            with_rule.rules = Some(vec![LightRule {
+                sound: RuleSound::Volume,
+                effect: RuleEffect::Glow,
+                color,
+                ..LightRule::default()
+            }]);
+            let frame = frames_for(with_rule.clone(), &palette, &SoundSource::ThisComputer, 10, steady).pop().unwrap();
+            assert_eq!(frame.segments[0][..2], expected[..2], "the rule waited for an Extras button");
+            assert!(frame.segments[0][2] > 80, "the rule did not light: {:?}", frame.segments[0]);
+            with_rule.strict_colors = true;
+            let strict_frame = frames_for(with_rule, &palette, &SoundSource::ThisComputer, 10, steady).pop().unwrap();
+            assert_eq!(strict_frame.segments[0][..2], palette[0][..2], "Only my colors did not block the rule color");
+        }
+    }
+
+    #[test]
     fn live_note_and_mood_reactions_follow_the_heard_sound() {
         let palette = vec![[0, 100, 100, 0]; 50];
         let steady = |_seconds: f64, _: std::time::Instant| {
@@ -1431,5 +1878,142 @@ mod tests {
         strict_settings.strict_colors = true;
         let frame = frames_for(strict_settings, &palette, &SoundSource::ThisComputer, 20, steady).pop().unwrap();
         assert!(frame.segments.iter().all(|segment| segment[0] == 0 && segment[1] == 100), "Only my colors overrides white flash and note tint");
+    }
+
+    #[test]
+    fn the_slider_clearly_changes_the_fade_and_uses_the_longer_time_of_every_fourth_beat() {
+        let red = vec![[0, 100, 100, 0]; 50];
+        // The average brightness once steady, at a tempo whose beats fall everywhere between frames
+        let average = |smoothness: u8, beats_per_flash: u8| {
+            let mut pulse = settings(MusicStyle::Pulse);
+            pulse.strength = 1.0;
+            pulse.smoothness = Some(smoothness);
+            pulse.beats_per_flash = beats_per_flash;
+            let frames = frames_for(pulse, &red, &SoundSource::ThisComputer, 250, |seconds, start| steady_tempo_music(seconds, start, 117.3));
+            frames[50..].iter().map(|frame| f32::from(frame.segments[0][2])).sum::<f32>() / 200.0
+        };
+        for beats_per_flash in [1u8, 2, 4] {
+            let (sharp, middle, smooth) = (average(0, beats_per_flash), average(50, beats_per_flash), average(100, beats_per_flash));
+            assert!(sharp + 3.0 < middle && middle + 3.0 < smooth,
+                "every {beats_per_flash}: sharp {sharp}, middle {middle} and smooth {smooth} look alike");
+        }
+    }
+
+    #[test]
+    fn a_smooth_flash_still_falls_to_half_when_heard_beats_return_after_a_gap() {
+        let beats = [0.5, 1.0, 1.5, 2.0, 5.0, 5.5, 6.0, 6.5];
+        for as_rule in [false, true] {
+            let mut pulse = settings(MusicStyle::Pulse);
+            pulse.strength = 1.0;
+            pulse.smoothness = Some(100);
+            if as_rule {
+                pulse.rules = Some(rules_from_style(&pulse).rules);
+            }
+            let frames = frames_for(pulse, &vec![[0, 100, 100, 0]; 50], &SoundSource::ThisComputer, 50, |seconds, start| {
+                let heard = beats.iter().filter(|&&beat| beat <= seconds).count();
+                LiveSound {
+                    levels: SoundLevels { volume: 0.8, bass: 0.8, middle: 0.7, high: 0.6 },
+                    silent: false,
+                    above_noise: 8.0,
+                    beat_count: heard as u64,
+                    last_beat_at: heard.checked_sub(1).map(|last| start + Duration::from_secs_f64(beats[last])),
+                    ..Default::default()
+                }
+            });
+            for pair in beats[4..].windows(2) {
+                let lowest = frames.iter().enumerate()
+                    .filter(|(index, _)| (pair[0]..pair[1]).contains(&((index + 1) as f64 * FRAME.as_secs_f64())))
+                    .map(|(_, frame)| frame.segments[0][2]).min().unwrap();
+                assert!(lowest <= 50, "rules {as_rule}: only dimmed to {lowest} after the beat at {}", pair[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn testing_a_rule_does_not_make_later_smooth_color_changes_jump() {
+        let mut tested = settings(MusicStyle::Pulse);
+        tested.strength = 0.0;
+        tested.rules = Some(vec![
+            LightRule { sound: RuleSound::Beat, effect: RuleEffect::Flash, ..LightRule::default() },
+            LightRule { sound: RuleSound::Beat, effect: RuleEffect::NextColor, every_beats: 2, smoothness: Some(100), ..LightRule::default() },
+        ]);
+        let mut source = MusicSource::new_for_test();
+        let (start, standard_start) = (Instant::now(), std::time::Instant::now());
+        let mut from = start;
+        let mut hues = Vec::new();
+        for number in 1..=100u32 {
+            if number == 40 {
+                source.pending_test_rule = Some(0);
+            }
+            let until = start + FRAME * number;
+            let sound = steady_tempo_music((until - start).as_secs_f64(), standard_start, 120.0);
+            let frame = source.frame_from(&sound, &tested, &blocks(), &SoundSource::ThisComputer, from, until);
+            from = until;
+            if number > 50 {
+                hues.push(frame.segments[0][0]);
+            }
+        }
+        // A change every second takes 600 of the 1000 milliseconds, so about 4 of its 8 frames are mixed
+        let mixed = hues.iter().filter(|hue| ![0, 240].contains(*hue)).count();
+        assert!(mixed >= 18, "only {mixed} mixed frames, so the colors jumped after Test: {hues:?}");
+        assert!(hues.contains(&0) && hues.contains(&240), "the colors never finished changing: {hues:?}");
+    }
+
+    #[test]
+    fn a_smooth_color_change_on_slow_hits_is_short_and_finishes() {
+        let mut slow = settings(MusicStyle::Pulse);
+        slow.strength = 0.0;
+        slow.rules = Some(vec![LightRule { sound: RuleSound::BassHit, effect: RuleEffect::NextColor, smoothness: Some(100), ..LightRule::default() }]);
+        let frames = frames_for(slow, &blocks(), &SoundSource::ThisComputer, 130, |seconds, start| {
+            let count = (seconds / 5.0) as u64;
+            LiveSound {
+                levels: SoundLevels { volume: 0.8, bass: 0.8, middle: 0.8, high: 0.8 },
+                hits: [SoundHit { count, last_at: (count > 0).then(|| start + Duration::from_secs(count * 5)) }, SoundHit::default(), SoundHit::default()],
+                silent: false,
+                above_noise: 8.0,
+                ..Default::default()
+            }
+        });
+        // The change to blue at 15 seconds, when the time between hits is known
+        let hues: Vec<u16> = frames[115..].iter().map(|frame| frame.segments[0][0]).collect();
+        let mixed: Vec<u16> = hues.iter().copied().filter(|hue| ![0, 240].contains(hue)).collect();
+        assert!((3..=7).contains(&mixed.len()), "the change was not short and smooth: {hues:?}");
+        assert!((240..=290).contains(mixed.last().unwrap()), "the change was cut off: {hues:?}");
+        assert_eq!(hues.last(), Some(&240));
+    }
+
+    #[test]
+    fn pulse_and_its_rules_show_the_same_colors_and_brightness_for_every_timing() {
+        let shape = |rise_milliseconds, hold_milliseconds, fade_milliseconds| Some(FlashShape { rise_milliseconds, hold_milliseconds, fade_milliseconds });
+        let timings = [
+            (Some(0), None), (Some(50), None), (Some(100), None),
+            (None, None), (None, shape(0, 500, 300)), (None, shape(0, 100, 2000)), (None, shape(500, 100, 300)),
+        ];
+        for (smoothness, flash_shape) in timings {
+            for white_flash in [false, true] {
+                for beats_per_flash in [1u8, 2, 4] {
+                    for predicted in [false, true] {
+                        let mut original = settings(MusicStyle::Pulse);
+                        original.strength = 1.0;
+                        original.color_reaction = ColorReaction::NextColorOnBeat;
+                        (original.smoothness, original.flash_shape) = (smoothness, flash_shape);
+                        (original.white_flash, original.beats_per_flash) = (white_flash, beats_per_flash);
+                        let mut converted = original.clone();
+                        converted.rules = Some(rules_from_style(&original).rules);
+                        let (start, standard_start) = (Instant::now(), std::time::Instant::now());
+                        let play = |settings| frames_from(settings, &blocks(), &SoundSource::ThisComputer, 60, start, standard_start, |seconds, start| {
+                            let sound = steady_tempo_music(seconds, start, 120.0);
+                            LiveSound { tempo: sound.tempo.filter(|_| predicted), ..sound }
+                        });
+                        for (number, (one, two)) in play(original).iter().zip(&play(converted)).enumerate() {
+                            for (position, (one, two)) in one.segments.iter().zip(&two.segments).enumerate() {
+                                assert!(one[..2] == two[..2] && one[2].abs_diff(two[2]) <= 5,
+                                    "smoothness {smoothness:?}, shape {flash_shape:?}, white {white_flash}, every {beats_per_flash}, predicted {predicted}, frame {number}, segment {position}: {one:?} vs {two:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
