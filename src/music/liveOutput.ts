@@ -7,13 +7,13 @@ export interface LiveOutputStatus {
   running: boolean;
   /** Why the last output stopped, if the user should know. */
   message: string;
-  /** Of the running output, or else of the last one. Music also stands for a show or the click,
+  /** Of the running output, or else of the last one. Music also stands for a show, Play or the click,
    * and a scene for a live or evolving scene. */
   kind: 'music' | 'scene' | null;
   /** Only while a live or evolving scene runs: its key and what was chosen for it. */
   scene: { key: string; options: SceneOptions } | null;
   /** What runs exactly, or null when nothing does. */
-  activity: 'scene' | 'music' | 'show' | 'light_delay_test' | null;
+  activity: 'scene' | 'music' | 'show' | 'play' | 'light_delay_test' | null;
   uses_microphone: boolean;
   /** What it looks like, or null when nothing runs. */
   look: StripLook | null;

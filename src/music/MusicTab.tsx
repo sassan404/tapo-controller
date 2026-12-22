@@ -6,6 +6,7 @@ import type { Scene } from '../useSceneLibrary';
 import { SegmentColor } from '../segmentAnimation';
 import { BeatGraph } from './BeatGraph';
 import { ColorPaletteEditor } from './ColorPaletteEditor';
+import { Instrument } from './Instrument';
 import { LightDelayCalibration } from './LightDelayCalibration';
 import { PresetSelect } from './PresetSelect';
 import { stopMusic, useLiveOutput } from './liveOutput';
@@ -17,6 +18,7 @@ import {
 import { RuleEditor } from './RuleEditor';
 import { SaveMusicLook } from './SaveMusicLook';
 import { SoundMeter } from './SoundMeter';
+import { TouchControls } from './TouchControls';
 
 interface Microphone {
   id: string;
@@ -32,6 +34,17 @@ interface ColorSet {
 const STRIP_COLORS: ColorSet = { key: 'on_the_strip_now', name: 'On the strip now', colors: [] };
 const CUSTOM_COLORS = 'custom';
 const RANDOM_COLORS = 'random';
+
+/** What the extras do together. */
+function extrasWording({ strict_colors, white_flash, note_tint, use_rules, style }: MusicChoices) {
+  const sentences = [
+    strict_colors ? 'Only the selected colors are shown.' : 'Colors may mix, and other colors may appear.',
+    white_flash && (use_rules ? 'Flash rules on the beat turn white, and rules may use White.'
+      : style === 'pulse' ? 'Each beat flashes white first.' : 'White flashes show only with the Pulse style.'),
+    note_tint && (strict_colors ? 'The color closest to the note stays bright and the others dim.' : 'The colors move towards the color of the note.'),
+  ];
+  return sentences.filter(Boolean).join(' ');
+}
 
 /** Lights the strip with the music. Everything is preselected, so that Start works at once. */
 export function MusicTab({ ip, savedScenes, scenes }: {
@@ -77,6 +90,8 @@ export function MusicTab({ ip, savedScenes, scenes }: {
   const chosenSet = colorSets.find(set => set.key === choices.colors);
   const chosenColors = choices.colors === CUSTOM_COLORS ? choices.custom_colors : chosenSet?.colors ?? [];
   const ruleColorChoices = choices.colors === RANDOM_COLORS ? [] : chosenColors;
+  // The app picks these colors itself, so the keys cannot show them
+  const usesUnknownColors = choices.colors === RANDOM_COLORS || choices.colors === STRIP_COLORS.key;
   const presetKey = colorSets.some(set => set.key === choices.colors) ? choices.colors : '';
   const choose = (changed: Partial<MusicChoices>, command: 'update_music' | 'change_music_look' = 'update_music') => {
     const newChoices = { ...choices, ...changed };
@@ -195,7 +210,7 @@ export function MusicTab({ ip, savedScenes, scenes }: {
           <RuleEditor rules={choices.rules} onChange={rules => choose({ rules })}
             colorChoices={ruleColorChoices} colorCountHint={choices.colors === RANDOM_COLORS ? 4 : undefined}
             calming={live.held_back_share > 0.1}
-            strictColors={choices.strict_colors}
+            strictColors={choices.strict_colors} allowsWhite={!choices.strict_colors || choices.white_flash}
             onTurnOffStrictColors={() => choose({ strict_colors: false })} />
         ) : (
           <MusicStyleSettings choices={choices} onChange={changed => choose(changed)} />
@@ -231,22 +246,12 @@ export function MusicTab({ ip, savedScenes, scenes }: {
             <div role="group" aria-label="Music color extras" className="flex flex-wrap gap-1">
               <Choice label="Only my colors" pressed={choices.strict_colors}
                 onClick={() => choose({ strict_colors: !choices.strict_colors })} />
-              <Choice label="White flash on beats" pressed={!choices.strict_colors && choices.white_flash}
-                onClick={() => {
-                  if (choices.strict_colors) choose({ strict_colors: false, white_flash: true });
-                  else choose({ white_flash: !choices.white_flash });
-                }} />
-              <Choice label="Tint beats to the note" pressed={!choices.strict_colors && choices.note_tint}
-                onClick={() => {
-                  if (choices.strict_colors) choose({ strict_colors: false, note_tint: true });
-                  else choose({ note_tint: !choices.note_tint });
-                }} />
+              <Choice label="White flash on beats" pressed={choices.white_flash}
+                onClick={() => choose({ white_flash: !choices.white_flash })} />
+              <Choice label="Tint beats to the note" pressed={choices.note_tint}
+                onClick={() => choose({ note_tint: !choices.note_tint })} />
             </div>
-            <p className="text-xs text-zinc-500">
-              {choices.strict_colors
-                ? 'Only the selected colors are shown: only which color is where and the brightness change.'
-                : 'White flash and note tint may add white or note colours outside your selected palette.'}
-            </p>
+            <p className="text-xs text-zinc-500">{extrasWording(choices)}</p>
           </div>
         </div>
 
@@ -329,6 +334,14 @@ export function MusicTab({ ip, savedScenes, scenes }: {
         {rulesMessage && <p role="status" className="text-xs text-amber-400">{rulesMessage}</p>}
         {error && <p role="alert" className="text-xs text-red-400 break-words">{error} <ViewLogsLink /></p>}
         {live.activity !== 'music' && live.musicMessage && <p role="status" className="text-xs text-amber-400">{live.musicMessage}</p>}
+      </section>
+
+      <section aria-label="Echo, vibration and playing along" className="bg-zinc-900/50 rounded-xl p-4 space-y-4">
+        <h3 className="text-sm text-zinc-400">Echo, vibration and playing along</h3>
+        <TouchControls touch={choices.touch} onChange={touch => choose({ touch })}
+          trembleNote={choices.strict_colors ? 'brightness only, to keep your colors' : undefined} />
+        <Instrument ip={ip} isActive={musicPlays} colors={chosenColors.length > 0 && !usesUnknownColors ? chosenColors : choices.custom_colors}
+          note={`${usesUnknownColors ? 'The keys play My colors. ' : ''}A color shows over the music while you hold it and then fades.`} />
       </section>
 
       <details className="bg-zinc-900/50 rounded-xl p-4" onToggle={event => setAdvancedOpen(event.currentTarget.open)}>

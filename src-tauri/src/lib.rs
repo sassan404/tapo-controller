@@ -18,6 +18,7 @@ mod saved_files;
 mod segments;
 mod session;
 mod music;
+mod play;
 mod show;
 mod strip_looks;
 mod logging;
@@ -38,6 +39,7 @@ use device::{connect_saved_strips, new_device_manager};
 use music::light_delay::LightDelays;
 use music::live_session::{stop_all_live_sessions, stop_app_scenes};
 use music::music_commands::CurrentMusic;
+use play::play_commands::CurrentPlay;
 use music::music_looks::{MusicLookLibrary, MusicLookLibraryState};
 use show::show_commands::CurrentShow;
 use show::show_library::ShowLibrary;
@@ -108,6 +110,7 @@ pub fn run() {
             app.manage(StripStates::default());
             app.manage(LightDelays::new(storage.load_settings().light_delay_milliseconds));
             app.manage(CurrentMusic::default());
+            app.manage(CurrentPlay::default());
             app.manage(MusicLookLibraryState(MusicLookLibrary::new(storage.music_looks_path())));
             app.manage(CurrentShow::default());
             app.manage(ShowLibraryState(ShowLibrary::new(storage.shows_path())));
@@ -311,6 +314,10 @@ pub fn run() {
             music::music_commands::music_status,
             music::music_commands::light_delay,
             music::music_commands::set_light_delay,
+            play::play_commands::start_play,
+            play::play_commands::update_play,
+            play::play_commands::press_light,
+            play::play_commands::release_light,
             show::show_commands::open_map,
             show::show_commands::open_song,
             show::show_commands::design_show_for_map,

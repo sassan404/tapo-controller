@@ -10,6 +10,7 @@ pub mod flash_limit;
 pub mod frame;
 pub mod frame_writer;
 pub mod light_delay;
+pub mod light_touch;
 pub mod live_activity;
 pub mod live_music;
 pub mod live_output;

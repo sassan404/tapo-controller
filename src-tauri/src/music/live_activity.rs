@@ -6,6 +6,7 @@ use super::frame_writer::FrameSource;
 use super::music_styles::MusicStyle;
 use super::sound_input::SoundSource;
 use crate::evolving_scenes::evolution::EvolutionProgress;
+use crate::play::play_source::PlayMode;
 use crate::segments::SegmentState;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -14,6 +15,8 @@ pub enum LiveActivity {
     Scene { progress: Option<EvolutionProgress> },
     Music { style: MusicStyle, colors: Vec<SegmentState>, source: SoundSource, rules: Option<usize> },
     Show { title: String, colors: Vec<SegmentState>, seconds: f64, length_seconds: f64, paused: bool },
+    /// Colors that blink, blend or are played by hand, without music.
+    Play { mode: PlayMode, colors: Vec<SegmentState> },
     /// The click that lines up the light delay.
     LightDelayTest,
 }
@@ -24,6 +27,7 @@ pub enum ActivityKind {
     Scene,
     Music,
     Show,
+    Play,
     LightDelayTest,
 }
 
@@ -37,6 +41,7 @@ impl LiveActivity {
             LiveActivity::Scene { .. } => ActivityKind::Scene,
             LiveActivity::Music { .. } => ActivityKind::Music,
             LiveActivity::Show { .. } => ActivityKind::Show,
+            LiveActivity::Play { .. } => ActivityKind::Play,
             LiveActivity::LightDelayTest => ActivityKind::LightDelayTest,
         }
     }

@@ -42,7 +42,7 @@ function effectUsesColor(effect: RuleEffect): boolean {
   return effect !== 'next_color' && effect !== 'follow_color';
 }
 
-function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTest, colorChoices, colorCountHint, strictColors, onTurnOffStrictColors }: {
+function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTest, colorChoices, colorCountHint, strictColors, allowsWhite, onTurnOffStrictColors }: {
   rule: LightRule;
   index: number;
   total: number;
@@ -54,6 +54,8 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
   colorChoices: SegmentColor[];
   colorCountHint?: number;
   strictColors: boolean;
+  /** Whether the color White is shown, as with White flash on beats. */
+  allowsWhite: boolean;
   onTurnOffStrictColors: () => void;
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -75,7 +77,7 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
     || usesFade || usesSmoothness || usesBands || usesAmount;
   const strictNote = (
     <p role="note" className="text-xs text-zinc-500">
-      White and Colour of the note are off while Only my colors is on, so no other colors appear.{' '}
+      {allowsWhite ? 'Colour of the note is' : 'White and Colour of the note are'} off while Only my colors is on, so no other colors appear.{' '}
       <button type="button" onClick={onTurnOffStrictColors}
         className="text-violet-400 underline hover:text-violet-300">
         Turn Only my colors off
@@ -169,7 +171,7 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
       </div>
 
       {!settingsOpen && strictColors && usesColor
-        && (rule.color === 'white' || rule.color === 'note_light') && strictNote}
+        && ((rule.color === 'white' && !allowsWhite) || rule.color === 'note_light') && strictNote}
 
       {settingsOpen && (
         <div className="space-y-3 border-t border-zinc-800 pt-3">
@@ -178,7 +180,7 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
               <span className={labelClassName}>Color</span>
               <div role="group" aria-label={`Color of rule ${number}`} className="flex flex-wrap gap-1">
                 <Choice label="Own" pressed={rule.color === 'own'} onClick={() => setColor('own')} />
-                <Choice label="White" pressed={rule.color === 'white'} disabled={strictColors}
+                <Choice label="White" pressed={rule.color === 'white'} disabled={!allowsWhite}
                   onClick={() => setColor('white')} />
                 <Choice label="Colour of the note" pressed={rule.color === 'note_light'} disabled={strictColors}
                   onClick={() => setColor('note_light')} />
@@ -272,7 +274,7 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
 }
 
 /** The user's rules: when a sound plays, show an effect on part of the strip. */
-export function RuleEditor({ rules, onChange, colorChoices, colorCountHint, calming, strictColors, onTurnOffStrictColors }: {
+export function RuleEditor({ rules, onChange, colorChoices, colorCountHint, calming, strictColors, allowsWhite, onTurnOffStrictColors }: {
   rules: LightRule[];
   onChange: (rules: LightRule[]) => void;
   colorChoices: SegmentColor[];
@@ -280,6 +282,8 @@ export function RuleEditor({ rules, onChange, colorChoices, colorCountHint, calm
   colorCountHint?: number;
   calming: boolean;
   strictColors: boolean;
+  /** Whether the color White is shown, as with White flash on beats. */
+  allowsWhite: boolean;
   onTurnOffStrictColors: () => void;
 }) {
   const [testError, setTestError] = useState('');
@@ -326,6 +330,7 @@ export function RuleEditor({ rules, onChange, colorChoices, colorCountHint, calm
             colorChoices={colorChoices}
             colorCountHint={colorCountHint}
             strictColors={strictColors}
+            allowsWhite={allowsWhite}
             onTurnOffStrictColors={onTurnOffStrictColors}
             onChange={updated => onChange(rules.map((item, position) => position === index ? updated : item))}
             onMove={direction => move(index, direction)}

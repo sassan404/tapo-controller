@@ -1,4 +1,5 @@
 import type { SegmentColor } from '../segmentAnimation';
+import { correctedTouch, DEFAULT_TOUCH, LightTouch } from './lightTouch';
 import { correctedPaletteColors, DEFAULT_PALETTE_COLORS } from './paletteColors';
 import type { SoundSource } from './SoundMeter';
 
@@ -185,6 +186,7 @@ export interface MusicChoices {
   note_tint: boolean;
   /** Keep the colors to the selected palette: only placement and brightness change. */
   strict_colors: boolean;
+  touch: LightTouch;
   rules: LightRule[];
   /** Remembered while a style plays, so that My rules can come back later. */
   use_rules: boolean;
@@ -215,6 +217,7 @@ export interface MusicSettings {
   white_flash: boolean;
   note_tint: boolean;
   strict_colors: boolean;
+  touch: LightTouch;
   rules: LightRule[] | null;
 }
 
@@ -239,7 +242,7 @@ const DEFAULT_CHOICES: MusicChoices = {
   beat_line: null, flash_shape: null, smoothness: 0, beats_per_flash: 1,
   wave_start: 'center', wave_speed: 25, ripple_tail: 12, trail_sounds: 'volume',
   sparkle_count: 4, hit_threshold: 3.0, spectrum_bands: 16,
-  drum_beats: false, white_flash: false, note_tint: false, strict_colors: true, rules: [], use_rules: false,
+  drum_beats: false, white_flash: false, note_tint: false, strict_colors: true, touch: DEFAULT_TOUCH, rules: [], use_rules: false,
 };
 
 function correctedReaction(reaction: unknown): ColorReaction {
@@ -424,6 +427,7 @@ export function loadChoices(): MusicChoices {
       white_flash: merged.white_flash === true,
       note_tint: merged.note_tint === true,
       strict_colors: merged.strict_colors !== false,
+      touch: correctedTouch(merged.touch),
       rules: correctedRules(merged.rules),
       use_rules: merged.use_rules === true,
     };
@@ -443,7 +447,7 @@ export function soundSource({ sourceKind, microphoneId }: MusicChoices): SoundSo
 export function musicSettings({
   style, colors, custom_colors, sensitivity, strength, color_reaction, beats_per_color, color_amount,
   beat_line, flash_shape, smoothness, beats_per_flash, wave_start, wave_speed, ripple_tail, trail_sounds,
-  sparkle_count, hit_threshold, spectrum_bands, drum_beats, white_flash, note_tint, strict_colors, rules, use_rules,
+  sparkle_count, hit_threshold, spectrum_bands, drum_beats, white_flash, note_tint, strict_colors, touch, rules, use_rules,
 }: MusicChoices): MusicSettings {
   return {
     style,
@@ -469,6 +473,7 @@ export function musicSettings({
     white_flash: white_flash === true,
     note_tint: note_tint === true,
     strict_colors: strict_colors !== false,
+    touch: correctedTouch(touch),
     rules: use_rules ? correctedRules(rules) : null,
   };
 }
@@ -509,6 +514,7 @@ export function withLook(choices: MusicChoices, { settings }: MusicLook): MusicC
     white_flash: settings.white_flash === true,
     note_tint: settings.note_tint === true,
     strict_colors: settings.strict_colors === true,
+    touch: correctedTouch(settings.touch),
     rules: use_rules ? lookRules : choices.rules,
     use_rules,
   };

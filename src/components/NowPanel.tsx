@@ -19,6 +19,7 @@ function saveLimitation({ live, condition, changesState: { isReadCurrent, savePr
   if (savedLoadError) return 'Saving is off until your saved scenes can be read.';
   if (live.activity === 'music') return 'You can save this as a music look under Music in the Studio.';
   if (live.activity === 'show') return 'You can save this show under Show in the Studio.';
+  if (live.activity === 'play') return 'Play keeps its settings by itself. Stop it to save the look from before.';
   if (live.musicRunning) return 'Stop the test to save the look from before.';
   // A running scene of the app is saved with its settings
   if (live.running) return null;
@@ -48,7 +49,7 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTo
   layout: PanelLayout;
   isOn: boolean;
   onPower: () => void;
-  onOpenTool: (tool: 'music' | 'show') => void;
+  onOpenTool: (tool: 'music' | 'show' | 'play') => void;
 }) {
   const { live, look, condition, changesState } = reading;
   const [isKeptOpen, setKeptOpen] = useState(() => localStorage.getItem(OPEN_KEY) === 'true');
@@ -72,7 +73,7 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTo
 
   const runningScene = live.running ? live.scene : null;
   const adjustedScene = library.scenes.find(scene => scene.key === runningScene?.key && hasChoices(scene)) ?? null;
-  const settingsTool = live.activity === 'show' ? 'show' : live.activity === 'music' || live.activity === 'light_delay_test' ? 'music' : null;
+  const settingsTool = live.activity === 'show' || live.activity === 'play' ? live.activity : live.activity === 'music' || live.activity === 'light_delay_test' ? 'music' : null;
   const limitation = saveLimitation(reading, library.savedLoadError);
   const isAdjusting = openSection === 'adjust' && adjustedScene !== null;
   const isSaving = openSection === 'save';

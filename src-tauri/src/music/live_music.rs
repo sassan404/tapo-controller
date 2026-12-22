@@ -9,10 +9,11 @@ pub use super::beat_clock::{FlashShape, FlashStyle};
 pub use super::beat_detection::BeatLine;
 use super::color_reaction::{
     apply as apply_reaction, color_change_progress, corrected_beats_per_color, follow_mood_in_palette, notes_as_light,
-    notes_as_light_in_palette, ColorReaction, ReactionMoment,
+    dim_by_note, notes_as_light_in_palette, ColorReaction, ReactionMoment,
 };
 use super::color_sets::{corrected_custom_colors, CUSTOM_COLORS, RANDOM_COLORS};
 use super::note_analysis::circle_of_fifths_target;
+use super::light_touch::{vibrate, ColorEcho, LightNotes, LightTouch};
 use super::frame::{keep_short_flashes, Frame};
 use super::frame_writer::FrameSource;
 use super::live_activity::{ActivityReader, LiveActivity, LiveSource};
@@ -41,6 +42,10 @@ const TONE_SECONDS: f32 = 0.3;
 const LOUDNESS_SECONDS: f32 = 0.5;
 const EFFECT_HISTORY_SECONDS: Duration = Duration::from_secs(8);
 const TRAIL_SMOOTHING_SECONDS: f32 = 0.4;
+/// How long the brightness takes to follow the notes with only the selected colors.
+const NOTE_DIMMING_SECONDS: f32 = 0.3;
+/// How smoothly colors that are played by hand come and go while a look keeps its older timing.
+const DEFAULT_NOTE_SMOOTHNESS: u8 = 30;
 
 fn default_beats_per_color() -> u8 { 1 }
 fn default_color_amount() -> f32 { 0.7 }
@@ -111,6 +116,9 @@ pub struct MusicSettings {
     /// Keep the colors to the selected palette: only placement and brightness change.
     #[serde(default)]
     pub strict_colors: bool,
+    /// The echo of earlier colors, and vibration.
+    #[serde(default)]
+    pub touch: LightTouch,
     /// `Some` makes the rules replace the style.
     #[serde(default)]
     pub rules: Option<Vec<LightRule>>,
@@ -154,6 +162,7 @@ impl MusicSettings {
                 3 | 8 | 16 => self.spectrum_bands,
                 _ => default_spectrum_bands(),
             },
+            touch: self.touch.corrected(),
             rules: self.rules.map(|rules| rules.into_iter().take(MAXIMUM_LIGHT_RULES).map(LightRule::corrected).collect()),
             ..self
         }
@@ -175,6 +184,8 @@ pub struct MusicChoices {
     pub input: Arc<SoundInput>,
     /// The rule index that the Test button asked to fire once.
     pub test_light_rule: Option<usize>,
+    /// The colors that are played by hand over the music.
+    pub notes: LightNotes,
 }
 
 /// Turns what the input hears into frames.
@@ -200,6 +211,11 @@ pub struct MusicSource {
     trails: [TrailHistory; 8],
     pending_test_rule: Option<usize>,
     test_level: Option<TestLevel>,
+    echo: ColorEcho,
+    /// Trembling starts here.
+    started_at: Instant,
+    /// How strongly each note counts for the brightness, following the notes softly.
+    note_weights: [f32; 12],
 }
 
 #[derive(Clone, Copy)]
@@ -270,6 +286,9 @@ impl MusicSource {
             trails: Default::default(),
             pending_test_rule: None,
             test_level: None,
+            echo: ColorEcho::default(),
+            started_at: Instant::now(),
+            note_weights: [0.0; 12],
         }
     }
 
@@ -462,7 +481,15 @@ impl MusicSource {
         let hit_counts = self.next_color_hits;
         let hit_intervals = self.hit_intervals;
         let mut next_color_pulses = self.next_color_pulses;
-        let white_flash = settings.white_flash && !settings.strict_colors;
+        let white_flash = settings.white_flash;
+        // With only the selected colors, the note changes how bright they are and not their hue
+        let dims_by_note = settings.note_tint && settings.strict_colors;
+        let follow_share = 1.0 - (-elapsed / NOTE_DIMMING_SECONDS).exp();
+        for (note, weight) in self.note_weights.iter_mut().enumerate() {
+            let target = if !sound.silent && sound.note.map(usize::from) == Some(note) { 1.0 } else { 0.0 };
+            *weight += (target - *weight) * follow_share;
+        }
+        let note_weights = self.note_weights.map(|weight| weight * presence);
         let note_tint = settings.note_tint && !settings.strict_colors;
         let colors = keep_short_flashes(from, until, |moment| {
             let (pulse, beat_count, new_pulse) = clock.flash_and_count_with_style(moment, tempo, beats_per_flash as u32, flash_style);
@@ -501,6 +528,8 @@ impl MusicSource {
             };
             let reacted = if note_tint && reaction != ColorReaction::NotesAsLight {
                 notes_as_light(&reacted, sound.note, 0.5 * presence)
+            } else if dims_by_note {
+                dim_by_note(&reacted, &note_weights)
             } else {
                 reacted
             };
@@ -564,7 +593,13 @@ impl FrameSource for MusicSource {
             (sound, choices.settings.clone(), choices.palette.clone(), choices.input.source.clone(), test_rule)
         };
         self.pending_test_rule = test_rule;
-        Some(self.frame_from(&sound, &settings, &palette, &source, from, until))
+        let Frame { mut segments, .. } = self.frame_from(&sound, &settings, &palette, &source, from, until);
+        self.echo.apply(&mut segments, until, &settings.touch, settings.strict_colors);
+        let smoothness = settings.smoothness.unwrap_or(DEFAULT_NOTE_SMOOTHNESS);
+        self.choices.lock().unwrap().notes.play(&mut segments, until, &settings.touch, smoothness, settings.strict_colors);
+        let seconds = until.saturating_duration_since(self.started_at).as_secs_f32();
+        vibrate(&mut segments, seconds, &settings.touch, settings.strict_colors);
+        Some(Frame::still(segments))
     }
 }
 
@@ -626,6 +661,7 @@ mod tests {
             white_flash: false,
             note_tint: false,
             strict_colors: false,
+            touch: Default::default(),
             rules: None,
         }
     }
@@ -688,6 +724,7 @@ mod tests {
                     palette: palette(),
                     input: Arc::new(SoundInput::start_for_test()),
                     test_light_rule: None,
+                    notes: LightNotes::default(),
                 })),
                 clock: BeatClock::default(),
                 last_beat_count: 0,
@@ -709,6 +746,9 @@ mod tests {
                 trails: Default::default(),
                 pending_test_rule: None,
                 test_level: None,
+                echo: ColorEcho::default(),
+                started_at: Instant::now(),
+                note_weights: [0.0; 12],
             }
         }
     }
@@ -1877,7 +1917,54 @@ mod tests {
         strict_settings.note_tint = true;
         strict_settings.strict_colors = true;
         let frame = frames_for(strict_settings, &palette, &SoundSource::ThisComputer, 20, steady).pop().unwrap();
-        assert!(frame.segments.iter().all(|segment| segment[0] == 0 && segment[1] == 100), "Only my colors overrides white flash and note tint");
+        assert!(frame.segments.iter().all(|segment| segment[0] == 0 && segment[1] == 100), "the note never changes the hue with Only my colors");
+    }
+
+    #[test]
+    fn with_only_my_colors_beats_can_flash_white_and_notes_dim_the_other_colors() {
+        let two_colors = [vec![[0, 100, 100, 0]; 25], vec![[240, 100, 100, 0]; 25]].concat();
+        let mut flashing = settings(MusicStyle::Pulse);
+        (flashing.strict_colors, flashing.white_flash, flashing.strength) = (true, true, 1.0);
+        let frames = frames_for(flashing.clone(), &two_colors, &SoundSource::ThisComputer, 80, music);
+        let whites = frames.iter().filter(|frame| frame.segments.iter().all(|segment| segment[1] == 0)).count();
+        assert!(whites >= 10, "{whites} white frames");
+        assert!(frames.iter().flat_map(|frame| &frame.segments)
+            .all(|segment| segment[1] == 0 || ([0, 240].contains(&segment[0]) && segment[1] == 100)));
+
+        // The light of the note A is orange, so red is closer than blue
+        let with_note = |seconds: f64, start: std::time::Instant| LiveSound { note: Some(9), ..music(seconds, start) };
+        let light = crate::music::note_analysis::note_light(9).hue;
+        assert!(!(120..300).contains(&light), "{light}");
+        (flashing.style, flashing.white_flash, flashing.note_tint) = (MusicStyle::Flow, false, true);
+        flashing.strength = 0.0;
+        let single = vec![[0, 100, 100, 0]; 50];
+        let frame = frames_for(flashing.clone(), &two_colors, &SoundSource::ThisComputer, 40, with_note).pop().unwrap();
+        let brightest = |hue: u16| frame.segments.iter().filter(|segment| segment[0] == hue).map(|segment| segment[2]).max().unwrap();
+        assert!(brightest(0) > 90 && (35..60).contains(&brightest(240)), "{} and {}", brightest(0), brightest(240));
+        let frame = frames_for(flashing, &single, &SoundSource::ThisComputer, 40, with_note).pop().unwrap();
+        assert!(frame.segments.iter().all(|segment| segment[2] > 90), "a single color has nothing to dim against");
+    }
+
+    #[test]
+    fn the_echo_a_played_color_and_vibration_reach_the_frames_of_the_music() {
+        use crate::music::light_touch::LightNote;
+        let mut source = MusicSource::new_for_test();
+        let start = Instant::now();
+        {
+            let mut choices = source.choices.lock().unwrap();
+            choices.palette = vec![[0, 100, 100, 0]; 50];
+            choices.settings.strict_colors = true;
+            choices.notes.press(LightNote {
+                id: 1, color: [120, 100, 100, 0], from: 0.0, to: 0.2, pressed_at: start, released_at: None, stays: false,
+            });
+        }
+        let mut frame = Frame::still(vec![]);
+        for number in 1..=10 {
+            frame = source.next_frame(start, start + FRAME * number).unwrap();
+        }
+        assert_eq!((frame.segments[5], frame.segments[30][0]), ([120, 100, 100, 0], 0));
+        source.choices.lock().unwrap().settings.touch = LightTouch { vividness: 0, ..Default::default() };
+        assert!(source.next_frame(start, start + FRAME * 11).unwrap().segments[30][1] < 50);
     }
 
     #[test]

@@ -35,6 +35,13 @@ struct PlayingMusic {
     segment_count: usize,
 }
 
+impl CurrentMusic {
+    /// The choices of the music that plays on this strip, if any.
+    pub fn choices_on(&self, ip: &str) -> Option<Arc<Mutex<MusicChoices>>> {
+        self.0.lock().unwrap().as_ref().filter(|playing| playing.ip == ip)?.choices.upgrade()
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct SoundEvent {
     source: SoundSource,
@@ -163,6 +170,7 @@ pub async fn start_music(
             palette,
             input: start_input(&source_app, req.source, beat_line, hit_threshold, drum_beats),
             test_light_rule: None,
+            notes: Default::default(),
         }));
         *source_app.state::<CurrentMusic>().0.lock().unwrap() = Some(PlayingMusic {
             ip: req.ip,
@@ -340,6 +348,7 @@ mod tests {
             white_flash: false,
             note_tint: false,
             strict_colors: false,
+            touch: Default::default(),
             rules: Some(vec![LightRule::default()]),
         }
     }
@@ -354,6 +363,7 @@ mod tests {
             palette: vec![[0, 100, 100, 0]; 50],
             input: Arc::new(SoundInput::start_for_test()),
             test_light_rule: None,
+            notes: Default::default(),
         }));
         let current = CurrentMusic(Mutex::new(Some(PlayingMusic {
             ip: "127.0.0.1".to_string(),

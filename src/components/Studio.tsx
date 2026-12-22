@@ -1,13 +1,14 @@
 import { RefObject } from 'react';
 import { MusicTab } from '../music/MusicTab';
 import { ShowPlayer } from '../music/ShowPlayer';
+import { PlayTab } from '../play/PlayTab';
 import type { StripReading } from '../stripReading';
 import type { ColorChoices } from '../useColorChoices';
 import type { SceneLibrary } from '../useSceneLibrary';
 import { ColorTab } from './ColorTab';
 import { PaintTab } from './PaintTab';
 
-const TOOL_LABELS = { color: 'Color', paint: 'Paint', music: 'Music', show: 'Show' };
+const TOOL_LABELS = { color: 'Color', paint: 'Paint', play: 'Play', music: 'Music', show: 'Show' };
 export type StudioTool = keyof typeof TOOL_LABELS;
 
 /** Everything that makes or tunes a look, one tool at a time. */
@@ -33,6 +34,7 @@ export function Studio({ ip, reading, library, tool, openToolButton, colorChoice
       </nav>
       {tool === 'color' && <ColorTab choices={colorChoices} />}
       {tool === 'paint' && <PaintTab reading={reading} choices={colorChoices} />}
+      {tool === 'play' && <PlayTab ip={ip} />}
       {tool === 'music' && <MusicTab ip={ip} savedScenes={library.savedScenes} scenes={library.scenes} />}
       {tool === 'show' && <ShowPlayer ip={ip} />}
     </>

@@ -5,6 +5,7 @@ use serde::Serialize;
 use crate::color_names::segment_color_name;
 use crate::evolving_scenes::evolution::EvolutionProgress;
 use crate::device::RawSegmentData;
+use crate::play::play_source::PlayMode;
 use crate::music::frame::{LIVE_DESIGN_ID, LIVE_DESIGN_NAME};
 use crate::music::live_activity::LiveActivity;
 use crate::music::live_output::OutputLabel;
@@ -302,6 +303,14 @@ pub fn describe_output(label: &OutputLabel, activity: &LiveActivity) -> StripLoo
             let position = format!("{state} {} of {}", clock(*seconds), clock(*length_seconds));
             (title.clone(), drawn(&colors_of(colors), "The lights follow the song"), Some(position), NEEDS_THE_APP)
         }
+        LiveActivity::Play { mode, colors } => {
+            let motion = match mode {
+                PlayMode::Hold => "Colors that you play by hand",
+                PlayMode::Blink => "The light blinks from color to color",
+                PlayMode::Blend => "Each color turns into the next",
+            };
+            ("Play".to_string(), drawn(&colors_of(colors), motion), None, NEEDS_THE_APP)
+        }
         LiveActivity::LightDelayTest => {
             let warm_white = [SegmentColor::Color { hue: 35, saturation: 40, brightness: 100 }];
             let detail = "Move the light delay under Music in the Studio until both come together".to_string();
@@ -579,6 +588,9 @@ mod tests {
 
     #[test]
     fn the_light_delay_click_is_a_test() {
+        let play = describe_output(&OutputLabel::play(), &LiveActivity::Play { mode: PlayMode::Blink, colors: vec![RED, BLUE] });
+        assert_eq!((play.name.as_str(), color_names(&play), play.app_need.as_str()), ("Play", vec!["red", "blue"], NEEDS_THE_APP));
+
         let click = describe_output(&OutputLabel::music(), &LiveActivity::LightDelayTest);
         assert_eq!((click.name.as_str(), click.app_need.as_str()), ("Light delay test", NEEDS_THE_APP));
         let leftover = running(&design(SegmentEffectType::None, None), LIVE_DESIGN_ID, LIVE_DESIGN_NAME);

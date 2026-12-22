@@ -54,6 +54,12 @@ impl OutputLabel {
         }
     }
 
+    /// Like music for everything else: it goes on in the tray, and stopping it brings the earlier
+    /// lights back.
+    pub fn play() -> Self {
+        Self { name: "Play".to_string(), ..Self::music() }
+    }
+
     /// Names the view of a frame after this output.
     pub fn label_view(&self, mut view: SegmentView) -> SegmentView {
         view.effect_id = Some(self.id.clone());

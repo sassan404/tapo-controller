@@ -115,6 +115,36 @@ pub fn follow_mood_in_palette(palette: &[SegmentState], mood: f32, amount: f32) 
     follow(palette, target, amount * mood.abs())
 }
 
+/// How bright a color stays while another one is closer to the note.
+const FARTHER_FROM_THE_NOTE: f32 = 0.45;
+
+/// Shows the notes with the selected colors alone: the color closest to the note's light stays
+/// bright and the others dim. `weights` has how strongly each note counts, C = 0, up to 1 together.
+pub fn dim_by_note(palette: &[SegmentState], weights: &[f32; 12]) -> Vec<SegmentState> {
+    let mut colors: Vec<SegmentState> = Vec::new();
+    for &color in palette.iter().filter(|color| color[2] > 0) {
+        if !colors.contains(&color) {
+            colors.push(color);
+        }
+    }
+    let mut dimming = vec![0.0f32; colors.len()];
+    for (note, &weight) in weights.iter().enumerate().filter(|(_, weight)| **weight > 0.0) {
+        let light = note_light(note as u8).hue;
+        let distance = |color: &SegmentState| shortest_hue_delta(color[0], light).abs();
+        let closest = colors.iter().map(distance).fold(f32::MAX, f32::min);
+        for (color, dimming) in colors.iter().zip(&mut dimming) {
+            if distance(color) > closest + 0.5 {
+                *dimming += weight.min(1.0) * (1.0 - FARTHER_FROM_THE_NOTE);
+            }
+        }
+    }
+    palette.iter().map(|&color| {
+        let Some(index) = colors.iter().position(|&listed| listed == color) else { return color };
+        let level = 1.0 - dimming[index].min(1.0 - FARTHER_FROM_THE_NOTE);
+        [color[0], color[1], ((f32::from(color[2]) * level).round() as u16).max(1), 0]
+    }).collect()
+}
+
 /// Moves each lit segment along the palette towards the note's place in the circle of fifths.
 pub fn notes_from_colors(palette: &[SegmentState], note: Option<u8>, amount: f32) -> Vec<SegmentState> {
     let Some(note) = note else { return palette.to_vec() };

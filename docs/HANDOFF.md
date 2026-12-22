@@ -1,6 +1,6 @@
 # Handoff
 
-Where the work stands, for whoever continues it. Updated on 2026-12-22 after the five music fixes (step 7).
+Where the work stands, for whoever continues it. Updated on 2026-12-22 after the Play tool, echo and vibration (step 8).
 Rules for working in this repository are in [`AGENTS.md`](../AGENTS.md). What the app does, and where the code is, are in
 [`README.md`](../README.md). This file only has what those two don't.
 
@@ -19,7 +19,7 @@ Update or delete this file when it no longer matches the code. The code is right
    npm run build:frontend
    ```
 
-   All four checks pass with no warnings, and there are 416 Rust tests. There are no frontend tests.
+   All four checks pass with no warnings, and there are 438 Rust tests. There are no frontend tests.
    A lower test count only follows removed tests.
 
 ## State
@@ -79,6 +79,15 @@ Update or delete this file when it no longer matches the code. The code is right
   next-color changes blend with `color_mixing::mix` when **Only my colors** is off, or spread from
   the center within the palette when it is on, finishing before the next change. Old rules without
   the new values keep working.
+- **Step 8** adds the **Play** tool and gives Music the same three things, all in code and tests, **not yet
+  tried on the real strip**. `music/light_touch.rs` has what both share: `ColorEcho`, `LightNotes` (colors played
+  by hand) and `vibrate` (Tremble and Vividness). `play/play_source.rs` has Hold, Blink and Blend, one color or
+  side by side, 6 to 150 colors a minute. `play/play_commands.rs` has `start_play`, `update_play`, `press_light`
+  and `release_light`; the last two go to Play or Music, whichever runs on the strip, and `stop_music` stops both.
+  Play uses the Music output kind, so it goes on in the tray and Stop brings the earlier lights back. Its settings
+  are in localStorage (`play-choices`) and are not saved as looks. Music looks save `touch`; old looks load with
+  echo and vibration off. **White flash on beats** and **Tint beats to the note** now work together with **Only my
+  colors**.
 - The 13 unused commands (`last_ip`, `device_info`, `device_effect`, `available_effects`,
   `list_presets`, `create_preset`, `delete_preset_cmd`, `apply_preset`, `list_schedules`,
   `create_schedule`, `update_schedule`, `delete_schedule_cmd` and `toggle_schedule`) were removed on
@@ -95,22 +104,28 @@ In this order, unless the user says otherwise:
    The AppImage step may need extra packages.
 3. **The screenshot** in `docs/` shows an old layout.
 
-Agreed next ideas:
-
-1. A **Play** tool that works without music: my colors, blink or blend, speed, smoothness, and a
-   color echo where the old color fades while the new one spreads.
-2. Playing it with keys and on-screen pads.
-3. **Vibration** with two separate controls: **Tremble** (the color shakes gently, with depth and
-   speed) and **Vividness** (how strong the colors are).
-
 Other ideas, not agreed: moods as a Gallery filter, colour cycles, following a prepared song that
 plays elsewhere, several strips at once, finding a strip whose IP address changed, and offering the
 `tapo` patches to its author.
 
 ### Still to try on the real strip
 
-Music steps 1, 2, 3 and 4 have been tried and reported as all fine. Music steps 5, 6 and 7 have not
+Music steps 1, 2, 3 and 4 have been tried and reported as all fine. Steps 5, 6, 7 and 8 have not
 been tried on the strip yet.
+
+Step 8 (Play, echo, instrument, vibration):
+
+- [ ] Play, **Hold**: play A, S, D: each color spreads from the middle and stays, while the one before fades; editing a color shows it the same way
+- [ ] Play, **Blink** and **Blend** at a slow, middle and the fastest speed, Sharp and Smooth, One color and Side by side
+- [ ] **Tap the beat** follows a song
+- [ ] **Echo** off, middle and longest are clearly different
+- [ ] Letters and numbers feel quick enough; short taps are seen; two keys at once work; clicking the pads works
+- [ ] **Tremble** low and full, slow and fast; **Vividness** pale and strong
+- [ ] Stop brings the earlier lights back; Play goes on with the window closed; starting Music or a show replaces it
+- [ ] The same echo, keys, Tremble and Vividness over Music, with **Only my colors** on (colors never mix) and off
+- [ ] **Only my colors** with **White flash on beats** (Pulse style): white at the peak, then only my colors
+- [ ] **Only my colors** with **Tint beats to the note**: the color closest to the note stays bright, the others dim
+- [ ] A music look saved with echo and Tremble starts with them from the Gallery
 
 Music step 7 (the five fixes):
 
@@ -124,7 +139,7 @@ Music step 7 (the five fixes):
 - [ ] An old look shows *Older timing* on the slider until it is moved
 - [ ] After **Test** on a beat rule, smooth color changes still blend instead of jumping
 - [ ] With **Only my colors** off, a White rule is white and a Colour of the note rule uses the note, without the Extras buttons
-- [ ] With **Only my colors** on, White and Colour of the note are disabled with the reason and button; a rule already using one shows the note; the button turns **Only my colors** off without turning on Extras
+- [ ] With **Only my colors** on, Colour of the note is disabled, and White too unless **White flash on beats** is on, with the reason and button; a rule already using one shows the note; the button turns **Only my colors** off without turning on Extras
 - [ ] With **Only my colors** off, Next color on the beat blends old to new; with it on, the new color spreads from the center and every segment is one of my colors; old looks still jump instantly
 - [ ] The strip still stays within 3 large flashes per second, and saving/loading a music look keeps the new value
 
@@ -142,7 +157,7 @@ These other behaviors are not confirmed:
 - [ ] Music **My colors** and **Random** while listening, with a slow and a fast song
 - [ ] Music preset dropdown still starts and is remembered (and Show preset dropdown)
 - [ ] Music **Only my colors**: Notes as light, Follow mood and White / note rules stay strictly within the selected colors
-- [ ] Music extras each on by itself (White flash on beats, Tint beats to the note) after turning Only my colors off
+- [ ] Music extras each on by itself (White flash on beats, Tint beats to the note) with Only my colors off
 - [ ] Show **My colors** with both extras off: only the chosen colors appear
 - [ ] Each Show extra button on its own (white flash, note tint), and **Random** / a preset
 - [ ] Saving a music look with My colors, then starting it from the Gallery
@@ -218,8 +233,11 @@ An L930 with 50 segments on firmware 1.4.3. L900 and L920 are untested.
   slower fades made the flash limiter hold back frames from 120 BPM. Heard beats and hits use the
   shortest of the last 3 gaps, less one frame. The Test button counts as a beat, so `StylePulse`
   counts can be ahead of the beat clock.
-  **Only my colors** blocks White and Colour of the note rules; when off, mixing uses
+  **Only my colors** blocks Colour of the note rules, and White unless **White flash on beats** is on; when off, mixing uses
   `live_scenes/color_mixing.rs::mix`, while strict colors spreads from the center to stay palette-only.
+- **Echo, played colors and vibration** come after the style and before the flash limiter, in that order. With
+  **Only my colors** nothing mixes: the echo stays on every second segment, and Tremble changes the brightness,
+  by less than the limiter counts as a flash. The note tint then dims the colors farther from the note.
 - **Music colour reactions** apply to the palette before the style renders it, in
   `music/color_reaction.rs`. Beat colour steps use the visible pulses counted once in
   `beat_clock.rs`, never going back across prediction switches. Dark segments stay dark. Vivid and

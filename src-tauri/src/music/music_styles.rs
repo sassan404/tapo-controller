@@ -346,7 +346,7 @@ pub fn render_rules(rules: &[LightRule], moment: &StyleMoment) -> Vec<SegmentSta
                                 colors[position]
                             }
                         }
-                        RuleColor::White => if moment.strict_colors { colors[position] } else { WHITE },
+                        RuleColor::White => if moment.strict_colors && !moment.white_flash { colors[position] } else { WHITE },
                         RuleColor::NoteLight => if moment.strict_colors {
                             colors[position]
                         } else {
