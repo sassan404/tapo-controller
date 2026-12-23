@@ -261,6 +261,7 @@ impl SoundListener {
 
         let mut heard = false;
         analyzer.set_beat_line(settings.beat_line);
+        analyzer.set_beat_sensitivity(settings.detect.beat_sensitivity);
         analyzer.set_drum_beats(settings.drum_beats);
         analyzer.set_own_range(f32::from(own_range.lowest), f32::from(own_range.highest));
         analyzer.push(mono, |mut step| {
@@ -599,6 +600,33 @@ mod tests {
         // This song has four beats in a bar, so the first beat may move
         let long_enough = bars.windows(2).filter(|two| (two[1] - two[0] - 1.5).abs() < 0.06).count();
         assert!(bars.len() > 5 && long_enough * 2 > bars.len(), "{bars:?}");
+    }
+
+    #[test]
+    fn beat_sensitivity_leaves_out_or_adds_the_weaker_beats_of_a_song() {
+        // Beats 2 and 4 are quieter
+        let quieter = |times: f32| {
+            let mut song = song(8, true, false);
+            for (number, sample) in song.iter_mut().enumerate() {
+                if (number as f32 / SAMPLE_RATE as f32 / BEAT) as usize % 2 == 1 {
+                    *sample *= times;
+                }
+            }
+            song
+        };
+        let count = |song: &[f32], beat_sensitivity: f32| {
+            let mut settings = ListenSettings::default();
+            settings.detect.beat_sensitivity = beat_sensitivity;
+            let last = listen(song, settings).states.pop().unwrap();
+            (last.beat_count, last.tempo.unwrap().beats_per_minute)
+        };
+        let clear = quieter(0.4);
+        let ((strong, strong_tempo), (usual, usual_tempo)) = (count(&clear, 0.0), count(&clear, 0.5));
+        assert_eq!(strong_tempo, usual_tempo, "the tempo stays");
+        assert!((14..=19).contains(&strong) && usual >= 28, "{strong} strong of {usual} beats");
+        let faint = quieter(0.15);
+        let ((usual, _), (soft, _)) = (count(&faint, 0.5), count(&faint, 1.0));
+        assert!(soft > usual, "{soft} with soft beats, {usual} without");
     }
 
     #[test]

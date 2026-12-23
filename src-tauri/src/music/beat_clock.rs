@@ -15,6 +15,11 @@ const DIRECT_FADE_SECONDS: f32 = 0.15;
 /// How many pulses without a beat a prediction lasts, as in a break.
 const PREDICTED_PULSES_WITHOUT_BEAT: u32 = 4;
 const REMEMBERED_BEATS: usize = 8;
+/// Strong beats repeat every one, two or four beats if this share of them is in its place, and this
+/// share of the places has one.
+const LEAST_REPEATING_SHARE: f64 = 0.75;
+const REPEATS: [i64; 3] = [1, 2, 4];
+const LEAST_REPEATED_BEATS: usize = 4;
 /// Flashes are kept this long, which covers the longest custom shape.
 const REMEMBERED_FLASH_SECONDS: u64 = 4;
 const REMEMBERED_FLASHES: usize = 32;
@@ -208,9 +213,15 @@ pub struct BeatClock {
     heard_gaps: VecDeque<Duration>,
     /// The time between pulses if the newest one was predicted.
     predicted_period: Option<Duration>,
+    /// Predicts only the beats where strong ones repeat, and otherwise follows those that are heard.
+    only_strong: bool,
 }
 
 impl BeatClock {
+    pub fn set_only_strong(&mut self, only_strong: bool) {
+        self.only_strong = only_strong;
+    }
+
     pub fn add_beat(&mut self, heard_at: Instant) {
         self.beats.push_back(heard_at);
         if self.beats.len() > REMEMBERED_BEATS {
@@ -258,6 +269,11 @@ impl BeatClock {
             return None;
         }
         let beat_seconds = 60.0 / f64::from(tempo.beats_per_minute);
+        if self.only_strong {
+            let (anchor, beats_apart) = self.strong_prediction(beat_seconds)?;
+            let beats_apart = if tempo.beats_per_minute > FASTEST_PULSED_TEMPO { beats_apart.max(2.0) } else { beats_apart };
+            return Some((anchor, Duration::from_secs_f64(beat_seconds * beats_apart)));
+        }
         // The beats moved to the nearest whole number of beats from the last one, then averaged
         let average_offset = self.beats.iter()
             .map(|&beat| {
@@ -272,6 +288,27 @@ impl BeatClock {
         };
         let pulses_per_beat = if tempo.beats_per_minute > FASTEST_PULSED_TEMPO { 2.0 } else { 1.0 };
         Some((anchor, Duration::from_secs_f64(beat_seconds * pulses_per_beat)))
+    }
+
+    /// When a strong beat lies and how many beats apart they are, if they repeat clearly.
+    fn strong_prediction(&self, beat_seconds: f64) -> Option<(Instant, f64)> {
+        // Counted back from the newest beat, from one to the next, as a tempo is never exact
+        let mut places: Vec<(i64, Instant)> = Vec::new();
+        for &beat in self.beats.iter().rev() {
+            let place = places.last().map_or(0, |&(place, next)| place + ((next - beat).as_secs_f64() / beat_seconds).round() as i64);
+            places.push((place, beat));
+        }
+        REPEATS.into_iter().find_map(|every| {
+            let on = |first: i64| places.iter().copied().filter(move |(place, _)| place.rem_euclid(every) == first);
+            let first = (0..every).max_by_key(|&first| (on(first).count(), -first))?;
+            let repeated: Vec<(i64, Instant)> = on(first).collect();
+            let (&(newest, anchor), &(oldest, _)) = (repeated.first()?, repeated.last()?);
+            let places_between = (oldest - newest) / every + 1;
+            let repeats = repeated.len() >= LEAST_REPEATED_BEATS
+                && repeated.len() as f64 >= LEAST_REPEATING_SHARE * places.len() as f64
+                && repeated.len() as f64 >= LEAST_REPEATING_SHARE * places_between as f64;
+            repeats.then_some((anchor, every as f64))
+        })
     }
 
     /// From 1 at a pulse down to 0 before the next one.
@@ -655,5 +692,27 @@ mod tests {
             }
             assert_eq!(flashes, expected_flashes, "every {beats_per_flash} beats showed {flashes} flashes");
         }
+    }
+
+    #[test]
+    fn strong_beats_are_predicted_where_they_repeat() {
+        let start = Instant::now();
+        let clock_with = |beats: &[u32]| {
+            let mut clock = BeatClock::default();
+            clock.set_only_strong(true);
+            for (number, &beat) in beats.iter().enumerate() {
+                clock.add_beat(start + seconds(f64::from(beat) * 0.5) + Duration::from_millis(number as u64 % 3 * 8));
+            }
+            clock
+        };
+        let period = |beats: &[u32]| clock_with(beats).prediction(steady(121.0)).map(|(_, period)| (period.as_secs_f64() / 0.5).round() as u32);
+        assert_eq!(period(&[0, 1, 2, 3, 4, 5, 6, 7]), Some(1));
+        assert_eq!(period(&[0, 2, 4, 6, 8, 10, 12, 14]), Some(2));
+        assert_eq!(period(&[0, 4, 8, 12, 16, 20, 24, 28]), Some(4));
+        assert_eq!(period(&[0, 2, 4, 6, 8, 9, 10, 12]), Some(2), "one stray beat changes nothing");
+        assert_eq!(period(&[0, 3, 4, 9, 15, 16, 22, 27]), None);
+        // A stray beat at the end does not move the prediction to its place
+        let (anchor, _) = clock_with(&[0, 2, 4, 6, 8, 10, 12, 13]).prediction(steady(120.0)).unwrap();
+        assert!((anchor - start).as_secs_f64() < 6.1);
     }
 }

@@ -23,6 +23,12 @@ pub const LOWEST_SHORTEST_GAP_MILLISECONDS: u16 = 400;
 pub const HIGHEST_SHORTEST_GAP_MILLISECONDS: u16 = 2000;
 const HIT_LOOKBACK_SECONDS: f64 = 2.0;
 
+/// What the automatic line needs at the lowest, middle and highest sensitivity: how many times the
+/// recent average, and which share of the strongest recent growth.
+const AUTOMATIC_LINE: [(f32, f32); 3] = [(2.5, 0.8), (2.0, 0.3), (1.5, 0.12)];
+/// A beat that only counts with more sensitivity fills a gap, and does not come between two beats.
+const SOFT_BEAT_GAP: f64 = 0.75;
+
 fn default_threshold() -> f32 { 2.0 }
 fn default_shortest_gap_milliseconds() -> u16 { 400 }
 
@@ -113,6 +119,8 @@ pub struct BeatDetector {
     seconds_since_tempo: f64,
     /// The newest last.
     tempos: VecDeque<f32>,
+    /// The times average and the share of the strongest that a beat needs.
+    automatic_line: (f32, f32),
 }
 
 /// Looks for bass, middle and high hits without estimating another tempo.
@@ -258,7 +266,22 @@ impl BeatDetector {
             last_beat_seconds: f64::MIN,
             seconds_since_tempo: 0.0,
             tempos: VecDeque::new(),
+            automatic_line: AUTOMATIC_LINE[1],
         }
+    }
+
+    /// From 0 (only strong beats) to 1 (soft ones too). It does not change the tempo.
+    pub fn set_sensitivity(&mut self, sensitivity: f32) {
+        let [strict, usual, soft] = AUTOMATIC_LINE;
+        let (end, share) = if sensitivity < 0.5 { (strict, 1.0 - 2.0 * sensitivity) } else { (soft, 2.0 * sensitivity - 1.0) };
+        let share = if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.0 };
+        self.automatic_line = (usual.0 + (end.0 - usual.0) * share, usual.1 + (end.1 - usual.1) * share);
+    }
+
+    /// The shortest time to a beat that the usual line would leave out.
+    fn soft_beat_gap(&self) -> f64 {
+        self.tempo().filter(|tempo| tempo.steady)
+            .map_or(SHORTEST_BEAT_SECONDS, |tempo| (SOFT_BEAT_GAP * 60.0 / f64::from(tempo.beats_per_minute)).max(SHORTEST_BEAT_SECONDS))
     }
 
     fn steps(&self, seconds: f64) -> usize {
@@ -290,19 +313,30 @@ impl BeatDetector {
         let divisor = if beat_line.is_some() { count.max(1) } else { threshold_steps };
         let average = sum / divisor as f32;
         let strength = if average > 0.0 { last / average } else { 0.0 };
+        let (times_average, share_of_strongest) = self.automatic_line;
         let needed = match beat_line {
             Some(line) => line.threshold,
-            None => if average > 0.0 { 2.0f32.max(0.3 * strongest / average) } else { 2.0 },
+            None => if average > 0.0 { times_average.max(share_of_strongest * strongest / average) } else { times_average },
         };
         let is_peak = is_local_peak(before_last, last, following);
         let beat_seconds = seconds - self.step_seconds;
+        // A hit is spread differently over the steps each time, so strong ones are compared whole
+        let is_strong_enough = share_of_strongest <= AUTOMATIC_LINE[1].1 || beat_line.is_some() || !is_peak || {
+            let recent: Vec<f32> = self.recent_onsets.iter().rev().take(threshold_steps).copied().collect();
+            let strongest_hit = recent.windows(3).map(|steps| steps.iter().sum::<f32>()).fold(0.0f32, f32::max);
+            before_last + last + following > share_of_strongest * strongest_hit
+        };
         let is_beat = match beat_line {
             Some(line) => is_peak
                 && last > line.threshold * average
                 && beat_seconds - self.last_beat_seconds >= f64::from(line.shortest_gap_milliseconds) / 1000.0,
             None => is_peak
-                && last > 2.0 * average && last > 0.3 * strongest
-                && beat_seconds - self.last_beat_seconds >= SHORTEST_BEAT_SECONDS,
+                && last > times_average * average && last > share_of_strongest.min(AUTOMATIC_LINE[1].1) * strongest && is_strong_enough
+                && beat_seconds - self.last_beat_seconds >= if last > AUTOMATIC_LINE[1].0 * average && last > AUTOMATIC_LINE[1].1 * strongest {
+                    SHORTEST_BEAT_SECONDS
+                } else {
+                    self.soft_beat_gap()
+                },
         };
         if is_beat {
             self.last_beat_seconds = beat_seconds;
@@ -379,6 +413,26 @@ mod tests {
 
     fn beat_steps(steps: &[BeatStep]) -> Vec<usize> {
         steps.iter().enumerate().filter(|(_, step)| step.is_beat).map(|(number, _)| number).collect()
+    }
+
+    #[test]
+    fn sensitivity_leaves_out_weaker_beats_or_adds_soft_ones() {
+        // Strong and weaker hits in turn, then only very soft ones
+        let hits: Vec<(usize, f32)> = (2..12).map(|number| (number * 10, if number % 2 == 0 { 1.0 } else { 0.6 }))
+            .chain((12..16).map(|number| (number * 10, 0.24)))
+            .collect();
+        let sound = background_and_hits(170, &hits);
+        let beats_at = |sensitivity: f32| -> Vec<usize> {
+            let mut detector = BeatDetector::new(0.05);
+            detector.set_sensitivity(sensitivity);
+            beat_steps(&feed(&mut detector, &sound, None)).into_iter().filter(|&step| step > 35).map(|step| step - 1).collect()
+        };
+        assert_eq!(beats_at(0.5), beat_steps(&feed(&mut BeatDetector::new(0.05), &sound, None)).into_iter()
+            .filter(|&step| step > 35).map(|step| step - 1).collect::<Vec<usize>>(), "the middle is how it always was");
+        assert!(beats_at(0.0).iter().all(|step| step % 20 == 0) && beats_at(0.0).len() >= 4, "{:?}", beats_at(0.0));
+        assert!(beats_at(0.5).len() > beats_at(0.0).len() && beats_at(1.0).len() > beats_at(0.5).len(),
+            "{:?} {:?} {:?}", beats_at(0.0), beats_at(0.5), beats_at(1.0));
+        assert!(beats_at(1.0).iter().all(|step| step % 10 == 0), "{:?}", beats_at(1.0));
     }
 
     #[test]

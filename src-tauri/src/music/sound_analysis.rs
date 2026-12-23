@@ -249,6 +249,11 @@ impl SoundAnalyzer {
         self.beat_line = beat_line;
     }
 
+    /// From 0 (only strong beats) to 1 (soft ones too), without a beat line.
+    pub fn set_beat_sensitivity(&mut self, sensitivity: f32) {
+        self.beats.set_sensitivity(sensitivity);
+    }
+
     /// When on, beats are found from the drum (percussive) part only.
     pub fn set_drum_beats(&mut self, drum_beats: bool) {
         self.drum_beats = drum_beats;

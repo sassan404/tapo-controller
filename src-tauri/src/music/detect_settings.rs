@@ -13,6 +13,7 @@ const HIGHEST_NOTE_CLARITY: f32 = 0.8;
 const DEFAULT_SECTION_SENSITIVITY: f32 = 0.5;
 
 pub const DEFAULT_BEATS_PER_BAR: u8 = 4;
+pub const DEFAULT_BEAT_SENSITIVITY: f32 = 0.5;
 const LOWEST_TEMPO: f32 = 40.0;
 const HIGHEST_TEMPO: f32 = 220.0;
 const LOWEST_FREQUENCY: u16 = 20;
@@ -101,6 +102,8 @@ pub struct DetectSettings {
     pub only_key_notes: bool,
     /// From 0 to 1. Higher finds smaller build-ups, breaks and drops.
     pub section_sensitivity: f32,
+    /// From 0 (only strong beats) to 1 (soft ones too), while the app finds the beats itself.
+    pub beat_sensitivity: f32,
     pub tempo_speed: TempoSpeed,
     /// The beats per minute that the user tapped, or `None` to find the tempo.
     pub own_tempo: Option<f32>,
@@ -127,6 +130,7 @@ impl Default for DetectSettings {
             key: None,
             only_key_notes: false,
             section_sensitivity: DEFAULT_SECTION_SENSITIVITY,
+            beat_sensitivity: DEFAULT_BEAT_SENSITIVITY,
             tempo_speed: TempoSpeed::AsFound,
             own_tempo: None,
             beats_per_bar: DEFAULT_BEATS_PER_BAR,
@@ -163,6 +167,7 @@ impl DetectSettings {
             key: self.key.map(|key| DetectedKey { tonic: key.tonic % 12, ..key }),
             only_key_notes: self.only_key_notes,
             section_sensitivity: finite(self.section_sensitivity, 0.0, 1.0, DEFAULT_SECTION_SENSITIVITY),
+            beat_sensitivity: finite(self.beat_sensitivity, 0.0, 1.0, DEFAULT_BEAT_SENSITIVITY),
             tempo_speed: self.tempo_speed,
             own_tempo: self.own_tempo.filter(|tempo| tempo.is_finite()).map(|tempo| tempo.clamp(LOWEST_TEMPO, HIGHEST_TEMPO)),
             beats_per_bar: if self.beats_per_bar == 3 { 3 } else { DEFAULT_BEATS_PER_BAR },
@@ -227,9 +232,11 @@ mod tests {
             own_range: OwnRange { lowest: 60_000, highest: 5, threshold: 0.0 },
             pause_milliseconds: 0,
             jump_sensitivity: f32::NAN,
+            beat_sensitivity: 7.0,
             ..Default::default()
         }.corrected();
         assert_eq!((wrong.own_tempo, wrong.beats_per_bar, wrong.pause_milliseconds, wrong.jump_sensitivity), (Some(220.0), 4, 200, 0.5));
+        assert_eq!(wrong.beat_sensitivity, 1.0);
         assert_eq!(wrong.own_range, OwnRange { lowest: 20, highest: 16_000, threshold: 1.5 }, "the ends are put in order");
         let narrow = OwnRange { lowest: 100, highest: 101, threshold: 3.0 }.corrected();
         assert_eq!((narrow.lowest, narrow.highest), (100, 125));

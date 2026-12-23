@@ -19,7 +19,7 @@ Update or delete this file when it no longer matches the code. The code is right
    npm run build:frontend
    ```
 
-   All four checks pass with no warnings, and there are 474 Rust tests. There are no frontend tests.
+   All four checks pass with no warnings, and there are 478 Rust tests. There are no frontend tests.
    A lower test count only follows removed tests.
 
 ## State
@@ -100,7 +100,12 @@ Update or delete this file when it no longer matches the code. The code is right
   - `DetectSection.tsx` shows the music type, `ReactsToSlider.tsx` and the graph, then the groups of `detectGroups.ts`,
     closed. A new setting goes in a group, never in the simple part, and into its list of fields there, so that its
     reset and dot work. `isGroupUsed` must know every style and rule sound that uses the group.
-  - **Reacts to** is not saved. It works out its place from the strengths, and moves them all in proportion.
+  - **Reacts to** is not saved. It works out its place from the strengths, or from `beat_sensitivity` when the lights use
+    only beats, and moves them all in proportion. It is hidden while the lights use nothing that it moves.
+  - `beat_sensitivity` at 0.5 must find and predict beats exactly as before, as old looks load with it. Below it,
+    `BeatDetector` compares whole hits, and `BeatClock::strong_prediction` predicts only every first, second or fourth
+    beat if strong ones repeat there. Otherwise the lights follow each strong beat as it is heard. The tempo never changes.
+    The limits (`AUTOMATIC_LINE`) were set with generated drums, so real songs may need others.
   - What changes the lights and not the detection is in React: **Go dark when the music stops** and `SideLights.tsx`.
 - **Nine additions to Detect**, in code and tests with generated sound only:
   - `loudness_changes.rs` finds pauses, sudden loud moments and the energy; `stereo.rs` measures the left and right
@@ -156,6 +161,7 @@ The nine additions to **Detect** passed tests with generated sound and a check o
 and are **not yet tried with real songs or on the strip**. The values of the ready-made settings are a first guess.
 
 - [ ] Detect feels easy to follow with the groups closed, and **Reacts to** clearly calms or livens Sparkle and Drums
+- [ ] With Pulse, **Reacts to** at the left flashes only on strong beats after some bars, and in the middle as before
 - [ ] Graph: each sound shows its own curve and dots, and dragging its line moves its strength slider
 - [ ] The lights beside the settings flash with their sounds; Dance, Rock, Calm and Voice and guitar suit such songs
 - [ ] Half, Double and Tap the beat give the right BPM, and This is beat 1 moves the count to that beat

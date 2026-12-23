@@ -14,7 +14,7 @@ use super::color_reaction::{
 use super::color_sets::{corrected_custom_colors, CUSTOM_COLORS, RANDOM_COLORS};
 use super::note_analysis::circle_of_fifths_target;
 use super::bass_and_chords::Chord;
-use super::detect_settings::{corrected_hit_threshold, DetectSettings, ListenSettings, DEFAULT_HIT_THRESHOLD};
+use super::detect_settings::{corrected_hit_threshold, DetectSettings, ListenSettings, DEFAULT_BEAT_SENSITIVITY, DEFAULT_HIT_THRESHOLD};
 use super::light_touch::{vibrate, ColorEcho, LightNotes, LightTouch};
 use super::frame::{keep_short_flashes, Frame};
 use super::frame_writer::FrameSource;
@@ -502,6 +502,7 @@ impl MusicSource {
             _ => 0.0,
         };
         self.clock.start_frame(until);
+        self.clock.set_only_strong(settings.beat_line.is_none() && settings.detect.beat_sensitivity < DEFAULT_BEAT_SENSITIVITY);
         let clock = &mut self.clock;
         let mut pulses: Vec<StylePulse> = self.style_pulses.iter().copied().collect();
         let selected_trail = match settings.trail_sounds {
@@ -2197,6 +2198,22 @@ mod tests {
         let with_chord = |root, minor| LiveSound { chord: Some(Chord { root, minor }), chord_level: 0.9, ..quiet_music(0.0) };
         assert_eq!(color_with(RuleSound::Chord, with_chord(9, true)), (0, 0));
         assert_eq!(color_with(RuleSound::Chord, with_chord(5, false)), (240, 240));
+    }
+
+    #[test]
+    fn with_less_sensitivity_a_steady_song_flashes_only_on_its_strong_beats() {
+        for (beat_sensitivity, expected) in [(0.2, 10), (0.5, 20)] {
+            let mut chosen = settings(MusicStyle::Pulse);
+            chosen.strength = 1.0;
+            chosen.detect.beat_sensitivity = beat_sensitivity;
+            // Every second beat is strong enough to be heard, and the tempo stays at 120
+            let frames = frames_for(chosen, &[[0, 100, 100, 0]; 50], &SoundSource::ThisComputer, 154, |seconds, start| {
+                LiveSound { tempo: Some(Tempo { beats_per_minute: 120.0, steady: true }), ..steady_tempo_music(seconds, start, 60.0) }
+            });
+            let light: Vec<u16> = frames[77..].iter().map(|frame| frame.segments[25][2]).collect();
+            let flashes = light.windows(2).filter(|two| two[0] < 60 && two[1] >= 60).count();
+            assert!(flashes.abs_diff(expected) <= 1, "{beat_sensitivity}: {flashes} flashes in {light:?}");
+        }
     }
 
     #[test]

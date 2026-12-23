@@ -24,7 +24,7 @@ export const HINTS = {
       Reset: 'everything in Detect back to how it was at first, with your notes, key, tempo, bar and range too.',
     },
   },
-  reactsTo: { text: 'How strong a sound must be to count. Left: only the strongest, for calmer lights. Right: soft sounds too, for livelier ones. It moves the strengths of the drums, hits, your range, song parts and sudden loud moments together, and keeps the differences that you set between them. Beats follow it only with My line.' },
+  reactsTo: { text: 'How strong a sound must be to count. Left: only the strongest, for calmer lights. Right: soft sounds too, for livelier ones. It moves the strengths of the beats, drums, hits, your range, song parts and sudden loud moments together, and keeps the differences that you set between them. It shows only while your lights use one of these.' },
   beatGraph: { text: 'The last 6 seconds of one kind of sound, while the music lights run. It shows the beats, or the sounds of Drums and hits or My range while you have that open. The curve is how much each moment stands out from the sound just before it, the yellow line is how much it needs, and each dot is a beat or a hit. Drag the line up for fewer, or down for more. It is the same setting as the strength slider of that sound. For Beats it switches to My line.' },
   tempoHelp: {
     text: 'Helps when the app counts at the wrong speed. It still needs to hear beats, and places them in your tempo.',
@@ -53,6 +53,7 @@ export const HINTS = {
       'My line': 'only sounds above the line that you set count. It predicts nothing, so the lights can follow slightly later.',
     },
   },
+  beatSensitivity: { text: 'How strong a beat must be. In the middle, the app predicts every beat of a steady song. Low: only the strong beats flash, such as every second one, and it takes some bars to find where they repeat. High: soft beats fill the gaps where no strong one is heard. In a steady song with clear beats, high changes little, as every beat already flashes.' },
   beatSounds: { text: 'Which part of the sound My line watches. Bass follows a kick drum, Middle follows voices and snares, High follows cymbals, and All follows everything.' },
   shortestGap: { text: 'The shortest time between two beats. Low: fast beats all count. High: beats that come too soon are skipped, which calms the lights. 500 ms is 120 beats per minute.' },
   drumBeats: { text: 'Leaves out singing and long notes when it looks for beats and hits. Turn it on when a melody sets off beats, and off for music without drums.' },

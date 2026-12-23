@@ -110,6 +110,8 @@ export interface DetectSettings {
   only_key_notes: boolean;
   /** 0 to 1. */
   section_sensitivity: number;
+  /** 0 only strong beats to 1 soft ones too, without a beat line. */
+  beat_sensitivity: number;
   tempo_speed: TempoSpeed;
   /** The tapped beats per minute, 40 to 220, or null to find them. */
   own_tempo: number | null;
@@ -132,6 +134,7 @@ export const DEFAULT_DETECT: DetectSettings = {
   key: null,
   only_key_notes: false,
   section_sensitivity: 0.5,
+  beat_sensitivity: 0.5,
   tempo_speed: 'as_found',
   own_tempo: null,
   beats_per_bar: 4,
@@ -432,6 +435,7 @@ export function correctedDetect(value: unknown): DetectSettings {
     key: key ? { tonic: correctedRange(key.tonic, 0, 11, 0), minor: key.minor === true } : null,
     only_key_notes: fields.only_key_notes === true,
     section_sensitivity: share(fields.section_sensitivity, 0, 1, DEFAULT_DETECT.section_sensitivity),
+    beat_sensitivity: share(fields.beat_sensitivity, 0, 1, DEFAULT_DETECT.beat_sensitivity),
     tempo_speed: fields.tempo_speed === 'half' || fields.tempo_speed === 'double' ? fields.tempo_speed : 'as_found',
     own_tempo: typeof fields.own_tempo === 'number' && Number.isFinite(fields.own_tempo)
       ? Math.min(HIGHEST_TEMPO, Math.max(LOWEST_TEMPO, Math.round(fields.own_tempo * 10) / 10))

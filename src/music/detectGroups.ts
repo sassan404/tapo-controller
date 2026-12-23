@@ -8,7 +8,7 @@ export const DETECT_GROUPS = {
 export type DetectGroup = keyof typeof DETECT_GROUPS;
 
 const DETECT_FIELDS: Record<DetectGroup, (keyof DetectSettings)[]> = {
-  beats: ['tempo_speed', 'own_tempo', 'beats_per_bar'],
+  beats: ['beat_sensitivity', 'tempo_speed', 'own_tempo', 'beats_per_bar'],
   drums: ['kick', 'snare', 'hi_hat', 'hit_gap_milliseconds'],
   range: ['own_range'],
   notes: ['notes', 'note_clarity', 'key', 'only_key_notes'],
@@ -81,7 +81,7 @@ export function groupSummary(choices: MusicChoices, group: DetectGroup): string 
     case 'beats': {
       const tempo = detect.own_tempo !== null ? `${Math.round(detect.own_tempo)} BPM, tapped`
         : detect.tempo_speed === 'half' ? 'half speed' : detect.tempo_speed === 'double' ? 'double speed' : '';
-      return [choices.beat_line ? 'My line' : 'Automatic', choices.drum_beats && 'drums only', tempo, detect.beats_per_bar === 3 && '3 beats in a bar']
+      return [choices.beat_line ? 'My line' : detect.beat_sensitivity < 0.5 ? 'Strong beats' : detect.beat_sensitivity > 0.5 ? 'Soft beats too' : 'Automatic', choices.drum_beats && 'drums only', tempo, detect.beats_per_bar === 3 && '3 beats in a bar']
         .filter(Boolean).join(', ');
     }
     case 'drums': {

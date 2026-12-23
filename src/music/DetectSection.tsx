@@ -134,6 +134,12 @@ export function DetectSection({ choices, onChange }: {
               <span className="flex h-7 items-center"><HeardLight of={['beat']} /></span>
             </div>
 
+            {!beatLine && (
+              <div className="flex">
+                <Slider label="Beat sensitivity" hint={HINTS.beatSensitivity} value={Math.round(detect.beat_sensitivity * 100)}
+                  onChange={sensitivity => setDetect({ beat_sensitivity: sensitivity / 100 })} />
+              </div>
+            )}
             {beatLine && (
               <>
                 <div className={rowClassName}>

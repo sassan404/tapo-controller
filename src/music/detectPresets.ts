@@ -14,28 +14,28 @@ export const DETECT_PRESETS: Record<string, DetectPreset> = {
   Dance: {
     hit_threshold: 3, drum_beats: true,
     detect: {
-      kick: drum(2.5), snare: drum(3), hi_hat: drum(3), hit_gap_milliseconds: 130, note_clarity: 0.25,
+      beat_sensitivity: 0.5, kick: drum(2.5), snare: drum(3), hi_hat: drum(3), hit_gap_milliseconds: 130, note_clarity: 0.25,
       section_sensitivity: 0.6, jump_sensitivity: 0.5,
     },
   },
   Rock: {
     hit_threshold: 3.5, drum_beats: true,
     detect: {
-      kick: drum(3.5), snare: drum(3), hi_hat: drum(4), hit_gap_milliseconds: 150, note_clarity: 0.3,
+      beat_sensitivity: 0.5, kick: drum(3.5), snare: drum(3), hi_hat: drum(4), hit_gap_milliseconds: 150, note_clarity: 0.3,
       section_sensitivity: 0.3, jump_sensitivity: 0.5,
     },
   },
   Calm: {
     hit_threshold: 5, drum_beats: false,
     detect: {
-      kick: drum(5), snare: drum(5), hi_hat: drum(6), hit_gap_milliseconds: 400, note_clarity: 0.2,
+      beat_sensitivity: 0.5, kick: drum(5), snare: drum(5), hi_hat: drum(6), hit_gap_milliseconds: 400, note_clarity: 0.2,
       section_sensitivity: 0.3, jump_sensitivity: 0.3,
     },
   },
   'Voice and guitar': {
     hit_threshold: 2.5, drum_beats: false,
     detect: {
-      kick: drum(3, false), snare: drum(3, false), hi_hat: drum(3, false), hit_gap_milliseconds: 200, note_clarity: 0.35,
+      beat_sensitivity: 0.5, kick: drum(3, false), snare: drum(3, false), hi_hat: drum(3, false), hit_gap_milliseconds: 200, note_clarity: 0.35,
       section_sensitivity: 0.2, jump_sensitivity: 0.6,
     },
   },
