@@ -1,6 +1,6 @@
 # Handoff
 
-Where the work stands, for whoever continues it. Updated on 2026-12-23 after adding more detection to Music.
+Where the work stands, for whoever continues it. Updated on 2026-12-23 after adding nine more ways to detect or correct the sound in Music.
 Rules for working in this repository are in [`AGENTS.md`](../AGENTS.md). What the app does, and where the code is, are in
 [`README.md`](../README.md). This file only has what those two don't.
 
@@ -19,7 +19,7 @@ Update or delete this file when it no longer matches the code. The code is right
    npm run build:frontend
    ```
 
-   All four checks pass with no warnings, and there are 463 Rust tests. There are no frontend tests.
+   All four checks pass with no warnings, and there are 474 Rust tests. There are no frontend tests.
    A lower test count only follows removed tests.
 
 ## State
@@ -95,6 +95,14 @@ Update or delete this file when it no longer matches the code. The code is right
 - **Explanations behind a ?** in Music, the sound meter and the sliders shared with Play: `components/Hint.tsx` shows
   them, and all texts are in `music/musicHints.ts`. Change a text there when a setting changes. Put a `Hint` beside a
   label, never inside it. Paint and Show have none yet, and My rules only on **Sharp ↔ Smooth**. **Not yet tried in the app**.
+- **Nine additions to Detect**, in code and tests with generated sound only:
+  - `loudness_changes.rs` finds pauses, sudden loud moments and the energy; `stereo.rs` measures the left and right
+    channel, which `sound_input.rs` passes beside the mono sound; `tempo_help.rs` applies half, double and the tapped
+    tempo, and leaves out beats that do not fit it. The own range is measured in `SoundAnalyzer::set_own_range`.
+  - `mark_beat` passes a tap or **This is beat 1** to the running input. It is not a saved setting.
+  - `sound-levels` sends one graph for each kind of sound in every step, in the order of `GRAPH_LABELS` in
+    `BeatGraph.tsx` and the array in `sound_listener.rs`. Keep both orders the same.
+  - The ready-made settings and Reset are only in the interface, in `detectPresets.ts`.
 - **More detection**, in code and tests with generated sound only, **not yet tried with
   real songs, in the app or on the strip**:
   - `music/sound_listener.rs` turns samples into `LiveSound` and has no sound device, so tests can feed it a song.
@@ -102,7 +110,7 @@ Update or delete this file when it no longer matches the code. The code is right
     `MusicSettings::listening()`. New options go in `DetectSettings` (`detect_settings.rs`), whose defaults must detect
     as before, since old looks load with them.
   - `drum_detection.rs` (kick, snare, hi-hat), `section_detection.rs` (build-up, break, drop), `bar_tracking.rs` (the
-    first beat of four) and `bass_and_chords.rs`. Their limits at the top of each file were set with generated drums
+    first beat of three or four) and `bass_and_chords.rs`. Their limits at the top of each file were set with generated drums
     and tones, so real songs may need other values.
   - `HitRange` lists everything that a rule can flash on, in one order for all counts. The styles only use the first three.
   - The app listens only between Start and Stop. Listening before Start was built and taken out again on the user's
@@ -136,6 +144,16 @@ plays elsewhere, several strips at once, finding a strip whose IP address change
 `tapo` patches to its author.
 
 ### Still to try in the app
+
+The nine additions to **Detect** passed tests with generated sound and a check of the screens with pretend sound,
+and are **not yet tried with real songs or on the strip**. The values of the ready-made settings are a first guess.
+
+- [ ] Graph: each sound shows its own curve and dots, and dragging its line moves its strength slider
+- [ ] The lights beside the settings flash with their sounds; Dance, Rock, Calm and Voice and guitar suit such songs
+- [ ] Half, Double and Tap the beat give the right BPM, and This is beat 1 moves the count to that beat
+- [ ] My range on Deep bass follows the kick or bass; Go dark when the music stops works between songs
+- [ ] Sudden loud moment and Energy fit what you hear
+- [ ] Light each side: a sound on the left fills the first half, on this Mac too (it needs stereo sound from the system)
 
 - [ ] Virtual strip: **Use a virtual strip** works from the Devices list and without signing in, and is still there after a restart
 - [ ] **Large view** opens, stays in front, follows Paint, Gallery, Music and Play, and closes without stopping the music
