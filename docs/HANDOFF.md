@@ -1,6 +1,6 @@
 # Handoff
 
-Where the work stands, for whoever continues it. Updated on 2026-12-23 after regrouping the Music tab.
+Where the work stands, for whoever continues it. Updated on 2026-12-23 after adding more detection to Music.
 Rules for working in this repository are in [`AGENTS.md`](../AGENTS.md). What the app does, and where the code is, are in
 [`README.md`](../README.md). This file only has what those two don't.
 
@@ -19,7 +19,7 @@ Update or delete this file when it no longer matches the code. The code is right
    npm run build:frontend
    ```
 
-   All four checks pass with no warnings, and there are 442 Rust tests. There are no frontend tests.
+   All four checks pass with no warnings, and there are 464 Rust tests. There are no frontend tests.
    A lower test count only follows removed tests.
 
 ## State
@@ -95,6 +95,18 @@ Update or delete this file when it no longer matches the code. The code is right
 - **Explanations behind a ?** in Music, the sound meter and the sliders shared with Play: `components/Hint.tsx` shows
   them, and all texts are in `music/musicHints.ts`. Change a text there when a setting changes. Put a `Hint` beside a
   label, never inside it. Paint and Show have none yet, and My rules only on **Sharp ↔ Smooth**. **Not yet tried in the app**.
+- **More detection, and listening without lights**, in code and tests with generated sound only, **not yet tried with
+  real songs, in the app or on the strip**:
+  - `music/sound_listener.rs` turns samples into `LiveSound` and has no sound device, so tests can feed it a song.
+    `sound_input.rs` only opens the device. All that changes the analysis is one `ListenSettings`, made by
+    `MusicSettings::listening()`. New options go in `DetectSettings` (`detect_settings.rs`), whose defaults must detect
+    as before, since old looks load with them.
+  - `drum_detection.rs` (kick, snare, hi-hat), `section_detection.rs` (build-up, break, drop), `bar_tracking.rs` (the
+    first beat of four) and `bass_and_chords.rs`. Their limits at the top of each file were set with generated drums
+    and tones, so real songs may need other values.
+  - `HitRange` lists everything that a rule can flash on, in one order for all counts. The styles only use the first three.
+  - `Listening` in `music_commands.rs` holds the input that is heard without lights. `start_music` takes it over when
+    the source is the same. `src/music/useListening.ts` decides when to listen.
 - The 13 unused commands (`last_ip`, `device_info`, `device_effect`, `available_effects`,
   `list_presets`, `create_preset`, `delete_preset_cmd`, `apply_preset`, `list_schedules`,
   `create_schedule`, `update_schedule`, `delete_schedule_cmd` and `toggle_schedule`) were removed on
@@ -127,6 +139,13 @@ plays elsewhere, several strips at once, finding a strip whose IP address change
 - [ ] Virtual strip: **Use a virtual strip** works from the Devices list and without signing in, and is still there after a restart
 - [ ] **Large view** opens, stays in front, follows Paint, Gallery, Music and Play, and closes without stopping the music
 - [ ] Removing the virtual strip or logging out closes the window and, without an account, shows the sign-in screen
+- [ ] Music page open without **Start**: the meter and the beat graph move with the music of this computer, and stop on
+      another page or with a hidden window
+- [ ] **Room** keeps the microphone off until **Listen** or **Start**, and it is off again after **Stop** and after hiding the window
+- [ ] Kick, Snare and Hi-hat light up with the right drums in real songs. If not, tune `drum_detection.rs`
+- [ ] Build-up, Break and Drop fit a dance song, and **Bar** counts from the right beat
+- [ ] Turning off notes and choosing a key change the note that is picked
+- [ ] Rules with the new sounds light the strip, and older looks look the same
 - [ ] Music: the sound meter is below the strip in a wide window, and behind **More** in a small one
 - [ ] Every setting is found in its new part, changes the lights while music plays, and is remembered
 - [ ] The **?** explanations open with the mouse, a click and the keyboard, and read clearly
@@ -249,7 +268,7 @@ An L930 with 50 segments on firmware 1.4.3. L900 and L920 are untested.
   The tests' `FakeStrip` shares its `apply_write`. It proves nothing about the real strip's look or timing.
 - **The password** is only in memory and, with "Remember me", in the system keychain. It never goes to a
   file, a log or the interface.
-- **The microphone never starts by itself.** A music look does not say what to listen to, and Surprise me
+- **The microphone never starts by itself.** It needs **Listen** or **Start**, also after the window was hidden. A music look does not say what to listen to, and Surprise me
   never changes it.
 - **At most 3 large flashes per second,** applied to the final frames in `music/flash_limit.rs`.
 - **Next-color rules** use monotonic per-session hit counts per range and a beat pulse count, so
