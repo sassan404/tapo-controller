@@ -234,12 +234,17 @@ pub async fn auth_status(
 
 #[tauri::command]
 pub async fn list_devices(
+    app: tauri::AppHandle,
     devices: State<'_, DeviceManager>,
     storage: State<'_, StorageState>,
     strip_states: State<'_, StripStates>,
 ) -> Result<DevicesListResponse, String> {
-    let connected = devices.read().await;
     let saved = storage.0.get_saved_devices();
+    // It is always ready, also while the start still waits for a real strip that does not answer
+    if saved.iter().any(|device| is_virtual(&device.ip)) && !devices.read().await.contains_key(VIRTUAL_STRIP) {
+        connect_device(&app, VIRTUAL_STRIP, ConnectReason::Automatic).await.ok();
+    }
+    let connected = devices.read().await;
 
     let mut result = Vec::new();
     for s in saved {
