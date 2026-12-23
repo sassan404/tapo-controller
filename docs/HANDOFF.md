@@ -1,6 +1,6 @@
 # Handoff
 
-Where the work stands, for whoever continues it. Updated on 2026-12-22 after the Play tool, echo and vibration (step 8).
+Where the work stands, for whoever continues it. Updated on 2026-12-23 after regrouping the Music tab.
 Rules for working in this repository are in [`AGENTS.md`](../AGENTS.md). What the app does, and where the code is, are in
 [`README.md`](../README.md). This file only has what those two don't.
 
@@ -88,6 +88,13 @@ Update or delete this file when it no longer matches the code. The code is right
   are in localStorage (`play-choices`) and are not saved as looks. Music looks save `touch`; old looks load with
   echo and vibration off. **White flash on beats** and **Tint beats to the note** now work together with **Only my
   colors**.
+- **Music tab regrouped** (interface only, no change to the lights or saved looks), **not yet tried in the app**.
+  `MusicTab.tsx` keeps the choices and has one file per part: `ListenSection`, `DetectSection`, `ColorsSection`,
+  `ReactSection`, then Play along. New detection options go in `DetectSection`. The full `SoundMeter` moved to
+  `NowPanel`: always below the strip in the side layout, and behind **More** in the others.
+- **Explanations behind a ?** in Music, the sound meter and the sliders shared with Play: `components/Hint.tsx` shows
+  them, and all texts are in `music/musicHints.ts`. Change a text there when a setting changes. Put a `Hint` beside a
+  label, never inside it. Paint and Show have none yet, and My rules only on **Sharp ↔ Smooth**. **Not yet tried in the app**.
 - The 13 unused commands (`last_ip`, `device_info`, `device_effect`, `available_effects`,
   `list_presets`, `create_preset`, `delete_preset_cmd`, `apply_preset`, `list_schedules`,
   `create_schedule`, `update_schedule`, `delete_schedule_cmd` and `toggle_schedule`) were removed on
@@ -98,6 +105,13 @@ Update or delete this file when it no longer matches the code. The code is right
 
 In this order, unless the user says otherwise:
 
+0. **Color layouts for Music**, agreed on 2026-12-23. First the user tries the regrouped tab, may change the plan,
+   and tests steps 5 to 8 on the strip. Then:
+   - Ready-made layouts in the Colors part: Blocks (as `spread` in `color_sets.rs` does now), Stripes, Mirrored from
+     the middle and Smooth blend, with a preview grid. Saved with looks; old looks load as Blocks. Smooth blend is off
+     with **Only my colors**. *On the strip now* and saved designs keep their own places.
+   - My layout: painted on a grid like the one in `PaintStrip.tsx`, saved as palette positions instead of colors.
+   - Styles stay in React: a layout says where the colors are, a style how the music moves them.
 1. **Review the Gallery changes:** `look_history.rs`, `surprise_generator.rs`, `music/color_sets.rs`,
    `GallerySurprise.tsx`, `LookCard.tsx` and `Gallery.tsx`.
 2. **A real build:** `npm run build` has not been tried recently, and there is no installed app yet.
@@ -107,6 +121,12 @@ In this order, unless the user says otherwise:
 Other ideas, not agreed: moods as a Gallery filter, colour cycles, following a prepared song that
 plays elsewhere, several strips at once, finding a strip whose IP address changed, and offering the
 `tapo` patches to its author.
+
+### Still to try in the app
+
+- [ ] Music: the sound meter is below the strip in a wide window, and behind **More** in a small one
+- [ ] Every setting is found in its new part, changes the lights while music plays, and is remembered
+- [ ] The **?** explanations open with the mouse, a click and the keyboard, and read clearly
 
 ### Still to try on the real strip
 
