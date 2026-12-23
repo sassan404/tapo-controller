@@ -124,7 +124,7 @@ plays elsewhere, several strips at once, finding a strip whose IP address change
 
 ### Still to try in the app
 
-- [ ] Virtual strip: **Use a virtual strip** works without signing in, and is still there after a restart
+- [ ] Virtual strip: **Use a virtual strip** works from the Devices list and without signing in, and is still there after a restart
 - [ ] **Large view** opens, stays in front, follows Paint, Gallery, Music and Play, and closes without stopping the music
 - [ ] Removing the virtual strip or logging out closes the window and, without an account, shows the sign-in screen
 - [ ] Music: the sound meter is below the strip in a wide window, and behind **More** in a small one

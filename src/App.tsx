@@ -176,6 +176,14 @@ export default function App() {
     }
   };
 
+  const hasVirtualStrip = devices.some(device => device.is_virtual);
+  const virtualStripButton = (
+    <button type="button" onClick={handleUseVirtualStrip} disabled={connecting}
+      className="w-full py-2 text-sm text-zinc-400 hover:text-violet-400 border border-zinc-800 hover:border-zinc-700 rounded-lg transition-colors disabled:opacity-50">
+      Use a virtual strip
+    </button>
+  );
+
   const handleLogout = async () => {
     const result = await invoke<{ warning: string | null }>('logout');
     setWarning(result.warning ?? '');
@@ -354,10 +362,7 @@ export default function App() {
             </button>
           </form>
           <div className="mt-6 w-full max-w-xs space-y-2 border-t border-zinc-800 pt-6">
-            <button type="button" onClick={handleUseVirtualStrip} disabled={connecting}
-              className="w-full py-2 text-sm text-zinc-400 hover:text-violet-400 border border-zinc-800 hover:border-zinc-700 rounded-lg transition-colors disabled:opacity-50">
-              Use a virtual strip
-            </button>
+            {virtualStripButton}
             <p className="text-center text-xs text-zinc-500">Try the app without a strip or an account.</p>
           </div>
         </div>
@@ -410,7 +415,7 @@ export default function App() {
         <TitleBar />
         <div className="flex-1 flex flex-col w-full max-w-lg mx-auto p-4 md:p-6">
           {!isFirstDevice && (
-            <button onClick={() => setShowAddDevice(false)} className="flex items-center gap-1 text-zinc-400 hover:text-white mb-4">
+            <button onClick={() => { setShowAddDevice(false); setError(''); }} className="flex items-center gap-1 text-zinc-400 hover:text-white mb-4">
               <ChevronLeft size={16} /> Back
             </button>
           )}
@@ -470,12 +475,7 @@ export default function App() {
               className="w-full py-2.5 bg-violet-600 hover:bg-violet-500 rounded-lg text-sm font-medium disabled:opacity-50 flex items-center justify-center gap-2">
               {connecting ? <><Loader2 size={16} className="animate-spin" /> Connecting...</> : 'Add Device'}
             </button>
-            {!devices.some(device => device.is_virtual) && (
-              <button type="button" onClick={handleUseVirtualStrip} disabled={connecting}
-                className="w-full py-2 text-sm text-zinc-400 hover:text-violet-400 border border-zinc-800 hover:border-zinc-700 rounded-lg transition-colors disabled:opacity-50">
-                Use a virtual strip
-              </button>
-            )}
+            {!hasVirtualStrip && virtualStripButton}
             {isFirstDevice && (
               <button type="button" onClick={handleLogout} disabled={connecting}
                 className="w-full text-xs text-zinc-400 hover:text-violet-400 disabled:opacity-50">
@@ -567,6 +567,14 @@ export default function App() {
                   className="mt-2 px-4 py-2 bg-violet-600 hover:bg-violet-500 rounded-lg text-sm font-medium transition-colors">
                   Add Device
                 </button>
+              </div>
+            )}
+
+            {!hasVirtualStrip && (
+              <div className="space-y-2">
+                {virtualStripButton}
+                <p className="text-center text-xs text-zinc-500">Try things out without touching a real strip.</p>
+                {error && <p role="alert" className="text-center text-red-400 text-xs">{error} <ViewLogsLink /></p>}
               </div>
             )}
           </div>

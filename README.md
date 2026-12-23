@@ -111,7 +111,7 @@ You can also use **Device Discovery** to scan your local network instead of ente
 
 ### Trying It Without a Strip
 
-**Use a virtual strip**, on the sign-in and Add device screens, adds a pretend L930 with 50 segments. It needs no strip, network or Tapo account, and Gallery, Paint, Music, Play and shows all work with it. It is marked **Virtual**.
+**Use a virtual strip**, on the sign-in, Devices and Add device screens, adds a pretend L930 with 50 segments. It needs no strip, network or Tapo account, and Gallery, Paint, Music, Play and shows all work with it. It is marked **Virtual**.
 
 **Large view** opens a window with its glowing segments, which stays in front of the app. It shows what the strip was really sent, and how many changes per second it takes: about 7 to 8, like a real L930.
 
