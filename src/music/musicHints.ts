@@ -11,6 +11,7 @@ export const HINTS = {
       Room: 'what the microphone hears, for music from a speaker or an instrument.',
     },
   },
+  listenFirst: { text: 'Turns the microphone on without changing the lights, so that you can see what the app hears and set it up. It turns off when you leave this page or hide the window. Start also turns it on, for as long as the music lights run.' },
   lightDelay: { text: 'How long the strip takes to light up after the app tells it to. The app sends the beats that it predicts earlier by this much. Higher: the lights come earlier. Lower: they come later. It is kept for each strip.' },
 
   // Detect
@@ -25,7 +26,34 @@ export const HINTS = {
   beatSounds: { text: 'Which part of the sound My line watches. Bass follows a kick drum, Middle follows voices and snares, High follows cymbals, and All follows everything.' },
   shortestGap: { text: 'The shortest time between two beats. Low: fast beats all count. High: beats that come too soon are skipped, which calms the lights. 500 ms is 120 beats per minute.' },
   drumBeats: { text: 'Leaves out singing and long notes when it looks for beats and hits. Turn it on when a melody sets off beats, and off for music without drums.' },
-  hitStrength: { text: 'How much a bass, middle or high sound must stand out to count as a hit. Low: many hits, also soft ones. High: only the strongest. Sparkle, Drums and the hit sounds in My rules use it.' },
+  hitStrength: { text: 'How much a bass, middle or high sound must stand out to count as a hit. Low: many hits, also soft ones. High: only the strongest. The styles Sparkle and Drums and the hit sounds in My rules use it. Kick, snare and hi-hat have their own.' },
+  drumKit: {
+    text: 'Which drums the app looks for, each with its own strength. Low strength: soft hits count too. High: only the strongest. It tells them apart by their sound, so a clap or a rim can pass for a snare. A hi-hat that plays together with a snare is often missed.',
+    options: {
+      Kick: 'the deep thump of the bass drum.',
+      Snare: 'the sharp crack that often plays on the second and fourth beat.',
+      'Hi-hat': 'the short hiss of the small cymbals.',
+    },
+  },
+  hitGap: { text: 'After a hit, the same kind of hit is ignored for this long. Low: fast rolls count as many hits. High: calmer lights. The strip can show 7 or 8 changes a second, so below about 130 ms not every hit gets its own light. It works for the drums and for bass, middle and high hits.' },
+  notes: { text: 'Which notes count when the lights follow the notes. The line at the bottom of each note shows how strongly it sounds now, and turns yellow for the note that the app picked. Turn off notes that you want it to ignore.' },
+  key: {
+    text: 'The scale of the song.',
+    options: {
+      'Find it': 'the app works it out from the notes, after some seconds of music. It can mix up keys that share most of their notes, such as C major and A minor.',
+      'A key': 'choose it if you know it, or if the app finds a wrong one.',
+      'Ignore notes outside the key': 'leaves out notes that do not belong to the scale, which are often wrong guesses.',
+    },
+  },
+  noteClarity: { text: 'How much a note must stand out from the others. Low: it always picks a note, also in busy music. High: only clear notes count, such as one instrument or a voice alone.' },
+  sections: {
+    text: 'How large a change in the song has to be. Low: only big ones. High: small ones too, with more mistakes. It suits dance music best.',
+    options: {
+      'Build-up': 'the music keeps getting louder or brighter for some seconds.',
+      Break: 'the bass goes away while the music goes on.',
+      Drop: 'the bass comes back after at least 3 seconds without it.',
+    },
+  },
   sensitivity: { text: 'How much louder than the background noise the music must be. High: quiet music counts too, but noise may as well. Low: only clearly louder music counts. It is only for the microphone.' },
 
   // Colors
@@ -92,6 +120,11 @@ export const HINTS = {
       'Small dots': 'light up when a bass, middle or high hit is heard.',
       Drums: 'how much of the sound is short and hard, such as drums.',
       Melody: 'how much is held notes, such as singing or strings.',
+      'Build-up': 'fills while the music keeps rising.',
+      'Kick, Snare, Hi-hat': 'light up on each drum that is on.',
+      'Break and Drop': 'the bass goes away, and comes back.',
+      Bar: 'counts the beats to four, for songs with four beats in a bar. It needs a steady tempo and some bars of music.',
+      'Bass and Chord': 'the deepest note, and the chord. A small m means minor.',
       Mood: 'an estimate from the notes: warm for major, cool for minor.',
       Key: 'the scale the song seems to use. It needs some seconds of music.',
       BPM: 'beats per minute, the tempo.',

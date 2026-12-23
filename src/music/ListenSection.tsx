@@ -1,4 +1,4 @@
-import { Sparkles } from 'lucide-react';
+import { Mic, MicOff, Sparkles } from 'lucide-react';
 import { invoke } from '../invoke';
 import { Hint } from '../components/Hint';
 import { ViewLogsLink } from '../components/ViewLogsLink';
@@ -17,20 +17,24 @@ export interface Microphone {
 const SOURCE_LABELS = { this_computer: 'This computer', room: 'Room' };
 
 /** Starts and stops the music, and chooses what the app listens to. */
-export function ListenSection({ ip, live, choices, microphones, starting, error, onChange, onStart, onSurprise }: {
+export function ListenSection({ ip, live, choices, microphones, starting, error, isListening, onListen, onChange, onStart, onSurprise }: {
   ip: string;
   live: ReturnType<typeof useLiveOutput>;
   choices: MusicChoices;
   microphones: Microphone[];
   starting: boolean;
   error: string;
+  /** Whether the sound is heard without lighting the strip. */
+  isListening: boolean;
+  /** Turns the microphone on or off without lighting the strip. */
+  onListen: (listens: boolean) => void;
   onChange: (changed: Partial<MusicChoices>) => void;
   onStart: () => void;
   onSurprise: () => void;
 }) {
   const musicPlays = live.activity === 'music';
   return (
-    <MusicSection title="Listen" explanation="The app listens only while the music runs.">
+    <MusicSection title="Listen" explanation="Start lights the strip. This computer is already heard while this page is open.">
       <div className="flex items-center gap-2">
         {musicPlays ? (
           <button type="button" onClick={() => stopMusic(ip)}
@@ -64,14 +68,28 @@ export function ListenSection({ ip, live, choices, microphones, starting, error,
         </div>
       </div>
       {choices.sourceKind === 'room' && (
-        <label className={rowClassName}>
-          <span className={labelClassName}>Microphone</span>
-          <select value={choices.microphoneId} onChange={event => onChange({ microphoneId: event.target.value })}
-            className="flex-1 min-w-0 px-2 py-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-sm text-zinc-200">
-            <option value="">Default microphone</option>
-            {microphones.map(microphone => <option key={microphone.id} value={microphone.id}>{microphone.name}</option>)}
-          </select>
-        </label>
+        <>
+          <label className={rowClassName}>
+            <span className={labelClassName}>Microphone</span>
+            <select value={choices.microphoneId} onChange={event => onChange({ microphoneId: event.target.value })}
+              className="flex-1 min-w-0 px-2 py-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-sm text-zinc-200">
+              <option value="">Default microphone</option>
+              {microphones.map(microphone => <option key={microphone.id} value={microphone.id}>{microphone.name}</option>)}
+            </select>
+          </label>
+          {!musicPlays && (
+            <div className={rowClassName}>
+              <RowLabel id="listen-first" label="Try it first" hint={HINTS.listenFirst} />
+              <div role="group" aria-labelledby="listen-first" className="flex flex-wrap items-center gap-2">
+                <button type="button" onClick={() => onListen(!isListening)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg bg-zinc-800 text-zinc-300 hover:bg-zinc-700">
+                  {isListening ? <MicOff size={14} /> : <Mic size={14} />} {isListening ? 'Stop listening' : 'Listen'}
+                </button>
+                <span className="text-xs text-zinc-500">{isListening ? 'The microphone is on.' : 'The microphone is off.'}</span>
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       <SaveMusicLook settings={musicSettings(choices)} />

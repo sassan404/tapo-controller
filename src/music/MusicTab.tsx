@@ -10,6 +10,7 @@ import { useLiveOutput } from './liveOutput';
 import { MusicSection } from './MusicStyleSettings';
 import { correctedRules, LightRule, loadChoices, MusicChoices, musicSettings, rememberChoices, soundSource, STYLE_LABELS } from './musicChoices';
 import { ReactSection } from './ReactSection';
+import { useListening } from './useListening';
 
 /** Lights the strip with the music. Everything is preselected, so that Start works at once. */
 export function MusicTab({ ip, savedScenes, scenes }: {
@@ -48,6 +49,7 @@ export function MusicTab({ ip, savedScenes, scenes }: {
   }, [colorSets, scenes]);
 
   const musicPlays = live.activity === 'music';
+  const { isListening, setUsesMicrophone } = useListening(choices, musicPlays, setError);
   const chosenSet = colorSets.find(set => set.key === choices.colors);
   const chosenColors = choices.colors === CUSTOM_COLORS ? choices.custom_colors : chosenSet?.colors ?? [];
   const ruleColorChoices = choices.colors === RANDOM_COLORS ? [] : chosenColors;
@@ -57,8 +59,11 @@ export function MusicTab({ ip, savedScenes, scenes }: {
     const newChoices = { ...choices, ...changed };
     setChoices(newChoices);
     rememberChoices(newChoices);
-    if (!musicPlays) return;
     const report = (changeError: unknown) => setError(String(changeError));
+    if (!musicPlays) {
+      if (isListening) invoke('update_listening', { settings: musicSettings(newChoices) }).catch(report);
+      return;
+    }
     if ('sourceKind' in changed || 'microphoneId' in changed) {
       invoke('change_music_source', { source: soundSource(newChoices) }).catch(report);
     } else {
@@ -117,8 +122,9 @@ export function MusicTab({ ip, savedScenes, scenes }: {
   return (
     <>
       <ListenSection ip={ip} live={live} choices={choices} microphones={microphones} starting={starting} error={error}
-        onChange={choose} onStart={() => start(choices)} onSurprise={surprise} />
-      <DetectSection choices={choices} musicPlays={musicPlays} onChange={choose} />
+        isListening={isListening}
+        onListen={setUsesMicrophone} onChange={choose} onStart={() => start(choices)} onSurprise={surprise} />
+      <DetectSection choices={choices} hearsSound={musicPlays || isListening} onChange={choose} />
       <ColorsSection choices={choices} colorSets={colorSets} onChange={choose} onRandom={chooseRandom} />
       <ReactSection choices={choices} colors={ruleColorChoices} hasOneColor={!usesUnknownColors && chosenColors.length === 1}
         calming={live.held_back_share > 0.1} rulesMessage={rulesMessage} rulesError={rulesError}

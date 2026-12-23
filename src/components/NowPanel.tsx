@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, Mic, Power, Save, SlidersHorizontal, Square, Sun, Undo2 } from 'lucide-react';
 import { invoke } from '../invoke';
 import { stopMusic } from '../music/liveOutput';
-import { SoundMeter } from '../music/SoundMeter';
+import { SoundMeter, useIsListening } from '../music/SoundMeter';
 import { changeWord } from '../sceneDescriptions';
 import type { StripReading } from '../stripReading';
 import type { PanelLayout } from '../usePanelLayout';
@@ -55,6 +55,7 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTo
   const { live, look, condition, changesState } = reading;
   const [isKeptOpen, setKeptOpen] = useState(() => localStorage.getItem(OPEN_KEY) === 'true');
   const [openSection, setOpenSection] = useState<'adjust' | 'save' | null>(null);
+  const isListening = useIsListening();
   const [isSoundOpen, setSoundOpen] = useState(false);
   const [actionError, setActionError] = useState('');
   const [savedName, setSavedName] = useState('');
@@ -73,7 +74,8 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTo
     localStorage.setItem(OPEN_KEY, String(!isOpen));
   };
 
-  const showsSound = live.activity === 'music' && !condition;
+  // The Music page also listens without lights, whatever is on the strip
+  const showsSound = live.activity === 'music' ? !condition : isListening;
   // Only the side has room for the full meter without covering the tab
   const showsFullSound = showsSound && (layout === 'side' || isSoundOpen);
 

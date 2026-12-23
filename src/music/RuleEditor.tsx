@@ -4,7 +4,7 @@ import type { SegmentColor } from '../segmentAnimation';
 import { segmentStyle } from '../segmentStyle';
 import {
   correctedLightRule, defaultLightRule, LightRule, MAXIMUM_LIGHT_RULES, MAXIMUM_RULE_COLORS,
-  RULE_EFFECT_LABELS, RULE_EFFECTS_FOR_SOUND, RULE_SOUND_LABELS, RuleArea, RuleColor, RuleEffect, RuleSound,
+  RULE_EFFECT_LABELS, RULE_EFFECTS_FOR_SOUND, RULE_SOUND_GROUPS, RULE_SOUND_LABELS, RuleArea, RuleColor, RuleEffect, RuleSound,
   SpectrumBands,
 } from './musicChoices';
 import { Choice, labelClassName, rowClassName, Slider, SmoothnessSlider } from './MusicStyleSettings';
@@ -102,8 +102,10 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
             update({ sound, effect });
           }}
           className="px-2 py-1 bg-zinc-900 border border-zinc-800 rounded-lg text-zinc-200">
-          {(Object.keys(RULE_SOUND_LABELS) as RuleSound[]).map(sound => (
-            <option key={sound} value={sound}>{RULE_SOUND_LABELS[sound]}</option>
+          {Object.entries(RULE_SOUND_GROUPS).map(([group, sounds]) => (
+            <optgroup key={group} label={group}>
+              {sounds.map(sound => <option key={sound} value={sound}>{RULE_SOUND_LABELS[sound]}</option>)}
+            </optgroup>
           ))}
         </select>
         <span aria-hidden="true" className="text-zinc-500">→</span>

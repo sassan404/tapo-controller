@@ -33,9 +33,11 @@ export const COLOR_REACTION_LABELS = {
 export const BEAT_SOUND_LABELS = { all: 'All', bass: 'Bass', middle: 'Middle', high: 'High' };
 
 export const RULE_SOUND_LABELS = {
-  beat: 'Beat', bass_hit: 'Bass hit', middle_hit: 'Middle hit', high_hit: 'High hit',
+  beat: 'Beat', bar_start: 'Bar start', bass_hit: 'Bass hit', middle_hit: 'Middle hit', high_hit: 'High hit',
+  kick: 'Kick', snare: 'Snare', hi_hat: 'Hi-hat', drop: 'Drop',
   volume: 'Volume', bass: 'Bass', middle: 'Middle', high: 'High', tone: 'Tone',
   note: 'Note', drums: 'Drums', melody: 'Melody', bands: 'Bands',
+  build_up: 'Build-up', quiet_break: 'Break', bass_note: 'Bass note', chord: 'Chord',
 };
 
 export const RULE_EFFECT_LABELS = {
@@ -54,6 +56,62 @@ export type RuleSound = keyof typeof RULE_SOUND_LABELS;
 export type RuleEffect = keyof typeof RULE_EFFECT_LABELS;
 export type RuleColor = 'own' | 'white' | 'note_light' | { set_color: number };
 
+/** The sounds of a rule in the groups of its list. */
+export const RULE_SOUND_GROUPS: Record<string, RuleSound[]> = {
+  Beats: ['beat', 'bar_start'],
+  Drums: ['kick', 'snare', 'hi_hat', 'drums'],
+  Hits: ['bass_hit', 'middle_hit', 'high_hit'],
+  Loudness: ['volume', 'bass', 'middle', 'high', 'bands'],
+  'Notes and tone': ['note', 'bass_note', 'chord', 'melody', 'tone'],
+  'Parts of a song': ['build_up', 'quiet_break', 'drop'],
+};
+
+export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
+export const DRUM_LABELS = { kick: 'Kick', snare: 'Snare', hi_hat: 'Hi-hat' } as const;
+export type Drum = keyof typeof DRUM_LABELS;
+
+export interface DrumChoice {
+  enabled: boolean;
+  /** 1.5 to 12, like the hit strength. */
+  threshold: number;
+}
+
+export interface MusicKey {
+  /** C = 0. */
+  tonic: number;
+  minor: boolean;
+}
+
+/** As detect_settings.rs reads them. */
+export interface DetectSettings {
+  kick: DrumChoice;
+  snare: DrumChoice;
+  hi_hat: DrumChoice;
+  /** 50 to 1000 milliseconds. */
+  hit_gap_milliseconds: number;
+  /** Which notes count, C first. */
+  notes: boolean[];
+  /** 0.1 to 0.8. */
+  note_clarity: number;
+  /** Null finds the key. */
+  key: MusicKey | null;
+  only_key_notes: boolean;
+  /** 0 to 1. */
+  section_sensitivity: number;
+}
+
+export const DEFAULT_DETECT: DetectSettings = {
+  kick: { enabled: true, threshold: 3 },
+  snare: { enabled: true, threshold: 3 },
+  hi_hat: { enabled: true, threshold: 3 },
+  hit_gap_milliseconds: 150,
+  notes: NOTE_NAMES.map(() => true),
+  note_clarity: 0.25,
+  key: null,
+  only_key_notes: false,
+  section_sensitivity: 0.5,
+};
+
 export const MAXIMUM_LIGHT_RULES = 8;
 export const MAXIMUM_RULE_COLORS = 8;
 
@@ -62,6 +120,11 @@ export const RULE_EFFECTS_FOR_SOUND: Record<RuleSound, RuleEffect[]> = {
   bass_hit: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
   middle_hit: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
   high_hit: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
+  bar_start: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
+  kick: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
+  snare: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
+  hi_hat: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
+  drop: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
   volume: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
   bass: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
   middle: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
@@ -70,6 +133,10 @@ export const RULE_EFFECTS_FOR_SOUND: Record<RuleSound, RuleEffect[]> = {
   note: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
   drums: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
   melody: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
+  build_up: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
+  quiet_break: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
+  bass_note: ['follow_color', 'glow', 'fill', 'trail', 'drift'],
+  chord: ['follow_color', 'glow', 'fill', 'trail', 'drift'],
   bands: ['spectrum'],
 };
 
@@ -181,6 +248,7 @@ export interface MusicChoices {
   sparkle_count: number;
   hit_threshold: number;
   spectrum_bands: SpectrumBands;
+  detect: DetectSettings;
   drum_beats: boolean;
   white_flash: boolean;
   note_tint: boolean;
@@ -213,6 +281,7 @@ export interface MusicSettings {
   sparkle_count: number;
   hit_threshold: number;
   spectrum_bands: SpectrumBands;
+  detect: DetectSettings;
   drum_beats: boolean;
   white_flash: boolean;
   note_tint: boolean;
@@ -241,7 +310,7 @@ const DEFAULT_CHOICES: MusicChoices = {
   color_reaction: 'next_color_on_beat', beats_per_color: 1, color_amount: 70,
   beat_line: null, flash_shape: null, smoothness: 0, beats_per_flash: 1,
   wave_start: 'center', wave_speed: 25, ripple_tail: 12, trail_sounds: 'volume',
-  sparkle_count: 4, hit_threshold: 3.0, spectrum_bands: 16,
+  sparkle_count: 4, hit_threshold: 3.0, spectrum_bands: 16, detect: DEFAULT_DETECT,
   drum_beats: false, white_flash: false, note_tint: false, strict_colors: true, touch: DEFAULT_TOUCH, rules: [], use_rules: false,
 };
 
@@ -281,6 +350,32 @@ function correctedHitThreshold(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value)
     ? Math.round(Math.min(12, Math.max(1.5, value)) * 10) / 10
     : 3.0;
+}
+
+function correctedDrum(value: unknown): DrumChoice {
+  const fields = typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
+  return { enabled: fields.enabled !== false, threshold: correctedHitThreshold(fields.threshold) };
+}
+
+/** Keeps the key order that JSON text comparisons expect. Older choices get the defaults. */
+export function correctedDetect(value: unknown): DetectSettings {
+  const fields = typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
+  const notes = NOTE_NAMES.map((_, note) => !Array.isArray(fields.notes) || fields.notes[note] !== false);
+  const key = typeof fields.key === 'object' && fields.key !== null ? fields.key as Record<string, unknown> : null;
+  const share = (number: unknown, lowest: number, highest: number, fallback: number) => (
+    typeof number === 'number' && Number.isFinite(number) ? Math.round(Math.min(highest, Math.max(lowest, number)) * 100) / 100 : fallback
+  );
+  return {
+    kick: correctedDrum(fields.kick),
+    snare: correctedDrum(fields.snare),
+    hi_hat: correctedDrum(fields.hi_hat),
+    hit_gap_milliseconds: correctedMilliseconds(fields.hit_gap_milliseconds, 50, 1000, DEFAULT_DETECT.hit_gap_milliseconds),
+    notes: notes.includes(true) ? notes : [...DEFAULT_DETECT.notes],
+    note_clarity: share(fields.note_clarity, 0.1, 0.8, DEFAULT_DETECT.note_clarity),
+    key: key ? { tonic: correctedRange(key.tonic, 0, 11, 0), minor: key.minor === true } : null,
+    only_key_notes: fields.only_key_notes === true,
+    section_sensitivity: share(fields.section_sensitivity, 0, 1, DEFAULT_DETECT.section_sensitivity),
+  };
 }
 
 function correctedAmount(amount: unknown): number {
@@ -423,6 +518,7 @@ export function loadChoices(): MusicChoices {
       sparkle_count: correctedRange(merged.sparkle_count, 1, 6, 4),
       hit_threshold: correctedHitThreshold(merged.hit_threshold),
       spectrum_bands: merged.spectrum_bands === undefined ? 16 : correctedSpectrumBands(merged.spectrum_bands),
+      detect: correctedDetect(merged.detect),
       drum_beats: merged.drum_beats === true,
       white_flash: merged.white_flash === true,
       note_tint: merged.note_tint === true,
@@ -447,7 +543,7 @@ export function soundSource({ sourceKind, microphoneId }: MusicChoices): SoundSo
 export function musicSettings({
   style, colors, custom_colors, sensitivity, strength, color_reaction, beats_per_color, color_amount,
   beat_line, flash_shape, smoothness, beats_per_flash, wave_start, wave_speed, ripple_tail, trail_sounds,
-  sparkle_count, hit_threshold, spectrum_bands, drum_beats, white_flash, note_tint, strict_colors, touch, rules, use_rules,
+  sparkle_count, hit_threshold, spectrum_bands, detect, drum_beats, white_flash, note_tint, strict_colors, touch, rules, use_rules,
 }: MusicChoices): MusicSettings {
   return {
     style,
@@ -469,6 +565,7 @@ export function musicSettings({
     sparkle_count: correctedRange(sparkle_count, 1, 6, 4),
     hit_threshold: correctedHitThreshold(hit_threshold),
     spectrum_bands: correctedSpectrumBands(spectrum_bands),
+    detect: correctedDetect(detect),
     drum_beats: drum_beats === true,
     white_flash: white_flash === true,
     note_tint: note_tint === true,
@@ -510,6 +607,7 @@ export function withLook(choices: MusicChoices, { settings }: MusicLook): MusicC
     sparkle_count: correctedRange(settings.sparkle_count, 1, 6, 4),
     hit_threshold: correctedHitThreshold(settings.hit_threshold),
     spectrum_bands: correctedSpectrumBands(settings.spectrum_bands),
+    detect: correctedDetect(settings.detect),
     drum_beats: settings.drum_beats === true,
     white_flash: settings.white_flash === true,
     note_tint: settings.note_tint === true,
