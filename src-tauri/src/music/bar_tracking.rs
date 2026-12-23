@@ -1,7 +1,7 @@
-//! Finds the first beat of each bar, for music that counts to four.
+//! Finds the first beat of each bar, for music that counts to three or four.
 use super::beat_detection::Tempo;
 
-const BEATS: usize = 4;
+const MOST_BEATS: usize = 4;
 /// How long the last steady tempo is kept while the tempo is unclear.
 const KEEP_TEMPO_SECONDS: f64 = 6.0;
 /// A tempo that differs more than this starts the search again.
@@ -47,27 +47,68 @@ pub struct BarStep {
     pub started_at: Option<f64>,
 }
 
-#[derive(Default)]
 pub struct BarTracker {
+    beats: usize,
     beat_seconds: f64,
     last_steady_at: f64,
     last_beat_at: Option<f64>,
-    /// Counts the beats to four, from an arbitrary one.
+    /// Counts the beats of a bar, from an arbitrary one.
     place: usize,
-    scores: [f32; BEATS],
+    scores: [f32; MOST_BEATS],
     beats_heard: u32,
     added_beats: u32,
     first: Option<usize>,
+    /// The user said which beat is the first, until the tempo is lost.
+    is_first_set: bool,
+}
+
+impl Default for BarTracker {
+    fn default() -> Self {
+        Self::new(MOST_BEATS)
+    }
 }
 
 impl BarTracker {
+    fn new(beats: usize) -> Self {
+        Self {
+            beats,
+            beat_seconds: 0.0,
+            last_steady_at: 0.0,
+            last_beat_at: None,
+            place: 0,
+            scores: [0.0; MOST_BEATS],
+            beats_heard: 0,
+            added_beats: 0,
+            first: None,
+            is_first_set: false,
+        }
+    }
+
+    pub fn set_beats_per_bar(&mut self, beats: u8) {
+        let beats = usize::from(beats).clamp(2, MOST_BEATS);
+        if beats != self.beats {
+            *self = Self::new(beats);
+        }
+    }
+
+    /// The user says that the beat nearest to this moment is the first of a bar.
+    pub fn mark_first(&mut self, at: f64) {
+        if let Some(last_beat_at) = self.last_beat_at {
+            self.first = Some(self.place_after((at - last_beat_at) / self.beat_seconds));
+            self.is_first_set = true;
+        }
+    }
+
+    fn place_after(&self, beats: f64) -> usize {
+        (self.place as i64 + beats.round() as i64).rem_euclid(self.beats as i64) as usize
+    }
+
     pub fn add_clue(&mut self, clue: BarClue, at: f64) {
         let Some(last_beat_at) = self.last_beat_at else { return };
         let (weight, farthest) = clue.weight();
         let beats = (at - last_beat_at) / self.beat_seconds;
-        if (beats - beats.round()).abs() <= farthest && beats.abs() <= BEATS as f64 {
-            let place = (self.place as i64 + beats.round() as i64).rem_euclid(BEATS as i64) as usize;
-            self.scores[place] += weight;
+        if (beats - beats.round()).abs() <= farthest && beats.abs() <= self.beats as f64 {
+            self.scores[self.place_after(beats)] += weight;
         }
     }
 
@@ -76,12 +117,12 @@ impl BarTracker {
         if let Some(tempo) = tempo.filter(|tempo| tempo.steady && tempo.beats_per_minute > 0.0) {
             let beat_seconds = 60.0 / f64::from(tempo.beats_per_minute);
             if (beat_seconds / self.beat_seconds - 1.0).abs() > TEMPO_CHANGE || self.last_beat_at.is_none() {
-                *self = Self::default();
+                *self = Self::new(self.beats);
             }
             self.beat_seconds = beat_seconds;
             self.last_steady_at = seconds;
         } else if self.beat_seconds > 0.0 && (tempo.is_none() || seconds - self.last_steady_at > KEEP_TEMPO_SECONDS) {
-            *self = Self::default();
+            *self = Self::new(self.beats);
         }
         if self.beat_seconds <= 0.0 {
             return BarStep::default();
@@ -115,23 +156,23 @@ impl BarTracker {
 
         let mut started_at = None;
         if let Some((beats, at)) = counted {
-            self.place = (self.place + beats) % BEATS;
+            self.place = (self.place + beats) % self.beats;
             self.beats_heard = self.beats_heard.saturating_add(1);
             self.scores.iter_mut().for_each(|score| *score *= KEPT_PER_BEAT);
             self.choose_first();
             started_at = (self.first == Some(self.place)).then_some(at);
         }
         BarStep {
-            beat_in_bar: self.first.map(|first| ((self.place + BEATS - first) % BEATS) as u8 + 1),
+            beat_in_bar: self.first.map(|first| ((self.place + self.beats - first) % self.beats) as u8 + 1),
             started_at,
         }
     }
 
     fn choose_first(&mut self) {
-        if self.beats_heard < BEATS_BEFORE_FIRST {
+        if self.is_first_set || self.beats_heard < BEATS_BEFORE_FIRST {
             return;
         }
-        let best = (0..BEATS).fold(0, |best, place| if self.scores[place] > self.scores[best] { place } else { best });
+        let best = (0..self.beats).fold(0, |best, place| if self.scores[place] > self.scores[best] { place } else { best });
         if self.first.is_none_or(|first| self.scores[best] > self.scores[first] + CHANGE_MARGIN) {
             self.first = Some(best);
         }
@@ -181,6 +222,23 @@ mod tests {
         // An extra beat between two others
         let step = tracker.add(24.0 + 0.22, Some(24.22), TEMPO);
         assert_eq!(step.started_at, None);
+    }
+
+    #[test]
+    fn the_user_can_say_which_beat_is_the_first_and_how_many_there_are() {
+        let mut tracker = BarTracker::default();
+        play(&mut tracker, 0..21, |_| true);
+        // Pressed a little after beat 20
+        tracker.mark_first(10.1);
+        let starts = |steps: Vec<(usize, BarStep)>| -> Vec<usize> {
+            steps.iter().filter(|(_, step)| step.started_at.is_some()).map(|(beat, _)| *beat).collect()
+        };
+        assert_eq!(starts(play(&mut tracker, 21..36, |_| true)), [24, 28, 32], "the drums do not move it back");
+
+        tracker.set_beats_per_bar(3);
+        play(&mut tracker, 36..50, |_| true);
+        tracker.mark_first(24.6);
+        assert_eq!(starts(play(&mut tracker, 50..60, |_| true)), [52, 55, 58]);
     }
 
     #[test]

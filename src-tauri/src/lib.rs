@@ -310,6 +310,7 @@ pub fn run() {
             music::music_commands::change_music_source,
             music::music_commands::rules_from_style,
             music::music_commands::test_light_rule,
+            music::music_commands::mark_beat,
             music::music_looks::list_music_looks,
             music::music_looks::save_music_look,
             music::music_looks::rename_music_look,

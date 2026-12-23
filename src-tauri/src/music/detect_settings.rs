@@ -12,6 +12,16 @@ const LOWEST_NOTE_CLARITY: f32 = 0.1;
 const HIGHEST_NOTE_CLARITY: f32 = 0.8;
 const DEFAULT_SECTION_SENSITIVITY: f32 = 0.5;
 
+pub const DEFAULT_BEATS_PER_BAR: u8 = 4;
+const LOWEST_TEMPO: f32 = 40.0;
+const HIGHEST_TEMPO: f32 = 220.0;
+const LOWEST_FREQUENCY: u16 = 20;
+const HIGHEST_FREQUENCY: u16 = 16_000;
+/// The upper end of a range is at least this many times its lower end.
+const NARROWEST_RANGE: f32 = 1.25;
+const DEFAULT_PAUSE_MILLISECONDS: u16 = 400;
+const DEFAULT_JUMP_SENSITIVITY: f32 = 0.5;
+
 /// The semitones of the major and the natural minor scale above the tonic.
 const MAJOR_SCALE: [u8; 7] = [0, 2, 4, 5, 7, 9, 11];
 const MINOR_SCALE: [u8; 7] = [0, 2, 3, 5, 7, 8, 10];
@@ -28,6 +38,47 @@ pub struct DrumChoice {
 impl Default for DrumChoice {
     fn default() -> Self {
         Self { enabled: true, threshold: DEFAULT_HIT_THRESHOLD }
+    }
+}
+
+/// Corrects a tempo that was found at half or twice its speed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TempoSpeed {
+    Half,
+    #[default]
+    AsFound,
+    Double,
+}
+
+/// A part of the sound that the user picks, from low to high.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct OwnRange {
+    /// In Hz.
+    pub lowest: u16,
+    pub highest: u16,
+    /// How much a hit must stand out, like the hit strength.
+    pub threshold: f32,
+}
+
+impl Default for OwnRange {
+    /// The deep bass.
+    fn default() -> Self {
+        Self { lowest: 40, highest: 120, threshold: DEFAULT_HIT_THRESHOLD }
+    }
+}
+
+impl OwnRange {
+    fn corrected(self) -> Self {
+        let (lowest, highest) = (self.lowest.min(self.highest), self.lowest.max(self.highest));
+        let lowest = lowest.clamp(LOWEST_FREQUENCY, (f32::from(HIGHEST_FREQUENCY) / NARROWEST_RANGE) as u16);
+        let least_highest = (f32::from(lowest) * NARROWEST_RANGE).ceil() as u16;
+        Self {
+            lowest,
+            highest: highest.clamp(least_highest, HIGHEST_FREQUENCY),
+            threshold: corrected_hit_threshold(self.threshold),
+        }
     }
 }
 
@@ -50,6 +101,18 @@ pub struct DetectSettings {
     pub only_key_notes: bool,
     /// From 0 to 1. Higher finds smaller build-ups, breaks and drops.
     pub section_sensitivity: f32,
+    pub tempo_speed: TempoSpeed,
+    /// The beats per minute that the user tapped, or `None` to find the tempo.
+    pub own_tempo: Option<f32>,
+    /// 3 or 4.
+    pub beats_per_bar: u8,
+    pub own_range: OwnRange,
+    /// How long the music has to stop for a pause.
+    pub pause_milliseconds: u16,
+    /// Whether the lights go out in a pause.
+    pub dark_in_pauses: bool,
+    /// From 0 to 1. Higher finds smaller jumps in the volume.
+    pub jump_sensitivity: f32,
 }
 
 impl Default for DetectSettings {
@@ -64,6 +127,13 @@ impl Default for DetectSettings {
             key: None,
             only_key_notes: false,
             section_sensitivity: DEFAULT_SECTION_SENSITIVITY,
+            tempo_speed: TempoSpeed::AsFound,
+            own_tempo: None,
+            beats_per_bar: DEFAULT_BEATS_PER_BAR,
+            own_range: OwnRange::default(),
+            pause_milliseconds: DEFAULT_PAUSE_MILLISECONDS,
+            dark_in_pauses: false,
+            jump_sensitivity: DEFAULT_JUMP_SENSITIVITY,
         }
     }
 }
@@ -93,6 +163,13 @@ impl DetectSettings {
             key: self.key.map(|key| DetectedKey { tonic: key.tonic % 12, ..key }),
             only_key_notes: self.only_key_notes,
             section_sensitivity: finite(self.section_sensitivity, 0.0, 1.0, DEFAULT_SECTION_SENSITIVITY),
+            tempo_speed: self.tempo_speed,
+            own_tempo: self.own_tempo.filter(|tempo| tempo.is_finite()).map(|tempo| tempo.clamp(LOWEST_TEMPO, HIGHEST_TEMPO)),
+            beats_per_bar: if self.beats_per_bar == 3 { 3 } else { DEFAULT_BEATS_PER_BAR },
+            own_range: self.own_range.corrected(),
+            pause_milliseconds: self.pause_milliseconds.clamp(200, 3000),
+            dark_in_pauses: self.dark_in_pauses,
+            jump_sensitivity: finite(self.jump_sensitivity, 0.0, 1.0, DEFAULT_JUMP_SENSITIVITY),
         }
     }
 
@@ -143,6 +220,21 @@ mod tests {
         assert_eq!((wrong.snare.threshold, wrong.hit_gap_milliseconds, wrong.notes), (12.0, 50, [true; 12]));
         assert_eq!((wrong.note_clarity, wrong.section_sensitivity), (NOTE_CLARITY, 1.0));
         assert_eq!(wrong.key.unwrap().tonic, 2);
+
+        let wrong = DetectSettings {
+            own_tempo: Some(900.0),
+            beats_per_bar: 9,
+            own_range: OwnRange { lowest: 60_000, highest: 5, threshold: 0.0 },
+            pause_milliseconds: 0,
+            jump_sensitivity: f32::NAN,
+            ..Default::default()
+        }.corrected();
+        assert_eq!((wrong.own_tempo, wrong.beats_per_bar, wrong.pause_milliseconds, wrong.jump_sensitivity), (Some(220.0), 4, 200, 0.5));
+        assert_eq!(wrong.own_range, OwnRange { lowest: 20, highest: 16_000, threshold: 1.5 }, "the ends are put in order");
+        let narrow = OwnRange { lowest: 100, highest: 101, threshold: 3.0 }.corrected();
+        assert_eq!((narrow.lowest, narrow.highest), (100, 125));
+        let top = OwnRange { lowest: 16_000, highest: 16_000, threshold: 3.0 }.corrected();
+        assert_eq!((top.lowest, top.highest), (12_800, 16_000));
     }
 
     #[test]

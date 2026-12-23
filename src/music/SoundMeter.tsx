@@ -27,28 +27,38 @@ interface SoundEvent {
   build_up: number;
   quiet_break: number;
   bar_count: number;
-  /** 1 to 4. */
+  /** 1 to 3 or 4. */
   beat_in_bar: number | null;
   bass_note: number | null;
   bass_note_level: number;
   chord: { root: number; minor: boolean } | null;
   chord_level: number;
+  own_range: number;
+  own_range_hit_count: number;
+  paused: boolean;
+  loud_jump_count: number;
+  /** 0 calm to 1 lively. */
+  energy: number;
+  sides: [number, number];
   problem: string;
 }
 
 /** What lights up for a moment when it is heard. */
-type HeardMoment = 'beat' | 'bar' | 'bass' | 'middle' | 'high' | 'kick' | 'snare' | 'hi_hat' | 'drop';
+export type HeardMoment = 'beat' | 'bar' | 'bass' | 'middle' | 'high' | 'kick' | 'snare' | 'hi_hat' | 'drop' | 'own' | 'loud_jump';
 
 function momentCounts(sound: SoundEvent): Record<HeardMoment, number> {
   const [bass, middle, high] = sound.hit_counts;
   const [kick, snare, hi_hat] = sound.drum_hit_counts;
-  return { beat: sound.beat_count, bar: sound.bar_count, bass, middle, high, kick, snare, hi_hat, drop: sound.drop_count };
+  return {
+    beat: sound.beat_count, bar: sound.bar_count, bass, middle, high, kick, snare, hi_hat, drop: sound.drop_count,
+    own: sound.own_range_hit_count, loud_jump: sound.loud_jump_count,
+  };
 }
 
 const BEAT_LIGHT_MILLISECONDS = 120;
 const LEVEL_LABELS = { volume: 'Volume', bass: 'Bass', middle: 'Middle', high: 'High' } as const;
-/** A drop is rare and important, so it stays lit for longer. */
-const DROP_LIGHT_MILLISECONDS = 1000;
+/** A drop or a sudden loud moment is rare and important, so it stays lit for longer. */
+const RARE_LIGHT_MILLISECONDS = 1000;
 
 function noteLabel(note: number | null): string {
   return note === null || note < 0 || note > 11 ? '–' : NOTE_NAMES[note];
@@ -136,7 +146,7 @@ export function useSound() {
         clearTimeout(timeouts.current[moment]);
         timeouts.current[moment] = setTimeout(
           () => setLit(lights => ({ ...lights, [moment]: false })),
-          moment === 'drop' ? DROP_LIGHT_MILLISECONDS : BEAT_LIGHT_MILLISECONDS,
+          moment === 'drop' || moment === 'loud_jump' ? RARE_LIGHT_MILLISECONDS : BEAT_LIGHT_MILLISECONDS,
         );
       }
     });
@@ -152,6 +162,15 @@ export function useSound() {
   }, []);
 
   return { sound, lit };
+}
+
+/** Flashes beside a setting whenever its sound is heard. */
+export function HeardLight({ of }: { of: HeardMoment[] }) {
+  const { lit } = useSound();
+  return (
+    <span aria-hidden="true"
+      className={`w-2.5 h-2.5 shrink-0 rounded-full transition-colors duration-75 ${of.some(moment => lit[moment]) ? 'bg-amber-300' : 'bg-zinc-700'}`} />
+  );
 }
 
 /** One line of what the app hears, which says first whether the microphone is on. */
@@ -224,13 +243,19 @@ export function SoundMeter() {
       ))}
       <LevelRow label="Drums" value={sound?.drums ?? 0} />
       <LevelRow label="Melody" value={sound?.melody ?? 0} />
+      <LevelRow label="My range" value={sound?.own_range ?? 0} hitLit={lit.own === true} />
       <LevelRow label="Build-up" value={sound?.build_up ?? 0} />
+      <LevelRow label="Energy" value={sound?.energy ?? 0} />
+      <LevelRow label="Left" value={sound?.sides[0] ?? 0} />
+      <LevelRow label="Right" value={sound?.sides[1] ?? 0} />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <MomentLight label="Kick" isLit={lit.kick === true} />
         <MomentLight label="Snare" isLit={lit.snare === true} />
         <MomentLight label="Hi-hat" isLit={lit.hi_hat === true} />
         <MomentLight label="Break" isLit={(sound?.quiet_break ?? 0) > 0.5} />
         <MomentLight label="Drop" isLit={lit.drop === true} />
+        <MomentLight label="Loud" isLit={lit.loud_jump === true} />
+        <MomentLight label="Pause" isLit={sound?.paused === true} />
         <span className="ml-auto flex items-center gap-1 text-xs text-zinc-500">
           Bar
           {[1, 2, 3, 4].map(beat => (

@@ -7,9 +7,18 @@ use super::bass_and_chords::{BassNoteAnalyzer, BassNoteStep, Chord, ChordDetecto
 use super::beat_detection::{GraphStep, HitDetector, Tempo};
 use super::detect_settings::{DetectSettings, ListenSettings};
 use super::drum_detection::DrumDetector;
+use super::loudness_changes::LoudnessWatcher;
 use super::note_analysis::{strongest_allowed_note, ChromaAnalyzer, ChromaStep, DetectedKey, KeyTracker, CHROMA_STEP_LENGTH, NOTE_CLARITY};
 use super::section_detection::SectionDetector;
 use super::sound_analysis::{smooth_level, SoundAnalyzer, SoundLevels, SpectrumAnalyzer, STEP_LENGTH, WINDOW_LENGTH};
+use super::stereo::{SideLevels, Sides};
+use super::tempo_help::TempoHelper;
+
+/// Hits below this share of the loudest recent one in the user's range are not hits.
+const SMALLEST_OWN_HIT_SHARE: f32 = 0.3;
+/// What the graph can show: beats, kick, snare, hi-hat, bass, middle and high hits, and hits in
+/// the user's range.
+pub const GRAPH_COUNT: usize = 8;
 
 /// The graph steps are kept only until the next report, with a limit in case none is read.
 const MAXIMUM_BUFFERED_STEPS: usize = 256;
@@ -54,6 +63,16 @@ pub struct LiveSound {
     pub bass_note_level: f32,
     pub chord: Option<Chord>,
     pub chord_level: f32,
+    /// The level and the hits of the range that the user picked.
+    pub own_range: f32,
+    pub own_range_hit: SoundHit,
+    /// The music stopped for a while, or suddenly got louder.
+    pub paused: bool,
+    pub loud_jump: SoundHit,
+    /// From 0 (calm) to 1 (lively), compared with the last minutes.
+    pub energy: f32,
+    /// How loud the left and the right channel are, from 0 to 1.
+    pub sides: [f32; 2],
     /// Why nothing can be heard, if so.
     pub problem: String,
 }
@@ -100,6 +119,12 @@ impl Default for LiveSound {
             bass_note_level: 0.0,
             chord: None,
             chord_level: 0.0,
+            own_range: 0.0,
+            own_range_hit: SoundHit::default(),
+            paused: false,
+            loud_jump: SoundHit::default(),
+            energy: 0.0,
+            sides: [0.0; 2],
             problem: String::new(),
         }
     }
@@ -108,12 +133,12 @@ impl Default for LiveSound {
 /// The graph steps since the last report, beside `LiveSound` so that copying the sound stays small.
 #[derive(Default)]
 pub struct SoundStepBuffer {
-    steps: VecDeque<GraphStep>,
+    steps: VecDeque<[GraphStep; GRAPH_COUNT]>,
     step_milliseconds: f32,
 }
 
 impl SoundStepBuffer {
-    pub fn push(&mut self, step: GraphStep, step_milliseconds: f32) {
+    pub fn push(&mut self, step: [GraphStep; GRAPH_COUNT], step_milliseconds: f32) {
         self.step_milliseconds = step_milliseconds;
         if self.steps.len() >= MAXIMUM_BUFFERED_STEPS {
             self.steps.pop_front();
@@ -122,7 +147,7 @@ impl SoundStepBuffer {
     }
 
     /// Takes every step since the last call, and the length of one step.
-    pub fn take(&mut self) -> (Vec<GraphStep>, f32) {
+    pub fn take(&mut self) -> (Vec<[GraphStep; GRAPH_COUNT]>, f32) {
         (self.steps.drain(..).collect(), self.step_milliseconds)
     }
 }
@@ -140,6 +165,11 @@ pub struct SoundListener {
     drums: DrumDetector,
     sections: SectionDetector,
     bars: BarTracker,
+    tempo_helper: TempoHelper,
+    own_hits: HitDetector,
+    heard_own_range: (u16, u16),
+    loudness: LoudnessWatcher,
+    sides: SideLevels,
     spectrum: [f32; 16],
     chroma: ChromaStep,
     /// The strongest of the notes that count, and how clear it is.
@@ -166,6 +196,11 @@ impl SoundListener {
             drums: DrumDetector::new(step_seconds),
             sections: SectionDetector::new(step_seconds as f32),
             bars: BarTracker::default(),
+            tempo_helper: TempoHelper::default(),
+            own_hits: HitDetector::new(step_seconds),
+            heard_own_range: (0, 0),
+            loudness: LoudnessWatcher::new(step_seconds as f32),
+            sides: SideLevels::new(sample_rate),
             spectrum: [0.0; 16],
             chroma: ChromaStep::default(),
             note: None,
@@ -182,18 +217,35 @@ impl SoundListener {
         self.analyzer.sample_count() as f64 / self.sample_rate
     }
 
+    /// The user says that a beat was at this moment, in seconds of sound.
+    pub fn mark_beat(&mut self, seconds: f64, is_first_of_bar: bool) {
+        self.tempo_helper.mark_beat(seconds);
+        if is_first_of_bar {
+            self.bars.mark_first(seconds);
+        }
+    }
+
     /// Adds newly recorded sound, and returns whether any of it was not silent. `time_of` tells
     /// when a moment was recorded, in seconds of sound.
     pub fn hear(
         &mut self,
         mono: &[f32],
+        sides: &Sides,
         settings: &ListenSettings,
         time_of: impl Fn(f64) -> Instant,
         sound: &mut LiveSound,
         steps: &mut SoundStepBuffer,
     ) -> bool {
         self.hear_notes(mono, &settings.detect);
-        let Self { analyzer, hits, drums, sections, bars, .. } = self;
+        sound.sides = self.sides.push(sides);
+        let own_range = settings.detect.own_range;
+        if self.heard_own_range != (own_range.lowest, own_range.highest) {
+            // What was usual in the last range says nothing about this one
+            self.heard_own_range = (own_range.lowest, own_range.highest);
+            self.own_hits = HitDetector::new(STEP_LENGTH as f64 / self.sample_rate);
+        }
+        self.bars.set_beats_per_bar(settings.detect.beats_per_bar);
+        let Self { analyzer, hits, drums, sections, bars, tempo_helper, own_hits, loudness, .. } = self;
         let step_seconds = (STEP_LENGTH as f64 / self.sample_rate) as f32;
         // A hit lies in the middle of the window that it was found in
         let half_window = WINDOW_LENGTH as f64 / 2.0 / self.sample_rate;
@@ -210,7 +262,8 @@ impl SoundListener {
         let mut heard = false;
         analyzer.set_beat_line(settings.beat_line);
         analyzer.set_drum_beats(settings.drum_beats);
-        analyzer.push(mono, |step| {
+        analyzer.set_own_range(f32::from(own_range.lowest), f32::from(own_range.highest));
+        analyzer.push(mono, |mut step| {
             heard |= !step.silent;
             let shown = sound.levels;
             sound.levels = SoundLevels {
@@ -224,7 +277,13 @@ impl SoundListener {
             sound.drums = smooth_level(sound.drums, step.drums, step_seconds);
             sound.melody = smooth_level(sound.melody, step.melody, step_seconds);
             sound.silent = step.silent;
+            step.tempo = tempo_helper.tempo(step.tempo, step.silent, f64::from(step_seconds), &settings.detect);
             sound.tempo = step.tempo;
+            // Every sound above a line that the user set counts
+            if settings.beat_line.is_none() && step.beat_seconds.is_some_and(|beat| !tempo_helper.counts(beat, step.tempo, &settings.detect)) {
+                step.beat_seconds = None;
+                step.graph.is_beat = false;
+            }
             if let Some(beat_seconds) = step.beat_seconds {
                 sound.beat_count += 1;
                 sound.last_beat_at = Some(time_of(beat_seconds.max(0.0)));
@@ -247,6 +306,18 @@ impl SoundListener {
                 if let Some(seconds) = seconds {
                     hit.add(time_of(middle_of(seconds)));
                 }
+            }
+            sound.own_range = smooth_level(sound.own_range, step.own_level, step_seconds);
+            let [new_own_hit, ..] = own_hits.add_drums(
+                [step.own_onset, 0.0, 0.0], step.seconds, [own_range.threshold; 3], shortest_gap, [SMALLEST_OWN_HIT_SHARE; 3],
+            );
+            if let Some(seconds) = new_own_hit {
+                sound.own_range_hit.add(time_of(middle_of(seconds)));
+            }
+            let change = loudness.add(step.loudness.volume, step.onset, step.silent, &settings.detect);
+            (sound.paused, sound.energy) = (change.paused, change.energy);
+            if change.jumped {
+                sound.loud_jump.add(time_of(middle_of(step.seconds)));
             }
 
             let section = sections.add(step.loudness, step.silent, settings.detect.section_sensitivity);
@@ -272,7 +343,8 @@ impl SoundListener {
             if let Some(started_at) = bar.started_at {
                 sound.bar_start.add(time_of(started_at.max(0.0)));
             }
-            steps.push(step.graph, step_seconds * 1000.0);
+            let ([bass, middle, high], [kick, snare, hi_hat], [own, ..]) = (hits.graph(), drums.graph(), own_hits.graph());
+            steps.push([step.graph, kick, snare, hi_hat, bass, middle, high, own], step_seconds * 1000.0);
         });
         heard
     }
@@ -304,13 +376,14 @@ impl SoundListener {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::music::detect_settings::{OwnRange, TempoSpeed};
 
     #[test]
     fn the_step_buffer_sends_every_step_once_and_stays_limited() {
         let mut buffer = SoundStepBuffer::default();
-        let steps: Vec<GraphStep> = (0..10).map(|number| GraphStep {
+        let steps: Vec<[GraphStep; GRAPH_COUNT]> = (0..10).map(|number| [GraphStep {
             strength: number as f32, needed: 2.0, is_beat: number % 3 == 0,
-        }).collect();
+        }; GRAPH_COUNT]).collect();
         for &step in &steps {
             buffer.push(step, 10.5);
         }
@@ -321,12 +394,12 @@ mod tests {
         assert!(empty.is_empty());
 
         for number in 0..1000 {
-            buffer.push(GraphStep { strength: number as f32, needed: 2.0, is_beat: false }, 10.5);
+            buffer.push([GraphStep { strength: number as f32, needed: 2.0, is_beat: false }; GRAPH_COUNT], 10.5);
         }
         let (taken, _) = buffer.take();
         assert_eq!(taken.len(), MAXIMUM_BUFFERED_STEPS);
-        assert_eq!(taken.last().unwrap().strength, 999.0);
-        assert_eq!(taken[0].strength, (1000 - MAXIMUM_BUFFERED_STEPS) as f32);
+        assert_eq!(taken.last().unwrap()[0].strength, 999.0);
+        assert_eq!(taken[0][0].strength, (1000 - MAXIMUM_BUFFERED_STEPS) as f32);
     }
 
     const SAMPLE_RATE: u32 = 48_000;
@@ -418,16 +491,18 @@ mod tests {
         /// When each kick, snare, hi-hat and bar was, in seconds.
         drums: [Vec<f32>; 3],
         bars: Vec<f32>,
+        /// When each hit in the picked range was.
+        own: Vec<f32>,
     }
 
     fn listen(song: &[f32], settings: ListenSettings) -> Heard {
         let start = Instant::now();
         let mut listener = SoundListener::new(SAMPLE_RATE);
         let (mut sound, mut steps) = (LiveSound::default(), SoundStepBuffer::default());
-        let mut heard = Heard { states: Vec::new(), drums: Default::default(), bars: Vec::new() };
+        let mut heard = Heard { states: Vec::new(), drums: Default::default(), bars: Vec::new(), own: Vec::new() };
         for (number, samples) in song.chunks(480).enumerate() {
             let before = sound.clone();
-            listener.hear(samples, &settings, |seconds| start + std::time::Duration::from_secs_f64(seconds), &mut sound, &mut steps);
+            listener.hear(samples, &Sides { left: samples, right: samples }, &settings, |seconds| start + std::time::Duration::from_secs_f64(seconds), &mut sound, &mut steps);
             let at = |hit: SoundHit| (hit.last_at.unwrap() - start).as_secs_f32();
             for drum in 0..3 {
                 if sound.drum_hits[drum].count > before.drum_hits[drum].count {
@@ -436,6 +511,9 @@ mod tests {
             }
             if sound.bar_start.count > before.bar_start.count {
                 heard.bars.push(at(sound.bar_start));
+            }
+            if sound.own_range_hit.count > before.own_range_hit.count {
+                heard.own.push(at(sound.own_range_hit));
             }
             if number % 10 == 9 {
                 heard.states.push(sound.clone());
@@ -483,6 +561,44 @@ mod tests {
         }
         assert_eq!(heard.states.last().unwrap().drop.count, 0);
         assert_eq!(heard.states.last().unwrap().key, Some(DetectedKey { tonic: 0, minor: false }));
+    }
+
+    #[test]
+    fn a_picked_range_hears_only_what_lies_in_it() {
+        let song = song(6, true, false);
+        let heard_in = |lowest, highest| {
+            let mut settings = ListenSettings::default();
+            settings.detect.own_range = OwnRange { lowest, highest, threshold: 3.0 };
+            listen(&song, settings)
+        };
+        let deep = heard_in(30, 110);
+        let near_a_kick = |time: f32| (time - time.round()).abs() < 0.04;
+        let kicks = deep.own.iter().filter(|&&time| time > 3.9 && near_a_kick(time)).count();
+        let others = deep.own.iter().filter(|&&time| time > 3.9 && !near_a_kick(time)).count();
+        // The noise of a snare reaches down to the deepest sounds now and then
+        assert!(kicks == 8 && others <= 2, "{:?}", deep.own);
+        // Right after a kick, and right before the next sound
+        assert!(deep.states[81].own_range > 0.5 && deep.states[78].own_range < 0.2, "{} {}", deep.states[81].own_range, deep.states[78].own_range);
+        assert_times(&heard_in(9000, 16000).own, (0..48).map(|number| number as f32 * 0.25), 4.0, "bright hit");
+    }
+
+    #[test]
+    fn the_tempo_and_the_bar_take_help() {
+        let song = song(12, true, true);
+        let mut settings = ListenSettings::default();
+        let last = |settings| listen(&song, settings).states.pop().unwrap();
+        let found = last(settings);
+        assert!((found.tempo.unwrap().beats_per_minute - 120.0).abs() < 2.0);
+        settings.detect.tempo_speed = TempoSpeed::Half;
+        let half = last(settings);
+        assert!((half.tempo.unwrap().beats_per_minute - 60.0).abs() < 1.0);
+        assert!(half.beat_count * 10 < found.beat_count * 7, "{} of {} beats", half.beat_count, found.beat_count);
+        settings.detect.tempo_speed = TempoSpeed::AsFound;
+        settings.detect.beats_per_bar = 3;
+        let bars = listen(&song, settings).bars;
+        // This song has four beats in a bar, so the first beat may move
+        let long_enough = bars.windows(2).filter(|two| (two[1] - two[0] - 1.5).abs() < 0.06).count();
+        assert!(bars.len() > 5 && long_enough * 2 > bars.len(), "{bars:?}");
     }
 
     #[test]

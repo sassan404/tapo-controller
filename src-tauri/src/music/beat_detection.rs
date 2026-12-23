@@ -121,6 +121,7 @@ pub struct HitDetector {
     histories: [VecDeque<f32>; 3],
     last_onsets: [[f32; 2]; 3],
     last_hit_seconds: [f64; 3],
+    graph: [GraphStep; 3],
 }
 
 /// Whether the middle value is a local peak, shared by beat and range-hit detection.
@@ -135,7 +136,13 @@ impl HitDetector {
             histories: std::array::from_fn(|_| VecDeque::new()),
             last_onsets: [[0.0; 2]; 3],
             last_hit_seconds: [f64::MIN; 3],
+            graph: [GraphStep::default(); 3],
         }
+    }
+
+    /// How the graph shows the step before the last one, which is known now.
+    pub fn graph(&self) -> [GraphStep; 3] {
+        self.graph
     }
 
     /// Returns the times of newly found bass, middle and high hits. `seconds` is the end of this
@@ -173,6 +180,12 @@ impl HitDetector {
                 self.last_hit_seconds[band] = hit_seconds;
                 hits[band] = Some(hit_seconds);
             }
+            let times_average = |value: f32| if average > 0.0 { (value / average * 100.0).round() / 100.0 } else { 0.0 };
+            self.graph[band] = GraphStep {
+                strength: times_average(value),
+                needed: threshold.max(times_average(smallest[band])),
+                is_beat: hits[band].is_some(),
+            };
             self.last_onsets[band] = [value, onsets[band]];
             history.push_back(onsets[band]);
             if history.len() > keep {

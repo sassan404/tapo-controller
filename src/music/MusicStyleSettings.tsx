@@ -66,13 +66,15 @@ export function Choice({ label, pressed, onClick, disabled, children }: {
   );
 }
 
-export function Slider({ label, value, onChange, disabled, note, hint, lowest = 0, highest = 100, step = 1, format = number => `${number}%` }: {
+export function Slider({ label, value, onChange, disabled, note, hint, light, lowest = 0, highest = 100, step = 1, format = number => `${number}%` }: {
   label: string;
   value: number;
   onChange: (value: number) => void;
   disabled?: boolean;
   note?: string;
   hint?: HintText;
+  /** Shows beside the name when its sound is heard. */
+  light?: ReactNode;
   lowest?: number;
   highest?: number;
   step?: number;
@@ -85,6 +87,7 @@ export function Slider({ label, value, onChange, disabled, note, hint, lowest = 
       <div className="flex items-center gap-1.5 mb-2 text-sm text-zinc-400">
         <label htmlFor={id} className={dimmedClassName}>{label}{note && <span className="ml-1 text-xs text-zinc-500">({note})</span>}</label>
         {hint && <Hint about={label} hint={hint} />}
+        {light}
         <span className={`ml-auto whitespace-nowrap font-medium text-violet-400 ${dimmedClassName}`}>{format(value)}</span>
       </div>
       <input id={id} type="range" aria-valuetext={format(value)} min={lowest} max={highest} step={step} value={value} disabled={disabled}

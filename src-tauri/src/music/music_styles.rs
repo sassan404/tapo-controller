@@ -108,11 +108,14 @@ pub enum HitRange {
     HiHat,
     BarStart,
     Drop,
+    OwnRange,
+    LoudJump,
 }
 
 impl HitRange {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Bass, Self::Middle, Self::High, Self::Kick, Self::Snare, Self::HiHat, Self::BarStart, Self::Drop,
+        Self::OwnRange, Self::LoudJump,
     ];
 
     /// Its place in `ALL` and in every list with one value for each.
@@ -130,6 +133,8 @@ impl HitRange {
             RuleSound::HiHat => Some(Self::HiHat),
             RuleSound::BarStart => Some(Self::BarStart),
             RuleSound::Drop => Some(Self::Drop),
+            RuleSound::OwnHit => Some(Self::OwnRange),
+            RuleSound::LoudJump => Some(Self::LoudJump),
             _ => None,
         }
     }
@@ -137,7 +142,7 @@ impl HitRange {
 
 pub const HIT_RANGE_COUNT: usize = HitRange::ALL.len();
 /// The sounds with a level that can travel along the strip.
-pub const TRAIL_COUNT: usize = 12;
+pub const TRAIL_COUNT: usize = 16;
 
 #[derive(Debug, Clone, Copy)]
 pub struct StyleHit {
@@ -207,8 +212,12 @@ pub struct StyleMoment<'moment> {
     pub bass_note_level: f32,
     pub chord: Option<Chord>,
     pub chord_level: f32,
+    /// The range that the user picked, how lively the music is, and the left and right channel.
+    pub own_range: f32,
+    pub energy: f32,
+    pub sides: [f32; 2],
     /// Recent trail samples for volume, bass, middle, high, tone, note, drums, melody, build-up,
-    /// break, bass note and chord.
+    /// break, bass note, chord, own range, energy, left and right.
     pub sound_trails: [&'moment [TrailSample]; TRAIL_COUNT],
 }
 
@@ -563,6 +572,10 @@ fn sound_level(sound: RuleSound, moment: &StyleMoment) -> f32 {
         RuleSound::QuietBreak => moment.quiet_break,
         RuleSound::BassNote => moment.bass_note_level,
         RuleSound::Chord => moment.chord_level,
+        RuleSound::OwnRange => moment.own_range,
+        RuleSound::Energy => moment.energy,
+        RuleSound::Left => moment.sides[0],
+        RuleSound::Right => moment.sides[1],
         _ => 0.0,
     }
 }
@@ -689,6 +702,10 @@ fn trail_samples_for<'a>(sound: RuleSound, moment: &'a StyleMoment<'_>) -> &'a [
         RuleSound::QuietBreak => 9,
         RuleSound::BassNote => 10,
         RuleSound::Chord => 11,
+        RuleSound::OwnRange => 12,
+        RuleSound::Energy => 13,
+        RuleSound::Left => 14,
+        RuleSound::Right => 15,
         _ => return &[],
     };
     moment.sound_trails[index]
@@ -1015,6 +1032,9 @@ mod tests {
             bass_note_level: 0.0,
             chord: None,
             chord_level: 0.0,
+            own_range: 0.0,
+            energy: 0.0,
+            sides: [0.0; 2],
             sound_trails: [&[]; TRAIL_COUNT],
         }
     }

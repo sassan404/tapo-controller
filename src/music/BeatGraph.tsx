@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import type { BeatLine } from './musicChoices';
 import type { SoundSource } from './SoundMeter';
 
 interface GraphStep {
@@ -10,9 +9,16 @@ interface GraphStep {
   is_beat: boolean;
 }
 
+/** What the graph can show, in the order that sound_listener.rs sends the graphs. */
+export const GRAPH_LABELS = {
+  beat: 'Beats', kick: 'Kick', snare: 'Snare', hi_hat: 'Hi-hat', bass: 'Bass hits', middle: 'Middle hits', high: 'High hits', own: 'My range',
+} as const;
+export type GraphKind = keyof typeof GRAPH_LABELS;
+const GRAPH_ORDER = Object.keys(GRAPH_LABELS) as GraphKind[];
+
 interface SoundEvent {
   source: SoundSource;
-  steps: GraphStep[];
+  steps: GraphStep[][];
   step_milliseconds: number;
 }
 
@@ -62,26 +68,32 @@ function stepTime(now: number, stepMilliseconds: number, steps: GraphStep[]): Gr
   }));
 }
 
-/** The live beats graph. It keeps the points in a ref and draws at about 20 frames per second. */
-export function BeatGraph({ beatLine, onThresholdChange }: {
-  beatLine: BeatLine | null;
+/** The live graph of one kind of sound. It keeps the points in a ref and draws at about 20 frames per second. */
+export function BeatGraph({ kind, threshold, onThresholdChange }: {
+  kind: GraphKind;
+  /** Null while the app sets the line itself. */
+  threshold: number | null;
   onThresholdChange: (threshold: number) => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const slider = useRef<HTMLDivElement>(null);
   const points = useRef<GraphPoint[]>([]);
   const dragging = useRef(false);
-  const lineRef = useRef(beatLine);
-  lineRef.current = beatLine;
+  const lineRef = useRef(threshold);
+  lineRef.current = threshold;
   const changeRef = useRef(onThresholdChange);
   changeRef.current = onThresholdChange;
   const [autoValue, setAutoValue] = useState(2.0);
   const autoValueRef = useRef(2.0);
-  const sliderValue = beatLine ? beatLine.threshold : Math.round(Math.min(HIGHEST_THRESHOLD, Math.max(LOWEST_THRESHOLD, autoValue)) * 10) / 10;
+  const sliderValue = threshold ?? Math.round(Math.min(HIGHEST_THRESHOLD, Math.max(LOWEST_THRESHOLD, autoValue)) * 10) / 10;
 
   useEffect(() => {
+    points.current = [];
+    // The listener of the last kind can still get an event while it is being removed
+    let isCurrent = true;
     let currentSource: string | null = null;
     const levelsListening = listen<SoundEvent>('sound-levels', event => {
+      if (!isCurrent) return;
       const key = sourceKey(event.payload.source);
       if (key !== currentSource) {
         currentSource = key;
@@ -89,7 +101,7 @@ export function BeatGraph({ beatLine, onThresholdChange }: {
         autoValueRef.current = 2.0;
         setAutoValue(2.0);
       }
-      const steps = event.payload.steps;
+      const steps = event.payload.steps.map(graphs => graphs[GRAPH_ORDER.indexOf(kind)]);
       if (steps.length === 0) return;
       const now = performance.now();
       points.current.push(...stepTime(now, event.payload.step_milliseconds, steps));
@@ -102,16 +114,18 @@ export function BeatGraph({ beatLine, onThresholdChange }: {
       }
     });
     const stoppedListening = listen('sound-stopped', () => {
+      if (!isCurrent) return;
       currentSource = null;
       points.current = [];
       autoValueRef.current = 2.0;
       setAutoValue(2.0);
     });
     return () => {
+      isCurrent = false;
       levelsListening.then(stopListening => stopListening());
       stoppedListening.then(stopListening => stopListening());
     };
-  }, []);
+  }, [kind]);
 
   useEffect(() => {
     const element = canvas.current;
@@ -184,8 +198,8 @@ export function BeatGraph({ beatLine, onThresholdChange }: {
       const currentLine = lineRef.current;
       context.strokeStyle = 'rgb(251, 191, 36)';
       context.lineWidth = 2;
-      if (currentLine) {
-        const vertical = verticalForStrength(currentLine.threshold, height);
+      if (currentLine !== null) {
+        const vertical = verticalForStrength(currentLine, height);
         context.setLineDash([]);
         context.beginPath();
         context.moveTo(0, vertical);
@@ -228,7 +242,7 @@ export function BeatGraph({ beatLine, onThresholdChange }: {
   }, []);
 
   const lineStrengthAt = (horizontal: number, width: number): number => {
-    if (lineRef.current) return lineRef.current.threshold;
+    if (lineRef.current !== null) return lineRef.current;
     const now = performance.now();
     const startTime = now - GRAPH_SECONDS * 1000;
     const time = startTime + (Math.min(1, Math.max(0, horizontal / width))) * GRAPH_SECONDS * 1000;
@@ -274,7 +288,7 @@ export function BeatGraph({ beatLine, onThresholdChange }: {
   };
 
   const changeBy = (amount: number) => {
-    const base = beatLine ? beatLine.threshold : sliderValue;
+    const base = threshold ?? sliderValue;
     const next = Math.round(Math.min(HIGHEST_THRESHOLD, Math.max(LOWEST_THRESHOLD, base + amount)) * 10) / 10;
     if (next !== base) changeRef.current(next);
   };
@@ -316,7 +330,7 @@ export function BeatGraph({ beatLine, onThresholdChange }: {
     <div className="relative">
       <canvas ref={canvas} aria-hidden="true" className="block w-full h-44 rounded-lg bg-zinc-950" />
       <div ref={slider} role="slider" tabIndex={0}
-        aria-label="Beat threshold"
+        aria-label={`${GRAPH_LABELS[kind]} threshold`}
         aria-valuemin={LOWEST_THRESHOLD}
         aria-valuemax={HIGHEST_THRESHOLD}
         aria-valuenow={sliderValue}

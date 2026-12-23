@@ -1,5 +1,5 @@
 //! Finds the kick, snare and hi-hat by where in the spectrum the sound suddenly grows.
-use super::beat_detection::HitDetector;
+use super::beat_detection::{GraphStep, HitDetector};
 use super::detect_settings::DetectSettings;
 
 /// The deep thump of a kick, in Hz.
@@ -70,11 +70,12 @@ impl DrumGrowth {
 
 pub struct DrumDetector {
     hits: HitDetector,
+    graph: [GraphStep; 3],
 }
 
 impl DrumDetector {
     pub fn new(step_seconds: f64) -> Self {
-        Self { hits: HitDetector::new(step_seconds) }
+        Self { hits: HitDetector::new(step_seconds), graph: Default::default() }
     }
 
     /// The times of a new kick, snare and hi-hat. `seconds` is the end of this step.
@@ -82,11 +83,18 @@ impl DrumDetector {
         let drums = [settings.kick, settings.snare, settings.hi_hat];
         let gap_seconds = f64::from(settings.hit_gap_milliseconds) / 1000.0;
         let mut hits = self.hits.add_drums(growth.onsets(), seconds, drums.map(|drum| drum.threshold), gap_seconds, SMALLEST_HIT_SHARES);
-        for (hit, drum) in hits.iter_mut().zip(drums) {
+        self.graph = self.hits.graph();
+        for ((hit, step), drum) in hits.iter_mut().zip(&mut self.graph).zip(drums) {
             if !drum.enabled {
                 *hit = None;
+                step.is_beat = false;
             }
         }
         hits
+    }
+
+    /// How the graph shows the kick, snare and hi-hat of the step before.
+    pub fn graph(&self) -> [GraphStep; 3] {
+        self.graph
     }
 }

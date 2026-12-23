@@ -14,7 +14,37 @@ export const HINTS = {
   lightDelay: { text: 'How long the strip takes to light up after the app tells it to. The app sends the beats that it predicts earlier by this much. Higher: the lights come earlier. Lower: they come later. It is kept for each strip.' },
 
   // Detect
-  beatGraph: { text: 'The last 6 seconds of sound, while the music lights run. The curve is how much each moment stands out from the sound just before it, the yellow line is how much it needs, and each dot is a beat. Drag the line up for fewer beats, or down for more. That switches Beats to My line.' },
+  detectPresets: {
+    text: 'Sets the strengths and sensitivities below for a kind of music, as a start to adjust from. Your notes, key, tempo, bar and range stay as they are.',
+    options: {
+      Dance: 'strong drums, build-ups and drops.',
+      Rock: 'loud drums and guitars, where only clear hits count.',
+      Calm: 'few hits, so the lights stay quiet.',
+      'Voice and guitar': 'music without drums. It turns the drums off.',
+      Reset: 'everything in Detect back to how it was at first, with your notes, key, tempo, bar and range too.',
+    },
+  },
+  beatGraph: { text: 'The last 6 seconds of one kind of sound, while the music lights run. The curve is how much each moment stands out from the sound just before it, the yellow line is how much it needs, and each dot is a beat or a hit. Drag the line up for fewer, or down for more. It is the same setting as the strength slider of that sound. For Beats it switches to My line.' },
+  tempoHelp: {
+    text: 'Helps when the app counts at the wrong speed. It still needs to hear beats, and places them in your tempo.',
+    options: {
+      Half: 'when it counts twice as fast as you do. Every other beat is left out.',
+      Double: 'when it counts half as fast. Above 160 beats a minute the lights use every other beat, to stay calm.',
+      'Tap the beat': 'press it in time with the music, 4 times or more. Your tempo stays for the next songs too, until you press another choice.',
+    },
+  },
+  barHelp: {
+    text: 'Helps the app count the beats of each bar, for Bar start in My rules. It needs a steady tempo.',
+    options: {
+      '3 beats': 'for a waltz.',
+      '4 beats': 'for most music.',
+      'This is beat 1': 'press it on the first beat of a bar when the count starts in the wrong place. It holds until the tempo is lost, such as at the end of the song.',
+    },
+  },
+  ownRange: { text: 'Your own part of the sound, from low to high, such as only the deep bass. My rules can use how loud it is (My range) or each hit in it (My range hit). Low strength: soft hits count too. High: only the strongest. Loud drums reach a little into other ranges, so raise the strength if they set it off. Very narrow deep ranges sound alike to the app.' },
+  pauses: { text: 'Turns the lights off when the music goes silent, and on again at the first sound. Pause after sets how long the silence has to be. Short: also brief stops inside a song. Long: only when the music has really stopped.' },
+  loudJump: { text: 'How large a jump in volume counts as a sudden loud moment, compared with the 2 seconds before. Low: only from quiet to loud. High: smaller jumps too. Energy is something else: how lively the last seconds are compared with the last minutes, for slow changes.' },
+  sides: { text: 'How loud the left and the right side of the sound are. Many songs are nearly the same on both sides, so it shows best with stereo effects, games and films. The left side lights the half where the strip begins. If yours is mounted the other way round, swap the areas in My rules.' },
   beats: {
     text: 'How the app decides that something is a beat.',
     options: {
@@ -120,9 +150,13 @@ export const HINTS = {
       Drums: 'how much of the sound is short and hard, such as drums.',
       Melody: 'how much is held notes, such as singing or strings.',
       'Build-up': 'fills while the music keeps rising.',
+      'My range': 'the part of the sound that you picked in Detect.',
+      Energy: 'how lively the last seconds are, compared with the last minutes.',
+      'Left and Right': 'how loud each side of the sound is.',
+      'Loud and Pause': 'a sudden jump in volume, and silence after music.',
       'Kick, Snare, Hi-hat': 'light up on each drum that is on.',
       'Break and Drop': 'the bass goes away, and comes back.',
-      Bar: 'counts the beats to four, for songs with four beats in a bar. It needs a steady tempo and some bars of music.',
+      Bar: 'counts the beats of each bar, to three or four as chosen in Detect. It needs a steady tempo and some bars of music.',
       'Bass and Chord': 'the deepest note, and the chord. A small m means minor.',
       Mood: 'an estimate from the notes: warm for major, cool for minor.',
       Key: 'the scale the song seems to use. It needs some seconds of music.',

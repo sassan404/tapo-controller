@@ -38,6 +38,8 @@ export const RULE_SOUND_LABELS = {
   volume: 'Volume', bass: 'Bass', middle: 'Middle', high: 'High', tone: 'Tone',
   note: 'Note', drums: 'Drums', melody: 'Melody', bands: 'Bands',
   build_up: 'Build-up', quiet_break: 'Break', bass_note: 'Bass note', chord: 'Chord',
+  own_hit: 'My range hit', own_range: 'My range', loud_jump: 'Sudden loud moment', energy: 'Energy',
+  left: 'Left side', right: 'Right side',
 };
 
 export const RULE_EFFECT_LABELS = {
@@ -60,10 +62,10 @@ export type RuleColor = 'own' | 'white' | 'note_light' | { set_color: number };
 export const RULE_SOUND_GROUPS: Record<string, RuleSound[]> = {
   Beats: ['beat', 'bar_start'],
   Drums: ['kick', 'snare', 'hi_hat', 'drums'],
-  Hits: ['bass_hit', 'middle_hit', 'high_hit'],
-  Loudness: ['volume', 'bass', 'middle', 'high', 'bands'],
+  Hits: ['bass_hit', 'middle_hit', 'high_hit', 'own_hit'],
+  Loudness: ['volume', 'bass', 'middle', 'high', 'own_range', 'left', 'right', 'bands'],
   'Notes and tone': ['note', 'bass_note', 'chord', 'melody', 'tone'],
-  'Parts of a song': ['build_up', 'quiet_break', 'drop'],
+  'Parts of a song': ['build_up', 'quiet_break', 'drop', 'loud_jump', 'energy'],
 };
 
 export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
@@ -82,6 +84,16 @@ export interface MusicKey {
   minor: boolean;
 }
 
+export type TempoSpeed = 'half' | 'as_found' | 'double';
+
+export interface OwnRange {
+  /** In Hz, 20 to 16000. */
+  lowest: number;
+  highest: number;
+  /** 1.5 to 12, like the hit strength. */
+  threshold: number;
+}
+
 /** As detect_settings.rs reads them. */
 export interface DetectSettings {
   kick: DrumChoice;
@@ -98,6 +110,16 @@ export interface DetectSettings {
   only_key_notes: boolean;
   /** 0 to 1. */
   section_sensitivity: number;
+  tempo_speed: TempoSpeed;
+  /** The tapped beats per minute, 40 to 220, or null to find them. */
+  own_tempo: number | null;
+  beats_per_bar: 3 | 4;
+  own_range: OwnRange;
+  /** 200 to 3000 milliseconds. */
+  pause_milliseconds: number;
+  dark_in_pauses: boolean;
+  /** 0 to 1. */
+  jump_sensitivity: number;
 }
 
 export const DEFAULT_DETECT: DetectSettings = {
@@ -110,7 +132,21 @@ export const DEFAULT_DETECT: DetectSettings = {
   key: null,
   only_key_notes: false,
   section_sensitivity: 0.5,
+  tempo_speed: 'as_found',
+  own_tempo: null,
+  beats_per_bar: 4,
+  own_range: { lowest: 40, highest: 120, threshold: 3 },
+  pause_milliseconds: 400,
+  dark_in_pauses: false,
+  jump_sensitivity: 0.5,
 };
+
+export const LOWEST_TEMPO = 40;
+export const HIGHEST_TEMPO = 220;
+export const LOWEST_FREQUENCY = 20;
+export const HIGHEST_FREQUENCY = 16000;
+/** The upper end of a range is at least this many times its lower end. */
+export const NARROWEST_RANGE = 1.25;
 
 export const MAXIMUM_LIGHT_RULES = 8;
 export const MAXIMUM_RULE_COLORS = 8;
@@ -137,6 +173,12 @@ export const RULE_EFFECTS_FOR_SOUND: Record<RuleSound, RuleEffect[]> = {
   quiet_break: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
   bass_note: ['follow_color', 'glow', 'fill', 'trail', 'drift'],
   chord: ['follow_color', 'glow', 'fill', 'trail', 'drift'],
+  own_hit: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
+  loud_jump: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
+  own_range: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
+  left: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
+  right: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
+  energy: ['glow', 'follow_color', 'fill', 'trail', 'drift'],
   bands: ['spectrum'],
 };
 
@@ -357,6 +399,21 @@ function correctedDrum(value: unknown): DrumChoice {
   return { enabled: fields.enabled !== false, threshold: correctedHitThreshold(fields.threshold) };
 }
 
+/** Puts the ends in order and keeps them apart. */
+export function correctedOwnRange(value: unknown): OwnRange {
+  const fields = typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
+  const ends = [
+    correctedRange(fields.lowest, LOWEST_FREQUENCY, HIGHEST_FREQUENCY, DEFAULT_DETECT.own_range.lowest),
+    correctedRange(fields.highest, LOWEST_FREQUENCY, HIGHEST_FREQUENCY, DEFAULT_DETECT.own_range.highest),
+  ];
+  const lowest = Math.min(...ends, HIGHEST_FREQUENCY / NARROWEST_RANGE);
+  return {
+    lowest,
+    highest: Math.max(...ends, Math.ceil(lowest * NARROWEST_RANGE)),
+    threshold: correctedHitThreshold(fields.threshold),
+  };
+}
+
 /** Keeps the key order that JSON text comparisons expect. Older choices get the defaults. */
 export function correctedDetect(value: unknown): DetectSettings {
   const fields = typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
@@ -375,6 +432,15 @@ export function correctedDetect(value: unknown): DetectSettings {
     key: key ? { tonic: correctedRange(key.tonic, 0, 11, 0), minor: key.minor === true } : null,
     only_key_notes: fields.only_key_notes === true,
     section_sensitivity: share(fields.section_sensitivity, 0, 1, DEFAULT_DETECT.section_sensitivity),
+    tempo_speed: fields.tempo_speed === 'half' || fields.tempo_speed === 'double' ? fields.tempo_speed : 'as_found',
+    own_tempo: typeof fields.own_tempo === 'number' && Number.isFinite(fields.own_tempo)
+      ? Math.min(HIGHEST_TEMPO, Math.max(LOWEST_TEMPO, Math.round(fields.own_tempo * 10) / 10))
+      : null,
+    beats_per_bar: fields.beats_per_bar === 3 ? 3 : 4,
+    own_range: correctedOwnRange(fields.own_range),
+    pause_milliseconds: correctedMilliseconds(fields.pause_milliseconds, 200, 3000, DEFAULT_DETECT.pause_milliseconds),
+    dark_in_pauses: fields.dark_in_pauses === true,
+    jump_sensitivity: share(fields.jump_sensitivity, 0, 1, DEFAULT_DETECT.jump_sensitivity),
   };
 }
 

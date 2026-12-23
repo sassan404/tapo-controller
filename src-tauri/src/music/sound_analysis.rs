@@ -146,7 +146,13 @@ pub struct AnalysisStep {
     pub drum_onsets: [f32; 4],
     /// The growth where a kick, snare and hi-hat sound.
     pub drum_growth: DrumGrowth,
+    /// The level and the growth of the range that the user picked, if any.
+    pub own_level: f32,
+    pub own_onset: f32,
 }
+
+/// Long notes seem to grow and shrink a little. Real hits grow by more of their level.
+const LEAST_OWN_GROWTH: f32 = 0.25;
 
 /// Scales a level by the loudest recent one.
 struct LevelScale {
@@ -184,6 +190,8 @@ pub struct SoundAnalyzer {
     melody_magnitudes: Vec<f32>,
     last_drum_magnitudes: Vec<f32>,
     drum_beats: bool,
+    own_range: Option<(f32, f32)>,
+    own_scale: LevelScale,
     volume_range: RecentRange,
     tone_range: RecentRange,
     last_tone: f32,
@@ -221,6 +229,8 @@ impl SoundAnalyzer {
             melody_magnitudes: vec![0.0; WINDOW_LENGTH / 2],
             last_drum_magnitudes: vec![0.0; WINDOW_LENGTH / 2],
             drum_beats: false,
+            own_range: None,
+            own_scale: LevelScale::new(step_seconds),
             volume_range: RecentRange::new(f64::from(step_seconds), RECENT_RANGE_SECONDS),
             tone_range: RecentRange::new(f64::from(step_seconds), RECENT_RANGE_SECONDS),
             last_tone: 0.0,
@@ -242,6 +252,14 @@ impl SoundAnalyzer {
     /// When on, beats are found from the drum (percussive) part only.
     pub fn set_drum_beats(&mut self, drum_beats: bool) {
         self.drum_beats = drum_beats;
+    }
+
+    /// Also measures the sound between these frequencies in Hz.
+    pub fn set_own_range(&mut self, lowest: f32, highest: f32) {
+        if self.own_range != Some((lowest, highest)) {
+            self.own_range = Some((lowest, highest));
+            self.own_scale.peak = 0.0;
+        }
     }
 
     /// Returns how many samples have been taken, so that the caller can tell their time.
@@ -385,6 +403,19 @@ impl SoundAnalyzer {
         } else {
             DrumGrowth::between(&self.last_magnitudes, &magnitudes, &self.last_drum_magnitudes, &self.drum_magnitudes, bin_width)
         };
+        let (own_level, own_onset) = match self.own_range {
+            Some((lowest, highest)) if !silent => {
+                // Deep ranges are narrower than a bin, so those that they touch count too
+                let first = ((lowest / bin_width).round() as usize).clamp(1, magnitudes.len() - 1);
+                let end = ((highest / bin_width).round() as usize + 1).clamp(first + 1, magnitudes.len());
+                let own = &magnitudes[first..end];
+                let level = (own.iter().map(|magnitude| magnitude * magnitude).sum::<f32>() * self.power_scale).sqrt();
+                let growth: f32 = own.iter().zip(&self.last_magnitudes[first..end]).map(|(now, last)| (now - last).max(0.0)).sum();
+                let is_hit = growth >= LEAST_OWN_GROWTH * own.iter().sum::<f32>();
+                (self.own_scale.scale(level), if is_hit { growth } else { 0.0 })
+            }
+            _ => (0.0, 0.0),
+        };
         self.last_drum_magnitudes.copy_from_slice(&self.drum_magnitudes);
         self.last_magnitudes = magnitudes;
 
@@ -427,6 +458,8 @@ impl SoundAnalyzer {
             melody: if silent { 0.0 } else { melody },
             drum_onsets,
             drum_growth,
+            own_level,
+            own_onset,
         }
     }
 

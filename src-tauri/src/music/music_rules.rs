@@ -55,6 +55,13 @@ pub enum RuleSound {
     QuietBreak,
     BassNote,
     Chord,
+    /// A hit in, or the level of, the range that the user picked.
+    OwnHit,
+    OwnRange,
+    LoudJump,
+    Energy,
+    Left,
+    Right,
     Bands,
 }
 
@@ -176,6 +183,12 @@ where
         Some("quiet_break") => RuleSound::QuietBreak,
         Some("bass_note") => RuleSound::BassNote,
         Some("chord") => RuleSound::Chord,
+        Some("own_hit") => RuleSound::OwnHit,
+        Some("own_range") => RuleSound::OwnRange,
+        Some("loud_jump") => RuleSound::LoudJump,
+        Some("energy") => RuleSound::Energy,
+        Some("left") => RuleSound::Left,
+        Some("right") => RuleSound::Right,
         Some("volume") => RuleSound::Volume,
         Some("bass") => RuleSound::Bass,
         Some("middle") => RuleSound::Middle,
@@ -314,15 +327,20 @@ impl LightRule {
 pub fn effects_for_sound(sound: RuleSound) -> &'static [RuleEffect] {
     match sound {
         RuleSound::Beat | RuleSound::BassHit | RuleSound::MiddleHit | RuleSound::HighHit
-        | RuleSound::Kick | RuleSound::Snare | RuleSound::HiHat | RuleSound::BarStart | RuleSound::Drop => {
+        | RuleSound::Kick | RuleSound::Snare | RuleSound::HiHat | RuleSound::BarStart | RuleSound::Drop
+        | RuleSound::OwnHit | RuleSound::LoudJump => {
             &[RuleEffect::Flash, RuleEffect::Ripple, RuleEffect::ColorWave, RuleEffect::Sparkle, RuleEffect::NextColor]
         }
         RuleSound::Volume | RuleSound::Bass | RuleSound::Middle | RuleSound::High | RuleSound::Tone
-        | RuleSound::Note | RuleSound::Drums | RuleSound::Melody | RuleSound::BuildUp | RuleSound::QuietBreak => {
+        | RuleSound::Note | RuleSound::Drums | RuleSound::Melody | RuleSound::BuildUp | RuleSound::QuietBreak
+        | RuleSound::OwnRange | RuleSound::Left | RuleSound::Right => {
             &[RuleEffect::Fill, RuleEffect::Glow, RuleEffect::Trail, RuleEffect::Drift, RuleEffect::FollowColor]
         }
         RuleSound::BassNote | RuleSound::Chord => {
             &[RuleEffect::FollowColor, RuleEffect::Glow, RuleEffect::Fill, RuleEffect::Trail, RuleEffect::Drift]
+        }
+        RuleSound::Energy => {
+            &[RuleEffect::Glow, RuleEffect::FollowColor, RuleEffect::Fill, RuleEffect::Trail, RuleEffect::Drift]
         }
         RuleSound::Bands => &[RuleEffect::Spectrum],
     }

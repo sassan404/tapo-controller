@@ -20,6 +20,7 @@ use super::live_session::{live_output_status, start_live_session, stop_live_sess
 use super::sound_analysis::SoundLevels;
 use super::sound_devices::{list_microphones, Microphone};
 use super::sound_input::{SoundInput, SoundSource};
+use super::sound_listener::GRAPH_COUNT;
 use crate::commands::{SceneLibraryState, StorageState};
 use crate::device::{DeviceManager, RawSegmentData};
 use crate::look_history::LookHistory;
@@ -70,15 +71,22 @@ struct SoundEvent {
     build_up: f32,
     quiet_break: f32,
     bar_count: u64,
-    /// From 1 to 4.
+    /// From 1 to 3 or 4.
     beat_in_bar: Option<u8>,
     bass_note: Option<u8>,
     bass_note_level: f32,
     chord: Option<Chord>,
     chord_level: f32,
+    own_range: f32,
+    own_range_hit_count: u64,
+    paused: bool,
+    loud_jump_count: u64,
+    energy: f32,
+    /// Left and right.
+    sides: [f32; 2],
     problem: String,
-    /// Every analysis step since the last event.
-    steps: Vec<GraphStep>,
+    /// Every analysis step since the last event, with one graph for each kind of sound.
+    steps: Vec<[GraphStep; GRAPH_COUNT]>,
     step_milliseconds: f32,
 }
 
@@ -132,6 +140,12 @@ fn report_sound(app: AppHandle, input: Weak<SoundInput>) {
                 bass_note_level: sound.bass_note_level,
                 chord: sound.chord,
                 chord_level: sound.chord_level,
+                own_range: sound.own_range,
+                own_range_hit_count: sound.own_range_hit.count,
+                paused: sound.paused,
+                loud_jump_count: sound.loud_jump.count,
+                energy: sound.energy,
+                sides: sound.sides,
                 problem: sound.problem,
                 steps,
                 step_milliseconds,
@@ -284,6 +298,14 @@ fn request_test_light_rule(current: &CurrentMusic, index: usize) -> Result<(), S
 #[tauri::command]
 pub fn test_light_rule(index: usize, current: State<'_, CurrentMusic>) -> Result<(), String> {
     request_test_light_rule(&current, index)
+}
+
+/// The user says that a beat is now, and whether it is the first of a bar.
+#[tauri::command]
+pub fn mark_beat(first_of_bar: bool, current: State<'_, CurrentMusic>) {
+    if let Some((choices, _, _)) = playing_choices(&current) {
+        choices.lock().unwrap().input.mark_beat(first_of_bar);
+    }
 }
 
 /// Listens to something else while the music plays.

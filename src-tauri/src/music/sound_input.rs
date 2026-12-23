@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use super::beat_detection::GraphStep;
 use super::detect_settings::ListenSettings;
 use super::sound_devices::{device_id, output_listener, sound_host};
-use super::sound_listener::{LiveSound, SoundListener, SoundStepBuffer};
+use super::sound_listener::{LiveSound, SoundListener, SoundStepBuffer, GRAPH_COUNT};
+use super::stereo::Sides;
 
 /// How often the default output is checked, and a stream that failed is opened again.
 const CHECK_INTERVAL: Duration = Duration::from_secs(2);
@@ -25,44 +26,61 @@ pub enum SoundSource {
     Room { microphone_id: Option<String> },
 }
 
+/// A beat that the user marked, with the moment it was marked.
+#[derive(Debug, Clone, Copy)]
+struct MarkedBeat {
+    at: Instant,
+    is_first_of_bar: bool,
+}
+
+/// What the audio callback shares with the rest of the app.
+#[derive(Clone, Default)]
+struct Shared {
+    sound: Arc<Mutex<LiveSound>>,
+    steps: Arc<Mutex<SoundStepBuffer>>,
+    /// A change takes effect without reopening the stream.
+    settings: Arc<Mutex<ListenSettings>>,
+    marked_beat: Arc<Mutex<Option<MarkedBeat>>>,
+}
+
 /// Listens while it exists. Dropping it closes the sound stream.
 pub struct SoundInput {
     pub source: SoundSource,
     pub sound: Arc<Mutex<LiveSound>>,
-    steps: Arc<Mutex<SoundStepBuffer>>,
-    /// Shared with the audio callback, so a change takes effect without reopening the stream.
-    settings: Arc<Mutex<ListenSettings>>,
+    shared: Shared,
     _stop: Sender<()>,
 }
 
 impl SoundInput {
     pub fn start(source: SoundSource, settings: ListenSettings) -> Self {
-        let sound = Arc::new(Mutex::new(LiveSound::default()));
-        let steps = Arc::new(Mutex::new(SoundStepBuffer::default()));
-        let settings = Arc::new(Mutex::new(settings));
+        let shared = Shared { settings: Arc::new(Mutex::new(settings)), ..Default::default() };
         let (stop, stopped) = channel::<()>();
-        let (thread_source, thread_sound) = (source.clone(), sound.clone());
-        let (thread_steps, thread_settings) = (steps.clone(), settings.clone());
+        let (thread_source, thread_shared) = (source.clone(), shared.clone());
         std::thread::spawn(move || {
             let mut listening = None;
             loop {
-                listening = keep_listening(listening, &thread_source, &thread_sound, &thread_steps, &thread_settings);
+                listening = keep_listening(listening, &thread_source, &thread_shared);
                 match stopped.recv_timeout(CHECK_INTERVAL) {
                     Err(RecvTimeoutError::Timeout) => {}
                     _ => break,
                 }
             }
         });
-        Self { source, sound, steps, settings, _stop: stop }
+        Self { source, sound: shared.sound.clone(), shared, _stop: stop }
     }
 
     pub fn change_settings(&self, settings: ListenSettings) {
-        *self.settings.lock().unwrap() = settings;
+        *self.shared.settings.lock().unwrap() = settings;
+    }
+
+    /// The user says that a beat is now, and whether it is the first of a bar.
+    pub fn mark_beat(&self, is_first_of_bar: bool) {
+        *self.shared.marked_beat.lock().unwrap() = Some(MarkedBeat { at: Instant::now(), is_first_of_bar });
     }
 
     /// Takes every graph step since the last call, and the length of one step.
-    pub fn take_steps(&self) -> (Vec<GraphStep>, f32) {
-        self.steps.lock().unwrap().take()
+    pub fn take_steps(&self) -> (Vec<[GraphStep; GRAPH_COUNT]>, f32) {
+        self.shared.steps.lock().unwrap().take()
     }
 }
 
@@ -70,13 +88,8 @@ impl SoundInput {
 impl SoundInput {
     /// An input that hears nothing and opens no sound device.
     pub fn start_for_test() -> Self {
-        Self {
-            source: SoundSource::ThisComputer,
-            sound: Default::default(),
-            steps: Default::default(),
-            settings: Default::default(),
-            _stop: channel().0,
-        }
+        let shared = Shared::default();
+        Self { source: SoundSource::ThisComputer, sound: shared.sound.clone(), shared, _stop: channel().0 }
     }
 }
 
@@ -101,10 +114,9 @@ fn report_problem(sound: &Mutex<LiveSound>, problem: String) {
 fn keep_listening(
     listening: Option<Listening>,
     source: &SoundSource,
-    sound: &Arc<Mutex<LiveSound>>,
-    steps: &Arc<Mutex<SoundStepBuffer>>,
-    settings: &Arc<Mutex<ListenSettings>>,
+    shared: &Shared,
 ) -> Option<Listening> {
+    let sound = &shared.sound;
     let host = match sound_host() {
         Ok(host) => host,
         Err(problem) => {
@@ -120,7 +132,7 @@ fn keep_listening(
         .is_some_and(|listening| !listening.failed.load(Ordering::SeqCst) && listening.output_id == current_output_id);
     let listening = if is_usable { listening } else {
         drop(listening);
-        match open_stream(&host, source, current_output_id, sound.clone(), steps.clone(), settings.clone()) {
+        match open_stream(&host, source, current_output_id, shared.clone()) {
             Ok(listening) => Some(listening),
             Err(problem) => {
                 report_problem(sound, problem);
@@ -156,9 +168,7 @@ fn open_stream(
     host: &Host,
     source: &SoundSource,
     output_id: Option<String>,
-    sound: Arc<Mutex<LiveSound>>,
-    steps: Arc<Mutex<SoundStepBuffer>>,
-    settings: Arc<Mutex<ListenSettings>>,
+    shared: Shared,
 ) -> Result<Listening, String> {
     let device = find_device(host, source)?;
     // On Windows and macOS, This computer opens the output itself
@@ -181,11 +191,24 @@ fn open_stream(
                 let offset = Duration::from_secs_f64((seconds - first_sample_seconds).abs());
                 if seconds >= first_sample_seconds { taken_at + offset } else { taken_at.checked_sub(offset).unwrap_or(taken_at) }
             };
+            if let Some(beat) = shared.marked_beat.lock().unwrap().take() {
+                let seconds = if beat.at >= taken_at {
+                    first_sample_seconds + (beat.at - taken_at).as_secs_f64()
+                } else {
+                    first_sample_seconds - (taken_at - beat.at).as_secs_f64()
+                };
+                listener.mark_beat(seconds, beat.is_first_of_bar);
+            }
             let mono: Vec<f32> = samples.chunks(channel_count)
                 .map(|channels| channels.iter().sum::<f32>() / channel_count as f32)
                 .collect();
-            let settings = *settings.lock().unwrap();
-            let heard = listener.hear(&mono, &settings, time_of, &mut sound.lock().unwrap(), &mut steps.lock().unwrap());
+            let channel = |number: usize| samples.iter().skip(number).step_by(channel_count).copied().collect::<Vec<f32>>();
+            let (left, right) = (channel(0), channel(1.min(channel_count - 1)));
+            let settings = *shared.settings.lock().unwrap();
+            let heard = listener.hear(
+                &mono, &Sides { left: &left, right: &right }, &settings, time_of,
+                &mut shared.sound.lock().unwrap(), &mut shared.steps.lock().unwrap(),
+            );
             if heard {
                 *callback_sound_at.lock().unwrap() = Instant::now();
             }
@@ -210,7 +233,7 @@ mod tests {
     #[test]
     fn new_settings_are_shared_with_the_listener() {
         let input = SoundInput::start_for_test();
-        let shared = input.settings.clone();
+        let shared = input.shared.settings.clone();
         let line = BeatLine { threshold: 3.5, shortest_gap_milliseconds: 600, sounds: BeatSounds::Bass };
         let settings = ListenSettings { beat_line: Some(line), hit_threshold: 8.4, drum_beats: true, ..Default::default() };
         input.change_settings(settings);
