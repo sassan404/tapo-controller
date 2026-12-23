@@ -1,3 +1,4 @@
+import { frequencyLabel } from './detectGroups';
 import { Choice, RowLabel, rowClassName, Slider } from './MusicStyleSettings';
 import { HIGHEST_FREQUENCY, LOWEST_FREQUENCY, NARROWEST_RANGE, OwnRange } from './musicChoices';
 import { HINTS } from './musicHints';
@@ -16,7 +17,6 @@ const positionOf = (frequency: number) => (
 const frequencyAt = (position: number) => (
   Math.round(LOWEST_FREQUENCY * Math.pow(HIGHEST_FREQUENCY / LOWEST_FREQUENCY, position / 100))
 );
-const frequencyLabel = (frequency: number) => frequency < 1000 ? `${frequency} Hz` : `${(frequency / 1000).toFixed(1)} kHz`;
 
 /** Picks a part of the sound for the rules My range and My range hit. */
 export function OwnRangePicker({ range, onChange }: { range: OwnRange; onChange: (range: OwnRange) => void }) {

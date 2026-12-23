@@ -95,6 +95,13 @@ Update or delete this file when it no longer matches the code. The code is right
 - **Explanations behind a ?** in Music, the sound meter and the sliders shared with Play: `components/Hint.tsx` shows
   them, and all texts are in `music/musicHints.ts`. Change a text there when a setting changes. Put a `Hint` beside a
   label, never inside it. Paint and Show have none yet, and My rules only on **Sharp ↔ Smooth**. **Not yet tried in the app**.
+- **Detect in a simple and a fine-tune part**, at the user's request, as one long list was overwhelming. Checked on the
+  screens with pretend sound, **not yet tried in the app**:
+  - `DetectSection.tsx` shows the music type, `ReactsToSlider.tsx` and the graph, then the groups of `detectGroups.ts`,
+    closed. A new setting goes in a group, never in the simple part, and into its list of fields there, so that its
+    reset and dot work. `isGroupUsed` must know every style and rule sound that uses the group.
+  - **Reacts to** is not saved. It works out its place from the strengths, and moves them all in proportion.
+  - What changes the lights and not the detection is in React: **Go dark when the music stops** and `SideLights.tsx`.
 - **Nine additions to Detect**, in code and tests with generated sound only:
   - `loudness_changes.rs` finds pauses, sudden loud moments and the energy; `stereo.rs` measures the left and right
     channel, which `sound_input.rs` passes beside the mono sound; `tempo_help.rs` applies half, double and the tapped
@@ -148,6 +155,7 @@ plays elsewhere, several strips at once, finding a strip whose IP address change
 The nine additions to **Detect** passed tests with generated sound and a check of the screens with pretend sound,
 and are **not yet tried with real songs or on the strip**. The values of the ready-made settings are a first guess.
 
+- [ ] Detect feels easy to follow with the groups closed, and **Reacts to** clearly calms or livens Sparkle and Drums
 - [ ] Graph: each sound shows its own curve and dots, and dragging its line moves its strength slider
 - [ ] The lights beside the settings flash with their sounds; Dance, Rock, Calm and Voice and guitar suit such songs
 - [ ] Half, Double and Tap the beat give the right BPM, and This is beat 1 moves the count to that beat

@@ -15,7 +15,7 @@ export const HINTS = {
 
   // Detect
   detectPresets: {
-    text: 'Sets the strengths and sensitivities below for a kind of music, as a start to adjust from. Your notes, key, tempo, bar and range stay as they are.',
+    text: 'Sets how strong sounds must be for a kind of music. Pick the closest one, and adjust it with Reacts to. Your notes, key, tempo, bar and range stay as they are.',
     options: {
       Dance: 'strong drums, build-ups and drops.',
       Rock: 'loud drums and guitars, where only clear hits count.',
@@ -24,7 +24,8 @@ export const HINTS = {
       Reset: 'everything in Detect back to how it was at first, with your notes, key, tempo, bar and range too.',
     },
   },
-  beatGraph: { text: 'The last 6 seconds of one kind of sound, while the music lights run. The curve is how much each moment stands out from the sound just before it, the yellow line is how much it needs, and each dot is a beat or a hit. Drag the line up for fewer, or down for more. It is the same setting as the strength slider of that sound. For Beats it switches to My line.' },
+  reactsTo: { text: 'How strong a sound must be to count. Left: only the strongest, for calmer lights. Right: soft sounds too, for livelier ones. It moves the strengths of the drums, hits, your range, song parts and sudden loud moments together, and keeps the differences that you set between them. Beats follow it only with My line.' },
+  beatGraph: { text: 'The last 6 seconds of one kind of sound, while the music lights run. It shows the beats, or the sounds of Drums and hits or My range while you have that open. The curve is how much each moment stands out from the sound just before it, the yellow line is how much it needs, and each dot is a beat or a hit. Drag the line up for fewer, or down for more. It is the same setting as the strength slider of that sound. For Beats it switches to My line.' },
   tempoHelp: {
     text: 'Helps when the app counts at the wrong speed. It still needs to hear beats, and places them in your tempo.',
     options: {
@@ -42,7 +43,7 @@ export const HINTS = {
     },
   },
   ownRange: { text: 'Your own part of the sound, from low to high, such as only the deep bass. My rules can use how loud it is (My range) or each hit in it (My range hit). Low strength: soft hits count too. High: only the strongest. Loud drums reach a little into other ranges, so raise the strength if they set it off. Very narrow deep ranges sound alike to the app.' },
-  pauses: { text: 'Turns the lights off when the music goes silent, and on again at the first sound. Pause after sets how long the silence has to be. Short: also brief stops inside a song. Long: only when the music has really stopped.' },
+  pauses: { text: 'Turns the lights off when the music goes silent, and on again at the first sound. This sets how long the silence has to be. Short: also brief stops inside a song. Long: only when the music has really stopped.' },
   loudJump: { text: 'How large a jump in volume counts as a sudden loud moment, compared with the 2 seconds before. Low: only from quiet to loud. High: smaller jumps too. Energy is something else: how lively the last seconds are compared with the last minutes, for slow changes.' },
   sides: { text: 'How loud the left and the right side of the sound are. Many songs are nearly the same on both sides, so it shows best with stereo effects, games and films. The left side lights the half where the strip begins. If yours is mounted the other way round, swap the areas in My rules.' },
   beats: {
@@ -121,9 +122,10 @@ export const HINTS = {
   colorAmount: { text: 'How far the sound moves the colors. Low: they stay close to their places. High: they move all the way.' },
   smoothness: { text: 'How quickly flashes fade and colors change. Sharp: short and sudden. Smooth: a slow fade that ends in time for the next beat.' },
   extras: {
-    text: 'Additions to the style, which can both be on.',
+    text: 'Additions to the style, which can all be on.',
     options: {
       'White flash on beats': 'the peak of a beat is white. It works with Pulse and with beat flashes in My rules.',
+      'Go dark when the music stops': 'the lights go out in a silence, and come back at the first sound.',
       'Tint beats to the note': 'the colors move towards the color of the note that plays. With Only my colors on, the closest color stays bright and the others dim instead.',
     },
   },

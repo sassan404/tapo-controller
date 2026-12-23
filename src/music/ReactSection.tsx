@@ -7,6 +7,7 @@ import {
 import { COLOR_REACTION_LABELS, ColorReaction, MusicChoices, STYLE_LABELS } from './musicChoices';
 import { HINTS } from './musicHints';
 import { RuleEditor } from './RuleEditor';
+import { SideLights } from './SideLights';
 import { TouchControls } from './TouchControls';
 
 /** What the beat and note extras do now. */
@@ -38,6 +39,8 @@ export function ReactSection({ choices, colors, hasOneColor, calming, rulesMessa
     style === 'pulse' || style === 'sparkle' || style === 'drums' || (style !== 'wave' && reaction === 'next_color_on_beat')
   );
   const extras = extrasWording(choices);
+  const { detect } = choices;
+  const setPauses = (changed: Partial<MusicChoices['detect']>) => onChange({ detect: { ...detect, ...changed } });
 
   return (
     <MusicSection title="React" explanation="How the lights and colors change with what the app detects.">
@@ -106,10 +109,18 @@ export function ReactSection({ choices, colors, hasOneColor, calming, rulesMessa
           <div role="group" aria-labelledby="music-extras" className="flex flex-wrap gap-1">
             <Choice label="White flash on beats" pressed={choices.white_flash} onClick={() => onChange({ white_flash: !choices.white_flash })} />
             <Choice label="Tint beats to the note" pressed={choices.note_tint} onClick={() => onChange({ note_tint: !choices.note_tint })} />
+            <Choice label="Go dark when the music stops" pressed={detect.dark_in_pauses} onClick={() => setPauses({ dark_in_pauses: !detect.dark_in_pauses })} />
           </div>
           {extras && <p className="text-xs text-zinc-500">{extras}</p>}
         </div>
       </div>
+      {detect.dark_in_pauses && (
+        <div className="flex">
+          <Slider label="Go dark after" hint={HINTS.pauses} value={detect.pause_milliseconds} lowest={200} highest={3000} step={100}
+            format={value => `${(value / 1000).toFixed(1)} s of silence`} onChange={pause_milliseconds => setPauses({ pause_milliseconds })} />
+        </div>
+      )}
+      <SideLights choices={choices} onChange={onChange} />
 
       <TouchControls touch={choices.touch} onChange={touch => onChange({ touch })}
         trembleNote={choices.strict_colors ? 'brightness only, to keep your colors' : undefined} />
