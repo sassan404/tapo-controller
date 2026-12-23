@@ -39,7 +39,7 @@ use credentials::LoginState;
 use device::{connect_saved_strips, new_device_manager};
 use music::light_delay::LightDelays;
 use music::live_session::{stop_all_live_sessions, stop_app_scenes};
-use music::music_commands::CurrentMusic;
+use music::music_commands::{CurrentMusic, Listening};
 use play::play_commands::CurrentPlay;
 use music::music_looks::{MusicLookLibrary, MusicLookLibraryState};
 use show::show_commands::CurrentShow;
@@ -57,6 +57,8 @@ struct PendingClose(std::sync::atomic::AtomicBool);
 fn hide_to_tray(window: &tauri::Window) {
     window.hide().ok();
     let app = window.app_handle().clone();
+    // Without lights, listening only serves the window
+    app.state::<Listening>().stop();
     tauri::async_runtime::spawn(async move { stop_app_scenes(&app).await });
 }
 
@@ -111,6 +113,7 @@ pub fn run() {
             app.manage(StripStates::default());
             app.manage(LightDelays::new(storage.load_settings().light_delay_milliseconds));
             app.manage(CurrentMusic::default());
+            app.manage(Listening::default());
             app.manage(CurrentPlay::default());
             app.manage(MusicLookLibraryState(MusicLookLibrary::new(storage.music_looks_path())));
             app.manage(CurrentShow::default());
@@ -241,6 +244,14 @@ pub fn run() {
 
             Ok(())
         })
+        .on_page_load(|webview, payload| {
+            // A page that is loaded again cannot say that it stopped listening
+            if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
+                if let Some(listening) = webview.app_handle().try_state::<Listening>() {
+                    listening.stop();
+                }
+            }
+        })
         .on_window_event(|window, event| {
             // The window of the virtual strip really closes, and stops nothing
             if window.label() != "main" {
@@ -308,6 +319,9 @@ pub fn run() {
             music::music_commands::update_music,
             music::music_commands::change_music_look,
             music::music_commands::change_music_source,
+            music::music_commands::start_listening,
+            music::music_commands::update_listening,
+            music::music_commands::stop_listening,
             music::music_commands::rules_from_style,
             music::music_commands::test_light_rule,
             music::music_looks::list_music_looks,

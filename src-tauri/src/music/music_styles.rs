@@ -5,7 +5,8 @@ use tokio::time::Instant;
 use super::beat_clock::{automatic_flash_level, fade_level_limited, shaped_flash_level, smooth_flash_level};
 use super::color_reaction::{color_change_progress, follow as follow_colors, next_on_beat, next_on_beat_transition};
 use super::music_rules::{LightRule, RuleArea, RuleColor, RuleEffect, RuleSound};
-use super::note_analysis::note_light;
+use super::note_analysis::{circle_of_fifths_target, note_light};
+use super::bass_and_chords::Chord;
 use super::sound_analysis::SoundLevels;
 use crate::segments::SegmentState;
 
@@ -96,12 +97,47 @@ pub struct StylePulse {
     pub pulse_count: u64,
 }
 
+/// What was hit. The styles only use the first three.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitRange {
     Bass,
     Middle,
     High,
+    Kick,
+    Snare,
+    HiHat,
+    BarStart,
+    Drop,
 }
+
+impl HitRange {
+    pub const ALL: [Self; 8] = [
+        Self::Bass, Self::Middle, Self::High, Self::Kick, Self::Snare, Self::HiHat, Self::BarStart, Self::Drop,
+    ];
+
+    /// Its place in `ALL` and in every list with one value for each.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn of_sound(sound: RuleSound) -> Option<Self> {
+        match sound {
+            RuleSound::BassHit => Some(Self::Bass),
+            RuleSound::MiddleHit => Some(Self::Middle),
+            RuleSound::HighHit => Some(Self::High),
+            RuleSound::Kick => Some(Self::Kick),
+            RuleSound::Snare => Some(Self::Snare),
+            RuleSound::HiHat => Some(Self::HiHat),
+            RuleSound::BarStart => Some(Self::BarStart),
+            RuleSound::Drop => Some(Self::Drop),
+            _ => None,
+        }
+    }
+}
+
+pub const HIT_RANGE_COUNT: usize = HitRange::ALL.len();
+/// The sounds with a level that can travel along the strip.
+pub const TRAIL_COUNT: usize = 12;
 
 #[derive(Debug, Clone, Copy)]
 pub struct StyleHit {
@@ -137,12 +173,12 @@ pub struct StyleMoment<'moment> {
     pub pulse_interval: Option<Duration>,
     /// How long a beat flash without any chosen timing takes to fade to about a third.
     pub automatic_fade: Duration,
-    pub hit_intervals: [Option<Duration>; 3],
+    pub hit_intervals: [Option<Duration>; HIT_RANGE_COUNT],
     pub pulses: &'moment [StylePulse],
     pub hits: &'moment [StyleHit],
     /// Cumulative counts that never go down during a music session, for next-color rules.
     pub pulse_count: u64,
-    pub hit_counts: [u64; 3],
+    pub hit_counts: [u64; HIT_RANGE_COUNT],
     /// From 1 at a beat to 0 before the next.
     pub pulse: f32,
     /// From 0 in silence to 1 while music plays.
@@ -163,8 +199,17 @@ pub struct StyleMoment<'moment> {
     /// The drum and melody levels.
     pub drums: f32,
     pub melody: f32,
-    /// Recent trail samples for volume, bass, middle, high, tone, note, drums and melody.
-    pub sound_trails: [&'moment [TrailSample]; 8],
+    /// From 0 to 1, how clearly the music rises, and whether its bass went away.
+    pub build_up: f32,
+    pub quiet_break: f32,
+    /// The deepest note and the chord, and from 0 to 1 how strongly they sound.
+    pub bass_note: Option<u8>,
+    pub bass_note_level: f32,
+    pub chord: Option<Chord>,
+    pub chord_level: f32,
+    /// Recent trail samples for volume, bass, middle, high, tone, note, drums, melody, build-up,
+    /// break, bass note and chord.
+    pub sound_trails: [&'moment [TrailSample]; TRAIL_COUNT],
 }
 
 /// Returns the color of every segment.
@@ -228,7 +273,7 @@ pub fn render(style: MusicStyle, moment: &StyleMoment) -> Vec<SegmentState> {
                         .filter(|hit| sparkle_positions(hit.seed, segment_count, moment.sparkle_count).contains(&position))
                         .map(|hit| {
                             let age = moment.at.saturating_duration_since(hit.started_at);
-                            hit_flash_level(moment.smoothness, SPARKLE_FADE_MILLISECONDS, age, moment.hit_intervals[hit_range_index(HitRange::High)])
+                            hit_flash_level(moment.smoothness, SPARKLE_FADE_MILLISECONDS, age, moment.hit_intervals[HitRange::High.index()])
                         })
                         .fold(0.0f32, f32::max);
                     (moment.palette[position], share)
@@ -238,7 +283,7 @@ pub fn render(style: MusicStyle, moment: &StyleMoment) -> Vec<SegmentState> {
                         .filter(|hit| hit.started_at <= moment.at && hit_lights_position(hit.range, position, segment_count))
                         .map(|hit| {
                             let age = moment.at.saturating_duration_since(hit.started_at);
-                            hit_flash_level(moment.smoothness, DRUM_FADE_MILLISECONDS, age, moment.hit_intervals[hit_range_index(hit.range)])
+                            hit_flash_level(moment.smoothness, DRUM_FADE_MILLISECONDS, age, moment.hit_intervals[hit.range.index()])
                         })
                         .fold(0.0f32, f32::max);
                     (moment.palette[position], share)
@@ -297,7 +342,7 @@ pub fn render_rules(rules: &[LightRule], moment: &StyleMoment) -> Vec<SegmentSta
                 }
             }
             RuleEffect::FollowColor => {
-                let target = sound_level(rule.sound, moment);
+                let Some(target) = color_place(rule.sound, moment) else { continue };
                 let amount = rule.amount.clamp(0.0, 1.0) * moment.presence.clamp(0.0, 1.0);
                 if amount <= 0.0 {
                     continue;
@@ -350,7 +395,7 @@ pub fn render_rules(rules: &[LightRule], moment: &StyleMoment) -> Vec<SegmentSta
                         RuleColor::NoteLight => if moment.strict_colors {
                             colors[position]
                         } else {
-                            note_light_color(moment.note).unwrap_or(colors[position])
+                            note_light_color(note_of_sound(rule.sound, moment)).unwrap_or(colors[position])
                         },
                         RuleColor::SetColor(index) => palette_colors.get(index)
                             .or_else(|| palette_colors.last())
@@ -470,15 +515,6 @@ impl RuleFrame {
     }
 }
 
-fn hit_range_for_sound(sound: RuleSound) -> Option<HitRange> {
-    match sound {
-        RuleSound::BassHit => Some(HitRange::Bass),
-        RuleSound::MiddleHit => Some(HitRange::Middle),
-        RuleSound::HighHit => Some(HitRange::High),
-        _ => None,
-    }
-}
-
 fn rule_events(rule: &LightRule, moment: &StyleMoment) -> Vec<RuleEvent> {
     match rule.sound {
         RuleSound::Beat => {
@@ -492,7 +528,7 @@ fn rule_events(rule: &LightRule, moment: &StyleMoment) -> Vec<RuleEvent> {
                 })
                 .collect()
         }
-        _ => match hit_range_for_sound(rule.sound) {
+        _ => match HitRange::of_sound(rule.sound) {
             Some(range) => moment.hits.iter()
                 .filter(|hit| hit.range == range)
                 .map(|hit| RuleEvent {
@@ -523,7 +559,29 @@ fn sound_level(sound: RuleSound, moment: &StyleMoment) -> f32 {
         RuleSound::Note => moment.note_level,
         RuleSound::Drums => moment.drums,
         RuleSound::Melody => moment.melody,
+        RuleSound::BuildUp => moment.build_up,
+        RuleSound::QuietBreak => moment.quiet_break,
+        RuleSound::BassNote => moment.bass_note_level,
+        RuleSound::Chord => moment.chord_level,
         _ => 0.0,
+    }
+}
+
+/// Where in the palette a sound moves the colors, or `None` while it leaves them alone.
+fn color_place(sound: RuleSound, moment: &StyleMoment) -> Option<f32> {
+    match sound {
+        RuleSound::BassNote => moment.bass_note.map(circle_of_fifths_target),
+        RuleSound::Chord => moment.chord.map(Chord::place),
+        _ => Some(sound_level(sound, moment)),
+    }
+}
+
+/// The note that gives a rule the color of its light.
+fn note_of_sound(sound: RuleSound, moment: &StyleMoment) -> Option<u8> {
+    match sound {
+        RuleSound::BassNote => moment.bass_note,
+        RuleSound::Chord => moment.chord.map(|chord| chord.root),
+        _ => moment.note,
     }
 }
 
@@ -545,7 +603,7 @@ fn smooth_hit_level(smoothness: u8, age: Duration, interval: Option<Duration>) -
 fn rule_interval(rule: &LightRule, moment: &StyleMoment) -> Option<Duration> {
     match rule.sound {
         RuleSound::Beat => moment.pulse_interval.map(|interval| interval * u32::from(rule.every_beats.max(1))),
-        _ => hit_range_for_sound(rule.sound).and_then(|range| moment.hit_intervals[hit_range_index(range)]),
+        _ => HitRange::of_sound(rule.sound).and_then(|range| moment.hit_intervals[range.index()]),
     }
 }
 
@@ -627,17 +685,13 @@ fn trail_samples_for<'a>(sound: RuleSound, moment: &'a StyleMoment<'_>) -> &'a [
         RuleSound::Note => 5,
         RuleSound::Drums => 6,
         RuleSound::Melody => 7,
+        RuleSound::BuildUp => 8,
+        RuleSound::QuietBreak => 9,
+        RuleSound::BassNote => 10,
+        RuleSound::Chord => 11,
         _ => return &[],
     };
     moment.sound_trails[index]
-}
-
-fn hit_range_index(range: HitRange) -> usize {
-    match range {
-        HitRange::Bass => 0,
-        HitRange::Middle => 1,
-        HitRange::High => 2,
-    }
 }
 
 fn next_color_steps(rule: &LightRule, moment: &StyleMoment) -> u64 {
@@ -655,9 +709,9 @@ fn next_color_steps(rule: &LightRule, moment: &StyleMoment) -> u64 {
             };
             count / every
         }
-        _ => match hit_range_for_sound(rule.sound) {
+        _ => match HitRange::of_sound(rule.sound) {
             Some(range) => {
-                let count = moment.hit_counts[hit_range_index(range)];
+                let count = moment.hit_counts[range.index()];
                 if count > 0 {
                     count
                 } else {
@@ -679,7 +733,7 @@ fn next_color_progress(rule: &LightRule, moment: &StyleMoment, steps: u64) -> Op
         RuleSound::Beat => moment.pulses.iter().rev()
             .find(|pulse| pulse.pulse_count == steps * every)
             .map(|pulse| pulse.started_at),
-        _ => hit_range_for_sound(rule.sound).and_then(|range| {
+        _ => HitRange::of_sound(rule.sound).and_then(|range| {
             moment.hits.iter().rev().find(|hit| hit.range == range).map(|hit| hit.started_at)
         }),
     };
@@ -902,6 +956,7 @@ fn hit_lights_position(range: HitRange, position: usize, segment_count: usize) -
         HitRange::Bass => position >= third && position < segment_count - third,
         HitRange::Middle => (position >= sixth && position < third) || (position >= segment_count - third && position < segment_count - sixth),
         HitRange::High => position < sixth || position >= segment_count - sixth,
+        _ => false,
     }
 }
 
@@ -938,11 +993,11 @@ mod tests {
             smoothness: None,
             pulse_interval: None,
             automatic_fade: Duration::from_millis(150),
-            hit_intervals: [None; 3],
+            hit_intervals: [None; HIT_RANGE_COUNT],
             pulses: &EMPTY_PULSES,
             hits: &EMPTY_HITS,
             pulse_count: 0,
-            hit_counts: [0; 3],
+            hit_counts: [0; HIT_RANGE_COUNT],
             pulse,
             presence: 1.0,
             strength: 1.0,
@@ -954,7 +1009,13 @@ mod tests {
             note_level: 0.0,
             drums: 0.0,
             melody: 0.0,
-            sound_trails: [&[], &[], &[], &[], &[], &[], &[], &[]],
+            build_up: 0.0,
+            quiet_break: 0.0,
+            bass_note: None,
+            bass_note_level: 0.0,
+            chord: None,
+            chord_level: 0.0,
+            sound_trails: [&[]; TRAIL_COUNT],
         }
     }
 
@@ -1189,7 +1250,7 @@ mod tests {
             match range {
                 HitRange::Bass => assert_eq!(bright, (16..34).collect::<Vec<_>>()),
                 HitRange::Middle => assert_eq!(bright, (8..16).chain(34..42).collect::<Vec<_>>()),
-                HitRange::High => assert_eq!(bright, (0..8).chain(42..50).collect::<Vec<_>>()),
+                _ => assert_eq!(bright, (0..8).chain(42..50).collect::<Vec<_>>()),
             }
         }
     }
@@ -1778,7 +1839,7 @@ mod tests {
                 StyleHit { started_at: start + Duration::from_millis(400), range: HitRange::High, seed: 3 },
             ];
             let samples = [TrailSample { at: start, level: 0.8 }];
-            let trails = [samples.as_slice(); 8];
+            let trails = [samples.as_slice(); TRAIL_COUNT];
             let mut frame_moment = moment(&palette, SoundLevels { volume: 0.7, bass: 0.5, middle: 0.6, high: 0.4 }, 0.5);
             frame_moment.at = start + Duration::from_millis(350);
             frame_moment.pulses = &pulses;
@@ -1806,7 +1867,7 @@ mod tests {
             frame_moment.at = start + Duration::from_millis(200);
             frame_moment.strength = 1.0;
             frame_moment.smoothness = smoothness;
-            frame_moment.hit_intervals = [Some(Duration::from_millis(500)); 3];
+            frame_moment.hit_intervals = [Some(Duration::from_millis(500)); HIT_RANGE_COUNT];
             frame_moment.hits = hits;
             brightness(&render(style, &frame_moment)).into_iter().max().unwrap()
         };

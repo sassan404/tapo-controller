@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use serde::{Deserialize, Serialize};
@@ -5,8 +6,10 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri::async_runtime::spawn_blocking;
 use tokio::time::Instant;
 
-use super::beat_detection::{BeatLine, GraphStep, Tempo};
+use super::bass_and_chords::Chord;
+use super::beat_detection::{GraphStep, Tempo};
 use super::click_player::ClickPlayer;
+use super::detect_settings::ListenSettings;
 use super::color_sets::{all_color_sets, palette_with, ColorSet, RANDOM_COLORS};
 use super::light_delay::{ClickFlashes, LightDelays, MAXIMUM_LIGHT_DELAY_MILLISECONDS};
 use super::live_music::{MusicChoices, MusicSettings, MusicSource};
@@ -35,6 +38,26 @@ struct PlayingMusic {
     segment_count: usize,
 }
 
+/// The input that is heard while the Music page is open and no music lights play. The interface
+/// asks for it, and for a microphone only after the user chose to listen to it.
+#[derive(Default)]
+pub struct Listening {
+    input: Mutex<Option<Arc<SoundInput>>>,
+    /// How many inputs report what they hear, as one can end after the next began.
+    reporting: AtomicUsize,
+}
+
+impl Listening {
+    pub fn stop(&self) {
+        self.input.lock().unwrap().take();
+    }
+
+    /// Gives the input away if it hears this source, and closes it otherwise.
+    fn take(&self, source: &SoundSource) -> Option<Arc<SoundInput>> {
+        self.input.lock().unwrap().take().filter(|input| input.source == *source)
+    }
+}
+
 impl CurrentMusic {
     /// The choices of the music that plays on this strip, if any.
     pub fn choices_on(&self, ip: &str) -> Option<Arc<Mutex<MusicChoices>>> {
@@ -58,6 +81,18 @@ struct SoundEvent {
     mood: f32,
     drums: f32,
     melody: f32,
+    /// Kick, snare and hi-hat.
+    drum_hit_counts: [u64; 3],
+    drop_count: u64,
+    build_up: f32,
+    quiet_break: f32,
+    bar_count: u64,
+    /// From 1 to 4.
+    beat_in_bar: Option<u8>,
+    bass_note: Option<u8>,
+    bass_note_level: f32,
+    chord: Option<Chord>,
+    chord_level: f32,
     problem: String,
     /// Every analysis step since the last event.
     steps: Vec<GraphStep>,
@@ -84,6 +119,7 @@ pub struct LightDelayRequest {
 
 /// Tells the interface what the input hears until it is dropped.
 fn report_sound(app: AppHandle, input: Weak<SoundInput>) {
+    app.state::<Listening>().reporting.fetch_add(1, Ordering::SeqCst);
     tauri::async_runtime::spawn(async move {
         while let Some(input) = input.upgrade() {
             let sound = input.sound.lock().unwrap().clone();
@@ -103,6 +139,16 @@ fn report_sound(app: AppHandle, input: Weak<SoundInput>) {
                 mood: sound.mood,
                 drums: sound.drums,
                 melody: sound.melody,
+                drum_hit_counts: sound.drum_hits.map(|hit| hit.count),
+                drop_count: sound.drop.count,
+                build_up: sound.build_up,
+                quiet_break: sound.quiet_break,
+                bar_count: sound.bar_start.count,
+                beat_in_bar: sound.beat_in_bar,
+                bass_note: sound.bass_note,
+                bass_note_level: sound.bass_note_level,
+                chord: sound.chord,
+                chord_level: sound.chord_level,
                 problem: sound.problem,
                 steps,
                 step_milliseconds,
@@ -110,12 +156,14 @@ fn report_sound(app: AppHandle, input: Weak<SoundInput>) {
             drop(input);
             tokio::time::sleep(SOUND_EVENT_INTERVAL).await;
         }
-        app.emit("sound-stopped", ()).ok();
+        if app.state::<Listening>().reporting.fetch_sub(1, Ordering::SeqCst) == 1 {
+            app.emit("sound-stopped", ()).ok();
+        }
     });
 }
 
-fn start_input(app: &AppHandle, source: SoundSource, beat_line: Option<BeatLine>, hit_threshold: f32, drum_beats: bool) -> Arc<SoundInput> {
-    let input = Arc::new(SoundInput::start_with_settings(source, beat_line, hit_threshold, drum_beats));
+fn start_input(app: &AppHandle, source: SoundSource, settings: ListenSettings) -> Arc<SoundInput> {
+    let input = Arc::new(SoundInput::start(source, settings));
     report_sound(app.clone(), Arc::downgrade(&input));
     input
 }
@@ -162,13 +210,19 @@ pub async fn start_music(
     let result = start_live_session(&app, &session_ip, OutputLabel::music(), move |started| {
         let saved_scenes = source_app.state::<SceneLibraryState>().0.list().unwrap_or_default();
         let palette = palette_with(&settings.colors, &settings.custom_colors, started.segment_count, &started.earlier_lights, &saved_scenes)?;
-        let beat_line = settings.beat_line;
-        let hit_threshold = settings.hit_threshold;
-        let drum_beats = settings.drum_beats;
+        let listening = settings.listening();
+        // What is heard already keeps its tempo and key
+        let input = match source_app.state::<Listening>().take(&req.source) {
+            Some(input) => {
+                input.change_settings(listening);
+                input
+            }
+            None => start_input(&source_app, req.source, listening),
+        };
         let choices = Arc::new(Mutex::new(MusicChoices {
             settings,
             palette,
-            input: start_input(&source_app, req.source, beat_line, hit_threshold, drum_beats),
+            input,
             test_light_rule: None,
             notes: Default::default(),
         }));
@@ -225,13 +279,8 @@ fn change_playing_music(settings: MusicSettings, current: &CurrentMusic, library
         let saved_scenes = library.0.list().unwrap_or_default();
         choices.palette = palette_with(&settings.colors, &settings.custom_colors, segment_count, &earlier_lights, &saved_scenes)?;
     }
-    let beat_line = settings.beat_line;
-    let hit_threshold = settings.hit_threshold;
-    let drum_beats = settings.drum_beats;
+    choices.input.change_settings(settings.listening());
     choices.settings = settings;
-    choices.input.set_beat_line(beat_line);
-    choices.input.set_hit_threshold(hit_threshold);
-    choices.input.set_drum_beats(drum_beats);
     Ok(())
 }
 
@@ -266,13 +315,44 @@ pub fn test_light_rule(index: usize, current: State<'_, CurrentMusic>) -> Result
 #[tauri::command]
 pub fn change_music_source(source: SoundSource, app: AppHandle, current: State<'_, CurrentMusic>) {
     if let Some((choices, _, _)) = playing_choices(&current) {
-        let (beat_line, hit_threshold, drum_beats) = {
-            let choices = choices.lock().unwrap();
-            (choices.settings.beat_line, choices.settings.hit_threshold, choices.settings.drum_beats)
-        };
-        let input = start_input(&app, source, beat_line, hit_threshold, drum_beats);
+        let settings = choices.lock().unwrap().settings.listening();
+        let input = start_input(&app, source, settings);
         choices.lock().unwrap().input = input;
     }
+}
+
+/// Shows what can be heard without lighting the strip, until music lights start or the interface
+/// stops it. Not async, so that starting and stopping keep their order.
+#[tauri::command]
+pub fn start_listening(source: SoundSource, settings: MusicSettings, app: AppHandle, listening: State<'_, Listening>, current: State<'_, CurrentMusic>) {
+    // The music reports what it hears itself, and a hidden window shows nothing
+    let is_hidden = app.get_webview_window("main").is_some_and(|window| !window.is_visible().unwrap_or(true));
+    if is_hidden || playing_choices(&current).is_some() {
+        return;
+    }
+    let settings = settings.corrected().listening();
+    let mut input = listening.input.lock().unwrap();
+    match input.as_ref().filter(|input| input.source == source) {
+        Some(input) => input.change_settings(settings),
+        None => {
+            // Closes the last one first
+            *input = None;
+            *input = Some(start_input(&app, source, settings));
+        }
+    }
+}
+
+/// Changes how the sound is analyzed while it is only listened to.
+#[tauri::command]
+pub fn update_listening(settings: MusicSettings, listening: State<'_, Listening>) {
+    if let Some(input) = listening.input.lock().unwrap().as_ref() {
+        input.change_settings(settings.corrected().listening());
+    }
+}
+
+#[tauri::command]
+pub fn stop_listening(listening: State<'_, Listening>) {
+    listening.stop();
 }
 
 /// Plays a click every 2 seconds and flashes the strip with it, until the music is stopped.
@@ -344,6 +424,7 @@ mod tests {
             sparkle_count: 4,
             hit_threshold: 3.0,
             spectrum_bands: 3,
+            detect: Default::default(),
             drum_beats: false,
             white_flash: false,
             note_tint: false,
@@ -374,6 +455,19 @@ mod tests {
         assert!(request_test_light_rule(&current, 1).is_err(), "an unknown rule must fail");
         request_test_light_rule(&current, 0).unwrap();
         assert_eq!(choices.lock().unwrap().test_light_rule, Some(0));
+    }
+
+    #[test]
+    fn music_takes_over_what_is_listened_to_only_from_the_same_source() {
+        let listening = Listening::default();
+        assert!(listening.take(&SoundSource::ThisComputer).is_none());
+        let input = Arc::new(SoundInput::start_for_test());
+        *listening.input.lock().unwrap() = Some(input.clone());
+        assert!(Arc::ptr_eq(&listening.take(&SoundSource::ThisComputer).unwrap(), &input));
+
+        *listening.input.lock().unwrap() = Some(input.clone());
+        assert!(listening.take(&SoundSource::Room { microphone_id: None }).is_none());
+        assert_eq!(Arc::strong_count(&input), 1, "the other source is no longer heard");
     }
 
     #[test]

@@ -210,6 +210,16 @@ pub fn strongest_note(chroma: &[f32; 12]) -> Option<u8> {
     if clarity >= NOTE_CLARITY { note } else { None }
 }
 
+/// The strongest of the notes that count, if it is clear enough among all notes.
+pub fn strongest_allowed_note(chroma: &[f32; 12], allowed: &[bool; 12], needed_clarity: f32) -> Option<(u8, f32)> {
+    let (_, Some(loudest)) = chroma_peak(chroma) else { return None };
+    let average = chroma.iter().sum::<f32>() / 12.0;
+    let strongest = (0..12u8).filter(|&note| allowed[usize::from(note)])
+        .max_by(|&first, &second| chroma[usize::from(first)].total_cmp(&chroma[usize::from(second)]))?;
+    let clarity = (chroma[usize::from(strongest)] - average) / chroma[usize::from(loudest)];
+    (clarity >= needed_clarity).then_some((strongest, clarity))
+}
+
 /// The circle-of-fifths place of a note, from 0 to 1.
 pub fn circle_of_fifths_target(pitch_class: u8) -> f32 {
     (((u16::from(pitch_class % 12) * 7) % 12) as f32) / 11.0

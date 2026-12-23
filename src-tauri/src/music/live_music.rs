@@ -13,15 +13,18 @@ use super::color_reaction::{
 };
 use super::color_sets::{corrected_custom_colors, CUSTOM_COLORS, RANDOM_COLORS};
 use super::note_analysis::circle_of_fifths_target;
+use super::bass_and_chords::Chord;
+use super::detect_settings::{corrected_hit_threshold, DetectSettings, ListenSettings, DEFAULT_HIT_THRESHOLD};
 use super::light_touch::{vibrate, ColorEcho, LightNotes, LightTouch};
 use super::frame::{keep_short_flashes, Frame};
 use super::frame_writer::FrameSource;
 use super::live_activity::{ActivityReader, LiveActivity, LiveSource};
 use super::music_rules::{LightRule, RuleSound, MAXIMUM_LIGHT_RULES};
 pub use super::music_styles::{TrailSounds, WaveStart};
-use super::music_styles::{render, render_rules, HitRange, MusicStyle, StyleHit, StyleMoment, StylePulse, TrailSample};
+use super::music_styles::{render, render_rules, HitRange, MusicStyle, StyleHit, StyleMoment, StylePulse, TrailSample, HIT_RANGE_COUNT, TRAIL_COUNT};
 use super::sound_analysis::SoundLevels;
-use super::sound_input::{LiveSound, SoundInput, SoundSource};
+use super::sound_input::{SoundInput, SoundSource};
+use super::sound_listener::LiveSound;
 use crate::segments::{SegmentColor, SegmentState};
 
 
@@ -53,7 +56,7 @@ fn default_beats_per_flash() -> u8 { 1 }
 fn default_wave_speed() -> u8 { 25 }
 fn default_ripple_tail() -> u8 { 12 }
 fn default_sparkle_count() -> u8 { 4 }
-fn default_hit_threshold() -> f32 { 3.0 }
+fn default_hit_threshold() -> f32 { DEFAULT_HIT_THRESHOLD }
 fn default_spectrum_bands() -> u8 { 3 }
 fn default_true() -> bool { true }
 
@@ -104,6 +107,9 @@ pub struct MusicSettings {
     pub hit_threshold: f32,
     #[serde(default = "default_spectrum_bands")]
     pub spectrum_bands: u8,
+    /// Which drums, notes and parts of a song are looked for.
+    #[serde(default)]
+    pub detect: DetectSettings,
     /// When on, beats and hits are found from the drums only.
     #[serde(default)]
     pub drum_beats: bool,
@@ -153,11 +159,8 @@ impl MusicSettings {
             ripple_tail: self.ripple_tail.clamp(6, 20),
             trail_sounds: self.trail_sounds,
             sparkle_count: self.sparkle_count.clamp(1, 6),
-            hit_threshold: if self.hit_threshold.is_finite() {
-                (self.hit_threshold.clamp(1.5, 12.0) * 10.0).round() / 10.0
-            } else {
-                default_hit_threshold()
-            },
+            hit_threshold: corrected_hit_threshold(self.hit_threshold),
+            detect: self.detect.corrected(),
             spectrum_bands: match self.spectrum_bands {
                 3 | 8 | 16 => self.spectrum_bands,
                 _ => default_spectrum_bands(),
@@ -167,8 +170,17 @@ impl MusicSettings {
             ..self
         }
     }
-}
 
+    /// The part that changes how the sound is analyzed.
+    pub fn listening(&self) -> ListenSettings {
+        ListenSettings {
+            beat_line: self.beat_line,
+            hit_threshold: self.hit_threshold,
+            drum_beats: self.drum_beats,
+            detect: self.detect,
+        }
+    }
+}
 
 fn corrected_beats_per_flash(beats_per_flash: u8) -> u8 {
     match beats_per_flash {
@@ -200,15 +212,15 @@ pub struct MusicSource {
     last_levels: SoundLevels,
     tone_target: f32,
     loudness_target: f32,
-    last_hit_counts: [u64; 3],
+    last_hit_counts: [u64; HIT_RANGE_COUNT],
     next_color_pulses: u64,
-    next_color_hits: [u64; 3],
-    last_hit_times: [Option<std::time::Instant>; 3],
-    hit_gaps: [VecDeque<Duration>; 3],
-    hit_intervals: [Option<Duration>; 3],
+    next_color_hits: [u64; HIT_RANGE_COUNT],
+    last_hit_times: [Option<std::time::Instant>; HIT_RANGE_COUNT],
+    hit_gaps: [VecDeque<Duration>; HIT_RANGE_COUNT],
+    hit_intervals: [Option<Duration>; HIT_RANGE_COUNT],
     style_pulses: VecDeque<StylePulse>,
     style_hits: VecDeque<StyleHit>,
-    trails: [TrailHistory; 8],
+    trails: [TrailHistory; TRAIL_COUNT],
     pending_test_rule: Option<usize>,
     test_level: Option<TestLevel>,
     echo: ColorEcho,
@@ -275,12 +287,12 @@ impl MusicSource {
             last_levels: SoundLevels::default(),
             tone_target: 0.0,
             loudness_target: 0.0,
-            last_hit_counts: [0; 3],
+            last_hit_counts: [0; HIT_RANGE_COUNT],
             next_color_pulses: 0,
-            next_color_hits: [0; 3],
-            last_hit_times: [None; 3],
+            next_color_hits: [0; HIT_RANGE_COUNT],
+            last_hit_times: [None; HIT_RANGE_COUNT],
             hit_gaps: Default::default(),
-            hit_intervals: [None; 3],
+            hit_intervals: [None; HIT_RANGE_COUNT],
             style_pulses: VecDeque::new(),
             style_hits: VecDeque::new(),
             trails: Default::default(),
@@ -302,28 +314,19 @@ impl MusicSource {
         let tested_rule = self.pending_test_rule.take()
             .and_then(|index| settings.rules.as_ref().and_then(|rules| rules.get(index)).copied());
         if let Some(rule) = tested_rule {
-            match rule.sound {
-                RuleSound::Beat => {
+            match (rule.sound, HitRange::of_sound(rule.sound)) {
+                (RuleSound::Beat, _) => {
                     let every = u64::from(rule.every_beats.max(1));
                     let pulse_count = ((self.next_color_pulses / every) + 1) * every;
                     self.next_color_pulses = pulse_count;
                     self.style_pulses.push_back(StylePulse { started_at: until, pulse_count });
                 }
-                RuleSound::BassHit | RuleSound::MiddleHit | RuleSound::HighHit => {
-                    let range = match rule.sound {
-                        RuleSound::BassHit => HitRange::Bass,
-                        RuleSound::MiddleHit => HitRange::Middle,
-                        _ => HitRange::High,
-                    };
-                    match range {
-                        HitRange::Bass => self.next_color_hits[0] += 1,
-                        HitRange::Middle => self.next_color_hits[1] += 1,
-                        HitRange::High => self.next_color_hits[2] += 1,
-                    }
+                (_, Some(range)) => {
+                    self.next_color_hits[range.index()] += 1;
                     let seed = self.style_hits.iter().map(|hit| hit.seed).max().unwrap_or(0) + 1;
                     self.style_hits.push_back(StyleHit { started_at: until, range, seed });
                 }
-                sound => {
+                (sound, None) => {
                     self.test_level = Some(TestLevel { sound, until: until + Duration::from_millis(200) });
                 }
             }
@@ -350,6 +353,7 @@ impl MusicSource {
             }
             SoundSource::Room { .. } => (!sound.silent && sound.above_noise >= needed_ratio, sound.levels),
         };
+        let hears = f32::from(u8::from(hears_music));
         match active_test_sound {
             Some(RuleSound::Volume) => levels.volume = 1.0,
             Some(RuleSound::Bass) => levels.bass = 1.0,
@@ -363,6 +367,18 @@ impl MusicSource {
         let drums = if test_drums > 0.0 { test_drums } else if sound.silent { 0.0 } else { sound.drums };
         let melody = if test_melody > 0.0 { test_melody } else if sound.silent { 0.0 } else { sound.melody };
         let note_level = test_note_level.unwrap_or_else(|| sound.note.map(circle_of_fifths_target).unwrap_or(0.0));
+        // Between songs nothing builds up or has a chord
+        let (mut build_up, mut quiet_break) = (sound.build_up * hears, sound.quiet_break * hears);
+        let (mut bass_note, mut bass_note_level) = (sound.bass_note, sound.bass_note_level * hears);
+        let (mut chord, mut chord_level) = (sound.chord, sound.chord_level * hears);
+        match active_test_sound {
+            Some(RuleSound::BuildUp) => build_up = 1.0,
+            Some(RuleSound::QuietBreak) => quiet_break = 1.0,
+            // F, which is at the end of the colors
+            Some(RuleSound::BassNote) => (bass_note, bass_note_level) = (Some(5), 1.0),
+            Some(RuleSound::Chord) => (chord, chord_level) = (Some(Chord { root: 5, minor: false }), 1.0),
+            _ => {}
+        }
         let mut shown_spectrum = sound.spectrum;
         if active_test_sound == Some(RuleSound::Bands) {
             shown_spectrum = [1.0; 16];
@@ -376,6 +392,10 @@ impl MusicSource {
             note_level,
             drums,
             melody,
+            build_up,
+            quiet_break,
+            bass_note_level,
+            chord_level,
         ];
         if active_test_sound == Some(RuleSound::Tone) {
             heard_levels[4] = 1.0;
@@ -383,8 +403,11 @@ impl MusicSource {
         for (history, heard) in self.trails.iter_mut().zip(heard_levels) {
             history.push(until, heard);
         }
-        let hit_ranges = [HitRange::Bass, HitRange::Middle, HitRange::High];
-        for (band, hit) in sound.hits.iter().enumerate() {
+        let [bass, middle, high] = sound.hits;
+        let [kick, snare, hi_hat] = sound.drum_hits;
+        // In the order of `HitRange::ALL`
+        let heard_hits = [bass, middle, high, kick, snare, hi_hat, sound.bar_start, sound.drop];
+        for (band, hit) in heard_hits.iter().enumerate() {
             if hears_music && hit.count > self.last_hit_counts[band] && hit.last_at.is_some() {
                 // The time between the hits as they were heard, as frames would round it
                 if let (Some(heard_at), Some(last)) = (hit.last_at, self.last_hit_times[band]) {
@@ -398,7 +421,7 @@ impl MusicSource {
                 let first_new = (self.last_hit_counts[band] + 1).max(hit.count.saturating_sub(7));
                 for count in first_new..=hit.count {
                     self.next_color_hits[band] += 1;
-                    self.style_hits.push_back(StyleHit { started_at: until, range: hit_ranges[band], seed: count });
+                    self.style_hits.push_back(StyleHit { started_at: until, range: HitRange::ALL[band], seed: count });
                 }
             }
             self.last_hit_counts[band] = hit.count;
@@ -472,10 +495,10 @@ impl MusicSource {
             TrailSounds::Middle => 2,
             TrailSounds::High => 3,
         };
-        let sound_trail_samples: [Vec<TrailSample>; 8] = std::array::from_fn(|index| {
+        let sound_trail_samples: [Vec<TrailSample>; TRAIL_COUNT] = std::array::from_fn(|index| {
             self.trails[index].samples.iter().copied().collect()
         });
-        let sound_trail_slices: [&[TrailSample]; 8] = std::array::from_fn(|index| sound_trail_samples[index].as_slice());
+        let sound_trail_slices: [&[TrailSample]; TRAIL_COUNT] = std::array::from_fn(|index| sound_trail_samples[index].as_slice());
         let trail_samples: Vec<TrailSample> = sound_trail_samples[selected_trail].clone();
         let hits: Vec<StyleHit> = self.style_hits.iter().copied().collect();
         let hit_counts = self.next_color_hits;
@@ -566,6 +589,12 @@ impl MusicSource {
                 note_level,
                 drums,
                 melody,
+                build_up,
+                quiet_break,
+                bass_note,
+                bass_note_level,
+                chord,
+                chord_level,
                 sound_trails: sound_trail_slices,
             };
             match settings.rules.as_deref() {
@@ -630,7 +659,7 @@ mod tests {
     use crate::music::music_looks::built_in_looks;
     use crate::music::music_rules::{rules_from_style, LightRule, RuleColor, RuleEffect, RuleSound};
     use crate::music::sound_analysis::SoundLevels;
-    use crate::music::sound_input::SoundHit;
+    use crate::music::sound_listener::SoundHit;
     use crate::music::beat_detection::BeatSounds;
     use serde_json::Value;
 
@@ -657,6 +686,7 @@ mod tests {
             sparkle_count: 4,
             hit_threshold: 3.0,
             spectrum_bands: 3,
+            detect: Default::default(),
             drum_beats: false,
             white_flash: false,
             note_tint: false,
@@ -718,38 +748,13 @@ mod tests {
 
     impl MusicSource {
         fn new_for_test() -> Self {
-            Self {
-                choices: Arc::new(Mutex::new(MusicChoices {
-                    settings: settings(MusicStyle::Pulse),
-                    palette: palette(),
-                    input: Arc::new(SoundInput::start_for_test()),
-                    test_light_rule: None,
-                    notes: LightNotes::default(),
-                })),
-                clock: BeatClock::default(),
-                last_beat_count: 0,
-                presence: 0.0,
-                drift: 0.0,
-                last_moment: None,
-                silence_seconds: SILENCE_TOLERANCE_SECONDS,
-                last_levels: SoundLevels::default(),
-                tone_target: 0.0,
-                loudness_target: 0.0,
-                last_hit_counts: [0; 3],
-                next_color_pulses: 0,
-                next_color_hits: [0; 3],
-                last_hit_times: [None; 3],
-                hit_gaps: Default::default(),
-                hit_intervals: [None; 3],
-                style_pulses: VecDeque::new(),
-                style_hits: VecDeque::new(),
-                trails: Default::default(),
-                pending_test_rule: None,
-                test_level: None,
-                echo: ColorEcho::default(),
-                started_at: Instant::now(),
-                note_weights: [0.0; 12],
-            }
+            Self::new(Arc::new(Mutex::new(MusicChoices {
+                settings: settings(MusicStyle::Pulse),
+                palette: palette(),
+                input: Arc::new(SoundInput::start_for_test()),
+                test_light_rule: None,
+                notes: LightNotes::default(),
+            })))
         }
     }
 
@@ -2102,5 +2107,108 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn rules_flash_on_drums_drops_and_bars_and_only_on_theirs() {
+        let palette = vec![[0, 100, 100, 0]; 50];
+        for (number, sound) in [RuleSound::Kick, RuleSound::Snare, RuleSound::HiHat, RuleSound::BarStart, RuleSound::Drop].into_iter().enumerate() {
+            let mut chosen = settings(MusicStyle::Pulse);
+            chosen.strength = 1.0;
+            chosen.rules = Some(vec![LightRule { sound, effect: RuleEffect::Flash, ..LightRule::default() }]);
+            for played in 0..5 {
+                let frames = frames_for(chosen.clone(), &palette, &SoundSource::ThisComputer, 30, |seconds, start| {
+                    let hit = |index: usize| if index == played && seconds > 2.0 {
+                        SoundHit { count: 1, last_at: Some(start + Duration::from_secs(2)) }
+                    } else {
+                        SoundHit::default()
+                    };
+                    LiveSound {
+                        levels: SoundLevels { volume: 0.8, ..Default::default() },
+                        silent: false,
+                        above_noise: 8.0,
+                        drum_hits: [hit(0), hit(1), hit(2)],
+                        bar_start: hit(3),
+                        drop: hit(4),
+                        ..Default::default()
+                    }
+                });
+                let brightest = frames.iter().map(|frame| frame.segments[25][2]).max().unwrap();
+                assert_eq!(brightest > 60, played == number, "{sound:?} while {played} plays gave {brightest}");
+            }
+        }
+    }
+
+    #[test]
+    fn build_ups_glow_and_chords_and_bass_notes_choose_the_color() {
+        let quiet_music = |seconds: f64| LiveSound {
+            levels: SoundLevels { volume: 0.5, ..Default::default() },
+            silent: false,
+            above_noise: 8.0,
+            build_up: (seconds / 4.0).min(1.0) as f32,
+            ..Default::default()
+        };
+        let mut chosen = settings(MusicStyle::Pulse);
+        chosen.strength = 1.0;
+        chosen.rules = Some(vec![LightRule { sound: RuleSound::BuildUp, effect: RuleEffect::Glow, ..LightRule::default() }]);
+        let frames = frames_for(chosen.clone(), &blocks(), &SoundSource::ThisComputer, 40, |seconds, _| quiet_music(seconds));
+        let level = |frame: usize| frames[frame].segments[25][2];
+        assert!(level(39) > 90 && level(10) < level(20) && level(20) < level(39), "{} {} {}", level(10), level(20), level(39));
+
+        let color_with = |sound: RuleSound, heard: LiveSound| {
+            let mut chosen = chosen.clone();
+            chosen.rules = Some(vec![LightRule { sound, effect: RuleEffect::FollowColor, amount: 1.0, ..LightRule::default() }]);
+            let frames = frames_for(chosen, &blocks(), &SoundSource::ThisComputer, 40, |_, _| heard.clone());
+            (frames[39].segments[0][0], frames[39].segments[49][0])
+        };
+        // C is at the start of the colors and F at their end
+        let with_bass = |note| LiveSound { bass_note: note, bass_note_level: 0.9, ..quiet_music(0.0) };
+        assert_eq!(color_with(RuleSound::BassNote, with_bass(Some(0))), (0, 0));
+        assert_eq!(color_with(RuleSound::BassNote, with_bass(Some(5))), (240, 240));
+        assert_eq!(color_with(RuleSound::BassNote, with_bass(None)), (0, 240), "without a note the colors stay");
+        let with_chord = |root, minor| LiveSound { chord: Some(Chord { root, minor }), chord_level: 0.9, ..quiet_music(0.0) };
+        assert_eq!(color_with(RuleSound::Chord, with_chord(9, true)), (0, 0));
+        assert_eq!(color_with(RuleSound::Chord, with_chord(5, false)), (240, 240));
+    }
+
+    #[test]
+    fn the_test_button_works_for_every_sound() {
+        let quiet = LiveSound { silent: false, above_noise: 8.0, ..Default::default() };
+        for sound in [
+            RuleSound::Kick, RuleSound::Snare, RuleSound::HiHat, RuleSound::BarStart, RuleSound::Drop,
+            RuleSound::BuildUp, RuleSound::QuietBreak, RuleSound::BassNote, RuleSound::Chord,
+        ] {
+            let mut tested = settings(MusicStyle::Pulse);
+            tested.strength = 1.0;
+            let effect = if HitRange::of_sound(sound).is_some() { RuleEffect::Flash } else { RuleEffect::Glow };
+            tested.rules = Some(vec![LightRule { sound, effect, ..LightRule::default() }]);
+            let mut source = MusicSource::new_for_test();
+            let start = Instant::now();
+            let mut brightest_after = |test: Option<usize>, from: u32| {
+                source.pending_test_rule = test;
+                (from..from + 8).map(|number| {
+                    let at = start + FRAME * number;
+                    source.frame_from(&quiet, &tested, &blocks(), &SoundSource::ThisComputer, at, at + FRAME).segments[25][2]
+                }).max().unwrap()
+            };
+            let before = brightest_after(None, 0);
+            let during = brightest_after(Some(0), 8);
+            assert!(during > before + 40, "{sound:?}: {before} then {during}");
+        }
+    }
+
+    #[test]
+    fn older_settings_detect_as_before_and_new_ones_are_kept() {
+        let mut stored = serde_json::to_value(settings(MusicStyle::Pulse)).unwrap();
+        stored.as_object_mut().unwrap().remove("detect");
+        let old: MusicSettings = serde_json::from_value(stored).unwrap();
+        assert_eq!(old.listening(), ListenSettings::default());
+
+        let mut new = settings(MusicStyle::Pulse);
+        new.detect.snare.threshold = 6.5;
+        new.detect.only_key_notes = true;
+        new.rules = Some(vec![LightRule { sound: RuleSound::HiHat, effect: RuleEffect::Sparkle, ..LightRule::default() }]);
+        let kept: MusicSettings = serde_json::from_value(serde_json::to_value(&new).unwrap()).unwrap();
+        assert_eq!(kept.corrected(), new.corrected());
     }
 }

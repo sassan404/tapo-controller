@@ -22,7 +22,6 @@ pub const HIGHEST_THRESHOLD: f32 = 12.0;
 pub const LOWEST_SHORTEST_GAP_MILLISECONDS: u16 = 400;
 pub const HIGHEST_SHORTEST_GAP_MILLISECONDS: u16 = 2000;
 const HIT_LOOKBACK_SECONDS: f64 = 2.0;
-const HIT_COOLDOWN_SECONDS: f64 = 0.15;
 
 fn default_threshold() -> f32 { 2.0 }
 fn default_shortest_gap_milliseconds() -> u16 { 400 }
@@ -139,30 +138,37 @@ impl HitDetector {
         }
     }
 
-    /// Returns the times of newly found hits. `seconds` is the end of this analysis step.
-    pub fn add(&mut self, onsets: [f32; 3], seconds: f64, threshold: f32) -> [Option<f64>; 3] {
-        let threshold = if threshold.is_finite() {
-            threshold.clamp(1.5, 12.0)
-        } else {
-            3.0
-        };
-        let keep = (HIT_LOOKBACK_SECONDS / self.step_seconds).round().max(1.0) as usize;
-        let values = self.last_onsets.map(|onsets| onsets[1]);
+    /// Returns the times of newly found bass, middle and high hits. `seconds` is the end of this
+    /// analysis step.
+    pub fn add(&mut self, onsets: [f32; 3], seconds: f64, threshold: f32, shortest_gap_seconds: f64) -> [Option<f64>; 3] {
         // FFT window leakage leaves tiny peaks in other ranges; ignore those next to a real hit.
-        let recent_loudest = self.histories.iter().flat_map(|history| history.iter()).copied()
-            .chain(values)
-            .chain(onsets.iter().copied())
-            .fold(0.0f32, f32::max);
+        let recent_loudest = (0..3).map(|band| self.recent_loudest(band, onsets[band])).fold(0.0f32, f32::max);
+        self.find(onsets, seconds, [threshold; 3], shortest_gap_seconds, [recent_loudest * 0.01; 3])
+    }
+
+    /// The same for three drums with a threshold each, which are only compared with themselves.
+    pub fn add_drums(&mut self, onsets: [f32; 3], seconds: f64, thresholds: [f32; 3], shortest_gap_seconds: f64, smallest_shares: [f32; 3]) -> [Option<f64>; 3] {
+        let smallest = std::array::from_fn(|drum| self.recent_loudest(drum, onsets[drum]) * smallest_shares[drum]);
+        self.find(onsets, seconds, thresholds, shortest_gap_seconds, smallest)
+    }
+
+    fn recent_loudest(&self, band: usize, newest: f32) -> f32 {
+        self.histories[band].iter().copied().fold(newest.max(self.last_onsets[band][1]), f32::max)
+    }
+
+    fn find(&mut self, onsets: [f32; 3], seconds: f64, thresholds: [f32; 3], shortest_gap_seconds: f64, smallest: [f32; 3]) -> [Option<f64>; 3] {
+        let keep = (HIT_LOOKBACK_SECONDS / self.step_seconds).round().max(1.0) as usize;
         let mut hits = [None; 3];
         for band in 0..3 {
             let [before, value] = self.last_onsets[band];
+            let threshold = if thresholds[band].is_finite() { thresholds[band].clamp(1.5, 12.0) } else { 3.0 };
             let history = &mut self.histories[band];
             let average = history.iter().sum::<f32>() / history.len().max(1) as f32;
             let hit_seconds = seconds - self.step_seconds;
             if is_local_peak(before, value, onsets[band])
                 && value > threshold * average
-                && value >= recent_loudest * 0.01
-                && hit_seconds - self.last_hit_seconds[band] >= HIT_COOLDOWN_SECONDS - 1e-9
+                && value >= smallest[band]
+                && hit_seconds - self.last_hit_seconds[band] >= shortest_gap_seconds - 1e-9
             {
                 self.last_hit_seconds[band] = hit_seconds;
                 hits[band] = Some(hit_seconds);
@@ -443,7 +449,7 @@ mod tests {
             let bass = if step == 20 || step == 60 { 1.0 } else { 0.05 };
             let middle = if step == 30 || step == 70 { 1.0 } else { 0.05 };
             let high = if step == 40 || step == 80 { 1.0 } else { 0.05 };
-            hits.push(detector.add([bass, middle, high], (step + 1) as f64 * 0.05, 2.0));
+            hits.push(detector.add([bass, middle, high], (step + 1) as f64 * 0.05, 2.0, 0.15));
         }
         let ranges = std::array::from_fn::<_, 3, _>(|band| {
             hits.iter().enumerate()
@@ -465,8 +471,8 @@ mod tests {
                 32 | 56 | 80 => 0.35,
                 _ => 0.1,
             };
-            low_count += low_threshold.add([onset; 3], (step + 1) as f64 * 0.05, 2.0)[0].is_some() as usize;
-            high_count += high_threshold.add([onset; 3], (step + 1) as f64 * 0.05, 4.0)[0].is_some() as usize;
+            low_count += low_threshold.add([onset; 3], (step + 1) as f64 * 0.05, 2.0, 0.15)[0].is_some() as usize;
+            high_count += high_threshold.add([onset; 3], (step + 1) as f64 * 0.05, 4.0, 0.15)[0].is_some() as usize;
         }
         assert!(high_count < low_count, "threshold 2: {low_count}, threshold 4: {high_count}");
     }
@@ -477,7 +483,7 @@ mod tests {
             let mut detector = HitDetector::new(0.05);
             (0..40).filter_map(|step| {
                 let onset = if hit_steps.contains(&step) { 1.0 } else { 0.05 };
-                detector.add([onset, 0.05, 0.05], (step + 1) as f64 * 0.05, 1.5)[0]
+                detector.add([onset, 0.05, 0.05], (step + 1) as f64 * 0.05, 1.5, 0.15)[0]
             }).collect::<Vec<_>>()
         };
         assert_eq!(feed(&[10, 12]).len(), 1, "100 ms is too soon");

@@ -1,8 +1,12 @@
+pub mod bar_tracking;
+pub mod bass_and_chords;
 pub mod beat_clock;
 pub mod beat_detection;
 pub mod click_player;
 pub mod color_reaction;
 pub mod color_sets;
+pub mod detect_settings;
+pub mod drum_detection;
 pub mod earlier_lights;
 #[cfg(test)]
 pub mod fake_strip;
@@ -20,6 +24,8 @@ pub mod music_looks;
 pub mod music_rules;
 pub mod music_styles;
 pub mod note_analysis;
+pub mod section_detection;
 pub mod sound_analysis;
 pub mod sound_devices;
 pub mod sound_input;
+pub mod sound_listener;

@@ -5,6 +5,7 @@ use rustfft::{Fft, FftPlanner};
 use serde::Serialize;
 
 use super::beat_detection::{BeatDetector, BeatLine, GraphStep, Tempo};
+use super::drum_detection::DrumGrowth;
 use super::note_analysis::median;
 
 pub(crate) const WINDOW_LENGTH: usize = 1024;
@@ -143,6 +144,8 @@ pub struct AnalysisStep {
     pub melody: f32,
     /// The growth of the drum-only sound: all, bass, middle and high.
     pub drum_onsets: [f32; 4],
+    /// The growth where a kick, snare and hi-hat sound.
+    pub drum_growth: DrumGrowth,
 }
 
 /// Scales a level by the loudest recent one.
@@ -377,6 +380,11 @@ impl SoundAnalyzer {
                 drum_high_growth += growth;
             }
         }
+        let drum_growth = if silent {
+            DrumGrowth::default()
+        } else {
+            DrumGrowth::between(&self.last_magnitudes, &magnitudes, &self.last_drum_magnitudes, &self.drum_magnitudes, bin_width)
+        };
         self.last_drum_magnitudes.copy_from_slice(&self.drum_magnitudes);
         self.last_magnitudes = magnitudes;
 
@@ -418,6 +426,7 @@ impl SoundAnalyzer {
             drums: if silent { 0.0 } else { drums },
             melody: if silent { 0.0 } else { melody },
             drum_onsets,
+            drum_growth,
         }
     }
 
@@ -788,7 +797,7 @@ mod tests {
             let mut detector = HitDetector::new(STEP_LENGTH as f64 / f64::from(SAMPLE_RATE));
             for piece in sound.chunks(441) {
                 analyzer.push(piece, |step| {
-                    for (band, hit) in detector.add([step.bass_onset, step.middle_onset, step.high_onset], step.seconds, threshold).into_iter().enumerate() {
+                    for (band, hit) in detector.add([step.bass_onset, step.middle_onset, step.high_onset], step.seconds, threshold, 0.15).into_iter().enumerate() {
                         counts[case][band] += usize::from(hit.is_some());
                     }
                 });
@@ -935,7 +944,7 @@ mod tests {
             let mut found = [[0usize; 3]; 1];
             for step in steps {
                 for (band, hit) in detector.add(
-                    [step.bass_onset, step.middle_onset, step.high_onset], step.seconds, 3.0,
+                    [step.bass_onset, step.middle_onset, step.high_onset], step.seconds, 3.0, 0.15,
                 ).into_iter().enumerate() {
                     found[0][band] += usize::from(hit.is_some());
                 }

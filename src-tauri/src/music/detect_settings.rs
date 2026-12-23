@@ -1,0 +1,159 @@
+//! What the app looks for in the sound, as the user sets it.
+use serde::{Deserialize, Serialize};
+
+use super::beat_detection::{BeatLine, HIGHEST_THRESHOLD, LOWEST_THRESHOLD};
+use super::note_analysis::{DetectedKey, NOTE_CLARITY};
+
+pub const DEFAULT_HIT_THRESHOLD: f32 = 3.0;
+pub const DEFAULT_HIT_GAP_MILLISECONDS: u16 = 150;
+const LOWEST_HIT_GAP_MILLISECONDS: u16 = 50;
+const HIGHEST_HIT_GAP_MILLISECONDS: u16 = 1000;
+const LOWEST_NOTE_CLARITY: f32 = 0.1;
+const HIGHEST_NOTE_CLARITY: f32 = 0.8;
+const DEFAULT_SECTION_SENSITIVITY: f32 = 0.5;
+
+/// The semitones of the major and the natural minor scale above the tonic.
+const MAJOR_SCALE: [u8; 7] = [0, 2, 4, 5, 7, 9, 11];
+const MINOR_SCALE: [u8; 7] = [0, 2, 3, 5, 7, 8, 10];
+
+/// One drum that is looked for.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DrumChoice {
+    pub enabled: bool,
+    /// How much it must stand out from the sound around it, like the hit strength.
+    pub threshold: f32,
+}
+
+impl Default for DrumChoice {
+    fn default() -> Self {
+        Self { enabled: true, threshold: DEFAULT_HIT_THRESHOLD }
+    }
+}
+
+/// Settings made before these existed get the defaults, which detect as the app did then.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DetectSettings {
+    pub kick: DrumChoice,
+    pub snare: DrumChoice,
+    pub hi_hat: DrumChoice,
+    /// At least this long between two hits of the same kind.
+    pub hit_gap_milliseconds: u16,
+    /// Which notes count, C first.
+    pub notes: [bool; 12],
+    /// From 0 to 1, how far a note must stand out from the others.
+    pub note_clarity: f32,
+    /// The key that the user set, or `None` to find it.
+    pub key: Option<DetectedKey>,
+    /// Ignore the notes outside the key.
+    pub only_key_notes: bool,
+    /// From 0 to 1. Higher finds smaller build-ups, breaks and drops.
+    pub section_sensitivity: f32,
+}
+
+impl Default for DetectSettings {
+    fn default() -> Self {
+        Self {
+            kick: DrumChoice::default(),
+            snare: DrumChoice::default(),
+            hi_hat: DrumChoice::default(),
+            hit_gap_milliseconds: DEFAULT_HIT_GAP_MILLISECONDS,
+            notes: [true; 12],
+            note_clarity: NOTE_CLARITY,
+            key: None,
+            only_key_notes: false,
+            section_sensitivity: DEFAULT_SECTION_SENSITIVITY,
+        }
+    }
+}
+
+/// Limits a hit threshold and rounds it to the steps of its slider.
+pub fn corrected_hit_threshold(value: f32) -> f32 {
+    if value.is_finite() {
+        (value.clamp(LOWEST_THRESHOLD, HIGHEST_THRESHOLD) * 10.0).round() / 10.0
+    } else {
+        DEFAULT_HIT_THRESHOLD
+    }
+}
+
+impl DetectSettings {
+    pub fn corrected(self) -> Self {
+        let drum = |choice: DrumChoice| DrumChoice { threshold: corrected_hit_threshold(choice.threshold), ..choice };
+        let finite = |value: f32, lowest: f32, highest: f32, fallback: f32| {
+            if value.is_finite() { value.clamp(lowest, highest) } else { fallback }
+        };
+        Self {
+            kick: drum(self.kick),
+            snare: drum(self.snare),
+            hi_hat: drum(self.hi_hat),
+            hit_gap_milliseconds: self.hit_gap_milliseconds.clamp(LOWEST_HIT_GAP_MILLISECONDS, HIGHEST_HIT_GAP_MILLISECONDS),
+            notes: if self.notes.contains(&true) { self.notes } else { [true; 12] },
+            note_clarity: finite(self.note_clarity, LOWEST_NOTE_CLARITY, HIGHEST_NOTE_CLARITY, NOTE_CLARITY),
+            key: self.key.map(|key| DetectedKey { tonic: key.tonic % 12, ..key }),
+            only_key_notes: self.only_key_notes,
+            section_sensitivity: finite(self.section_sensitivity, 0.0, 1.0, DEFAULT_SECTION_SENSITIVITY),
+        }
+    }
+
+    /// Which notes count while the music is in this key.
+    pub fn allowed_notes(&self, key: Option<DetectedKey>) -> [bool; 12] {
+        let Some(key) = key.filter(|_| self.only_key_notes) else { return self.notes };
+        let scale = if key.minor { MINOR_SCALE } else { MAJOR_SCALE };
+        std::array::from_fn(|note| self.notes[note] && scale.contains(&((note as u8 + 12 - key.tonic % 12) % 12)))
+    }
+}
+
+/// Everything that changes how the sound is analyzed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ListenSettings {
+    pub beat_line: Option<BeatLine>,
+    pub hit_threshold: f32,
+    pub drum_beats: bool,
+    pub detect: DetectSettings,
+}
+
+impl Default for ListenSettings {
+    fn default() -> Self {
+        Self { beat_line: None, hit_threshold: DEFAULT_HIT_THRESHOLD, drum_beats: false, detect: DetectSettings::default() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_settings_get_the_defaults_and_wrong_ones_are_limited() {
+        let old: DetectSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old, DetectSettings::default());
+        assert_eq!(old.corrected(), old, "the defaults are valid");
+        let part: DetectSettings = serde_json::from_str(r#"{"kick":{"enabled":false}}"#).unwrap();
+        assert_eq!(part.kick, DrumChoice { enabled: false, threshold: 3.0 });
+
+        let wrong = DetectSettings {
+            snare: DrumChoice { enabled: true, threshold: 99.0 },
+            hit_gap_milliseconds: 1,
+            notes: [false; 12],
+            note_clarity: f32::NAN,
+            key: Some(DetectedKey { tonic: 14, minor: true }),
+            section_sensitivity: 7.0,
+            ..Default::default()
+        }.corrected();
+        assert_eq!((wrong.snare.threshold, wrong.hit_gap_milliseconds, wrong.notes), (12.0, 50, [true; 12]));
+        assert_eq!((wrong.note_clarity, wrong.section_sensitivity), (NOTE_CLARITY, 1.0));
+        assert_eq!(wrong.key.unwrap().tonic, 2);
+    }
+
+    #[test]
+    fn only_the_notes_of_the_key_count_when_the_user_wants_that() {
+        let c_major = Some(DetectedKey { tonic: 0, minor: false });
+        let all = DetectSettings::default();
+        assert_eq!(all.allowed_notes(c_major), [true; 12]);
+        let in_key = DetectSettings { only_key_notes: true, ..all };
+        assert_eq!(in_key.allowed_notes(None), [true; 12], "no key is known yet");
+        let white_keys = [true, false, true, false, true, true, false, true, false, true, false, true];
+        assert_eq!(in_key.allowed_notes(c_major), white_keys);
+        assert_eq!(in_key.allowed_notes(Some(DetectedKey { tonic: 9, minor: true })), white_keys, "A minor has the same notes");
+    }
+}
