@@ -109,6 +109,14 @@ On macOS, `npm run dev` puts the debug binary in `src-tauri/target/debug/Tapo Co
 
 You can also use **Device Discovery** to scan your local network instead of entering the IP manually.
 
+### Trying It Without a Strip
+
+**Use a virtual strip**, on the sign-in and Add device screens, adds a pretend L930 with 50 segments. It needs no strip, network or Tapo account, and Gallery, Paint, Music, Play and shows all work with it. It is marked **Virtual**.
+
+**Large view** opens a window with its glowing segments, which stays in front of the app. It shows what the strip was really sent, and how many changes per second it takes: about 7 to 8, like a real L930.
+
+It cannot show how real LEDs look, or real network delays. Motions that the strip runs by itself are estimated or not shown, as its timing is unknown. The virtual strip starts again as a warm white each time the app starts, and logging out removes it.
+
 ### Your Password
 
 The password is never written to a file. With "Remember me" ticked, it is saved in the OS keychain and the app signs you in at the next start. Without it, the app fills in your email and asks for the password. Logging out removes the password from the keychain.
@@ -270,6 +278,7 @@ tapo-controller/
 │   │   ├── lib.rs         # App setup, tray, reconnect timer
 │   │   ├── commands.rs    # Tauri command handlers (IPC API)
 │   │   ├── device.rs      # Tapo device abstraction (L900/L920/L930)
+│   │   ├── virtual_strip.rs # The pretend L930 and its window
 │   │   ├── session.rs     # Renews expired sessions, stops after a refused login
 │   │   ├── logging.rs     # Log history: privacy, repeated-message folding, detailed logging, the plugin setup
 │   │   ├── log_commands.rs # The commands behind the Logs screen

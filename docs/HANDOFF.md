@@ -19,7 +19,7 @@ Update or delete this file when it no longer matches the code. The code is right
    npm run build:frontend
    ```
 
-   All four checks pass with no warnings, and there are 438 Rust tests. There are no frontend tests.
+   All four checks pass with no warnings, and there are 442 Rust tests. There are no frontend tests.
    A lower test count only follows removed tests.
 
 ## State
@@ -124,6 +124,9 @@ plays elsewhere, several strips at once, finding a strip whose IP address change
 
 ### Still to try in the app
 
+- [ ] Virtual strip: **Use a virtual strip** works without signing in, and is still there after a restart
+- [ ] **Large view** opens, stays in front, follows Paint, Gallery, Music and Play, and closes without stopping the music
+- [ ] Removing the virtual strip or logging out closes the window and, without an account, shows the sign-in screen
 - [ ] Music: the sound meter is below the strip in a wide window, and behind **More** in a small one
 - [ ] Every setting is found in its new part, changes the lights while music plays, and is remembered
 - [ ] The **?** explanations open with the mouse, a click and the keyboard, and read clearly
@@ -241,6 +244,9 @@ An L930 with 50 segments on firmware 1.4.3. L900 and L920 are untested.
   at a time. In Rust, a change holds the change lock from its first read to its last write.
 - **`src-tauri/vendor/tapo` is a patched copy of `tapo` 0.13.0,** as the published crate cannot read
   segments, dim an effect or send a speed. Every patch is listed in `src-tauri/vendor/README.md`.
+- **The virtual strip** (`virtual_strip.rs`) is a third `DeviceHandle` with the reserved address `virtual-strip`, so
+  everything above it is the same code as for a real strip. It needs no login, and the tray prefers a real strip.
+  The tests' `FakeStrip` shares its `apply_write`. It proves nothing about the real strip's look or timing.
 - **The password** is only in memory and, with "Remember me", in the system keychain. It never goes to a
   file, a log or the interface.
 - **The microphone never starts by itself.** A music look does not say what to listen to, and Surprise me
