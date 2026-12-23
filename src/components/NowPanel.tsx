@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, Mic, Power, Save, SlidersHorizontal, Square, Sun, Undo2 } from 'lucide-react';
 import { invoke } from '../invoke';
 import { stopMusic } from '../music/liveOutput';
+import { SoundMeter } from '../music/SoundMeter';
 import { changeWord } from '../sceneDescriptions';
 import type { StripReading } from '../stripReading';
 import type { PanelLayout } from '../usePanelLayout';
@@ -54,6 +55,7 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTo
   const { live, look, condition, changesState } = reading;
   const [isKeptOpen, setKeptOpen] = useState(() => localStorage.getItem(OPEN_KEY) === 'true');
   const [openSection, setOpenSection] = useState<'adjust' | 'save' | null>(null);
+  const [isSoundOpen, setSoundOpen] = useState(false);
   const [actionError, setActionError] = useState('');
   const [savedName, setSavedName] = useState('');
   const [backNote, setBackNote] = useState('');
@@ -70,6 +72,10 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTo
     setKeptOpen(!isOpen);
     localStorage.setItem(OPEN_KEY, String(!isOpen));
   };
+
+  const showsSound = live.activity === 'music' && !condition;
+  // Only the side has room for the full meter without covering the tab
+  const showsFullSound = showsSound && (layout === 'side' || isSoundOpen);
 
   const runningScene = live.running ? live.scene : null;
   const adjustedScene = library.scenes.find(scene => scene.key === runningScene?.key && hasChoices(scene)) ?? null;
@@ -170,6 +176,14 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTo
       {/* Stays mounted while closed, so that a name that is being typed survives a smaller window */}
       <div id={bodyId} hidden={!isOpen} className="space-y-3">
         {isOpen && <LiveStrip segments={segments} animation={animation} className={`h-9 ${dimmedClassName}`} />}
+        {isOpen && showsFullSound && (
+          <div>
+            <SoundMeter />
+            {layout !== 'side' && (
+              <button type="button" aria-expanded onClick={() => setSoundOpen(false)} className="text-xs text-violet-400 hover:text-violet-300">Less</button>
+            )}
+          </div>
+        )}
         <div className={layout === 'top' ? 'flex items-center gap-4' : 'space-y-2'}>
           <div className="flex flex-1 min-w-0 items-center gap-2 h-6">
             <p className="truncate font-medium" title={name}>{name}</p>
@@ -182,7 +196,8 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTo
             <span className="w-9 text-right text-sm font-medium text-amber-400">{reading.brightness}%</span>
           </label>
         </div>
-        <LookDetails look={look} condition={condition} isWide={layout === 'top'} showsSound={live.activity === 'music' && !condition} />
+        <LookDetails look={look} condition={condition} isWide={layout === 'top'}
+          sound={!showsSound ? null : showsFullSound ? 'full' : 'line'} onShowSound={() => setSoundOpen(true)} />
         {layout !== 'top' && <div className="flex gap-2 [&>button]:flex-1">{adjustAndSave}</div>}
         <div id={messageId} className="h-8 overflow-y-auto text-xs leading-4 text-zinc-400">
           {errorText}

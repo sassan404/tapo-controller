@@ -63,8 +63,7 @@ function stepTime(now: number, stepMilliseconds: number, steps: GraphStep[]): Gr
 }
 
 /** The live beats graph. It keeps the points in a ref and draws at about 20 frames per second. */
-export function BeatGraph({ open, beatLine, onThresholdChange }: {
-  open: boolean;
+export function BeatGraph({ beatLine, onThresholdChange }: {
   beatLine: BeatLine | null;
   onThresholdChange: (threshold: number) => void;
 }) {
@@ -116,7 +115,7 @@ export function BeatGraph({ open, beatLine, onThresholdChange }: {
 
   useEffect(() => {
     const element = canvas.current;
-    if (!open || !element) return;
+    if (!element) return;
     let frame = 0;
     let lastDraw = -Infinity;
     const draw = (time: number) => {
@@ -226,7 +225,7 @@ export function BeatGraph({ open, beatLine, onThresholdChange }: {
     };
     frame = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frame);
-  }, [open]);
+  }, []);
 
   const lineStrengthAt = (horizontal: number, width: number): number => {
     if (lineRef.current) return lineRef.current.threshold;

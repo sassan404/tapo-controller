@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { Mic, MonitorSpeaker } from 'lucide-react';
+import { Hint } from '../components/Hint';
+import { HINTS } from './musicHints';
 
 export type SoundSource = { kind: 'this_computer' } | { kind: 'room'; microphone_id: string | null };
 
@@ -128,80 +130,71 @@ export function CompactSoundMeter() {
   );
 }
 
-/** Shows what the app hears, and clearly says while it listens. */
+function LevelRow({ label, value, hitLit }: {
+  label: string;
+  /** 0 to 1. */
+  value: number;
+  /** Left out for a level without a hit light. */
+  hitLit?: boolean;
+}) {
+  const percent = Math.round(value * 100);
+  return (
+    <div className="flex items-center gap-2">
+      <span className="w-14 shrink-0 text-xs text-zinc-500">{label}</span>
+      <span aria-hidden="true"
+        className={`w-2 h-2 shrink-0 rounded-full transition-colors duration-75 ${hitLit === undefined ? '' : hitLit ? 'bg-amber-300' : 'bg-zinc-800'}`} />
+      <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}
+        className="flex-1 h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+        <div className="h-full bg-violet-500" style={{ width: `${percent}%` }} />
+      </div>
+    </div>
+  );
+}
+
+/** Shows what the app hears, and clearly says while it listens. It keeps its height, so that it moves nothing. */
 export function SoundMeter() {
   const { sound, beatLit, hitLights } = useSound();
-  if (!sound) return <p className="text-xs text-zinc-500">Starting to listen...</p>;
-
-  const usesMicrophone = sound.source.kind === 'room';
+  const usesMicrophone = sound?.source.kind === 'room';
+  const mood = sound?.mood ?? 0;
+  const moodWidth = Math.min(1, Math.abs(mood)) * 50;
+  const tempo = sound?.tempo ? `${Math.round(sound.tempo.beats_per_minute)} BPM${sound.tempo.steady ? ', steady' : ''}` : 'No tempo yet';
   return (
-    <div className="space-y-2">
-      <p role="status" className={`flex items-center gap-1.5 text-xs font-medium ${usesMicrophone ? 'text-red-400' : 'text-emerald-400'}`}>
-        {usesMicrophone ? <Mic size={14} /> : <MonitorSpeaker size={14} />}
-        {usesMicrophone ? 'Microphone on' : 'Listening to this computer'}
-      </p>
-      <div className="flex items-center gap-3">
-        <span aria-label={beatLit ? 'Beat' : 'Beat light'}
-          className={`w-6 h-6 shrink-0 rounded-full transition-colors duration-75 ${beatLit ? 'bg-amber-300' : 'bg-zinc-800'}`} />
-        <div className="flex-1 space-y-1 min-w-0">
-          {(Object.keys(LEVEL_LABELS) as (keyof typeof LEVEL_LABELS)[]).map(key => {
-            const label = LEVEL_LABELS[key];
-            return (
-            <div key={key} className="flex items-center gap-2">
-              <span className="w-14 shrink-0 text-xs text-zinc-500">{label}</span>
-              {key !== 'volume' && (
-                <span aria-label={`${label} hit ${hitLights[key] ? 'heard' : 'light'}`}
-                  className={`w-2 h-2 shrink-0 rounded-full transition-colors duration-75 ${hitLights[key] ? 'bg-amber-300' : 'bg-zinc-800'}`} />
-              )}
-              <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100}
-                aria-valuenow={Math.round(sound.levels[key as keyof typeof LEVEL_LABELS] * 100)}
-                className="flex-1 h-1.5 bg-zinc-800 rounded-full overflow-hidden">
-                <div className="h-full bg-violet-500" style={{ width: `${sound.levels[key as keyof typeof LEVEL_LABELS] * 100}%` }} />
-              </div>
-            </div>
-            );
-          })}
-        </div>
+    <div role="group" aria-label="What the app hears" className="space-y-1.5">
+      <div className="flex items-center gap-2 h-5">
+        <p role="status" className={`flex min-w-0 items-center gap-1.5 text-xs font-medium ${!sound ? 'text-zinc-500' : usesMicrophone ? 'text-red-400' : 'text-emerald-400'}`}>
+          {usesMicrophone ? <Mic size={14} /> : <MonitorSpeaker size={14} />}
+          {!sound ? 'Starting to listen...' : usesMicrophone ? 'Microphone on' : 'Listening to this computer'}
+        </p>
+        <Hint about="the sound meter" hint={HINTS.meter} />
+        <span className="ml-auto text-xs text-zinc-500">Beat</span>
+        <span aria-hidden="true" className={`w-5 h-5 shrink-0 rounded-full transition-colors duration-75 ${beatLit ? 'bg-amber-300' : 'bg-zinc-800'}`} />
       </div>
-      <div className="flex items-center gap-2">
-        <span className="w-14 shrink-0 text-xs text-zinc-500">Drums</span>
-        <div role="meter" aria-label="Drums" aria-valuemin={0} aria-valuemax={100}
-          aria-valuenow={Math.round(sound.drums * 100)}
-          className="flex-1 h-1.5 bg-zinc-800 rounded-full overflow-hidden">
-          <div className="h-full bg-violet-500" style={{ width: `${sound.drums * 100}%` }} />
-        </div>
-      </div>
-      <div className="flex items-center gap-2">
-        <span className="w-14 shrink-0 text-xs text-zinc-500">Melody</span>
-        <div role="meter" aria-label="Melody" aria-valuemin={0} aria-valuemax={100}
-          aria-valuenow={Math.round(sound.melody * 100)}
-          className="flex-1 h-1.5 bg-zinc-800 rounded-full overflow-hidden">
-          <div className="h-full bg-violet-500" style={{ width: `${sound.melody * 100}%` }} />
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400">
-        <span>Note: <span className="font-medium text-zinc-200">{noteLabel(sound.note)}</span></span>
-        <span>Key: <span className="font-medium text-zinc-200">{keyLabel(sound.key)}</span></span>
-      </div>
+      {(Object.keys(LEVEL_LABELS) as (keyof typeof LEVEL_LABELS)[]).map(key => (
+        <LevelRow key={key} label={LEVEL_LABELS[key]} value={sound?.levels[key] ?? 0} hitLit={key === 'volume' ? undefined : hitLights[key]} />
+      ))}
+      <LevelRow label="Drums" value={sound?.drums ?? 0} />
+      <LevelRow label="Melody" value={sound?.melody ?? 0} />
       <div className="flex items-center gap-2">
         <span className="w-14 shrink-0 text-xs text-zinc-500">Mood</span>
-        <div role="meter" aria-label="Mood from cool to warm" aria-valuemin={-1} aria-valuemax={1}
-          aria-valuenow={Math.round(sound.mood * 100) / 100}
+        <span aria-hidden="true" className="w-2 shrink-0" />
+        <div role="meter" aria-label="Mood from cool to warm" aria-valuemin={-1} aria-valuemax={1} aria-valuenow={Math.round(mood * 100) / 100}
           className="relative flex-1 h-1.5 bg-zinc-800 rounded-full overflow-hidden">
           <span aria-hidden="true" className="absolute left-1/2 top-0 h-full w-px bg-zinc-600" />
-          <span aria-hidden="true"
-            className={`absolute top-0 h-full ${sound.mood >= 0 ? 'bg-amber-400' : 'bg-sky-400'}`}
-            style={{
-              width: `${Math.min(1, Math.abs(sound.mood)) * 50}%`,
-              left: sound.mood >= 0 ? '50%' : `${50 - Math.min(1, Math.abs(sound.mood)) * 50}%`,
-            }} />
+          <span aria-hidden="true" className={`absolute top-0 h-full ${mood >= 0 ? 'bg-amber-400' : 'bg-sky-400'}`}
+            style={{ width: `${moodWidth}%`, left: mood >= 0 ? '50%' : `${50 - moodWidth}%` }} />
         </div>
-        <span className="w-10 shrink-0 text-right text-zinc-500">{sound.mood > 0.05 ? 'Warm' : sound.mood < -0.05 ? 'Cool' : 'Calm'}</span>
+        <span className="w-10 shrink-0 text-right text-xs text-zinc-500">{mood > 0.05 ? 'Warm' : mood < -0.05 ? 'Cool' : 'Calm'}</span>
       </div>
-      <p className="text-xs text-zinc-400">
-        {sound.tempo ? `${Math.round(sound.tempo.beats_per_minute)} BPM${sound.tempo.steady ? ', steady' : ''}` : 'No tempo yet'}
-      </p>
-      {sound.problem && <p role="alert" className="text-xs text-amber-400">{sound.problem}</p>}
+      {/* A problem takes the place of the note and tempo */}
+      <div className="h-8 overflow-y-auto text-xs leading-4 text-zinc-400">
+        {sound?.problem ? <p role="alert" className="text-amber-400">{sound.problem}</p> : (
+          <div className="flex flex-wrap gap-x-3">
+            <span>Note: <span className="font-medium text-zinc-200">{noteLabel(sound?.note ?? null)}</span></span>
+            <span>Key: <span className="font-medium text-zinc-200">{keyLabel(sound?.key ?? null)}</span></span>
+            <span>{tempo}</span>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

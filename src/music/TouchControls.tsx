@@ -1,5 +1,6 @@
 import type { LightTouch } from './lightTouch';
 import { Slider } from './MusicStyleSettings';
+import { HINTS } from './musicHints';
 
 function vividnessWording(value: number) {
   if (value === 50) return 'As picked';
@@ -16,14 +17,14 @@ export function TouchControls({ touch, onChange, trembleNote }: {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap gap-4">
-        <Slider label="Echo" value={touch.echo} note="how long the earlier color stays"
+        <Slider label="Echo" value={touch.echo} hint={HINTS.echo}
           format={value => (value === 0 ? 'Off' : `${(0.4 + 3.6 * value / 100).toFixed(1)} s`)} onChange={echo => change({ echo })} />
-        <Slider label="Vividness" value={touch.vividness} format={vividnessWording} onChange={vividness => change({ vividness })} />
+        <Slider label="Vividness" hint={HINTS.vividness} value={touch.vividness} format={vividnessWording} onChange={vividness => change({ vividness })} />
       </div>
       <div className="flex flex-wrap gap-4">
-        <Slider label="Tremble" value={touch.tremble} note={trembleNote}
+        <Slider label="Tremble" hint={HINTS.tremble} value={touch.tremble} note={trembleNote}
           format={value => (value === 0 ? 'Off' : `${value}%`)} onChange={tremble => change({ tremble })} />
-        <Slider label="Tremble speed" value={touch.tremble_speed} lowest={5} highest={25} disabled={touch.tremble === 0}
+        <Slider label="Tremble speed" hint={HINTS.trembleSpeed} value={touch.tremble_speed} lowest={5} highest={25} disabled={touch.tremble === 0}
           format={value => `${(value / 10).toFixed(1)} per second`} onChange={tremble_speed => change({ tremble_speed })} />
       </div>
     </div>

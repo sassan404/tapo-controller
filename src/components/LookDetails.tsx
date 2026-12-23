@@ -18,13 +18,14 @@ function ColorChips({ colors, moreColorCount, className }: { colors: NamedColor[
 }
 
 /** The colors, the motion and what the look needs. Every row keeps its height, so that a new look moves nothing. */
-export function LookDetails({ look, condition, isWide, showsSound }: {
+export function LookDetails({ look, condition, isWide, sound, onShowSound }: {
   look: StripLook | null;
   condition: StripCondition | null;
   /** Whether each row fits on one line. */
   isWide: boolean;
-  /** Replaces the detail with the sound meter, which also says what the app listens to. */
-  showsSound: boolean;
+  /** Replaces the detail with one line of what the app hears, or leaves it out for the full meter elsewhere. */
+  sound: 'line' | 'full' | null;
+  onShowSound: () => void;
 }) {
   const rowClassName = `text-xs leading-4 overflow-hidden ${isWide ? 'h-4 truncate' : 'h-8'}`;
   const motion = look && [look.description.motion, look.description.speed].filter(Boolean).join('. Speed: ');
@@ -38,9 +39,13 @@ export function LookDetails({ look, condition, isWide, showsSound }: {
           className={isWide ? 'h-4' : 'h-14'} />
         <p title={motion ?? undefined} className={`${rowClassName} text-zinc-300`}>{motion}</p>
       </div>
-      {showsSound
-        ? <div className={rowClassName}><CompactSoundMeter /></div>
-        : <p title={detail} className={`${rowClassName} text-zinc-300`}>{detail}</p>}
+      {sound === 'line' && (
+        <div className={`${rowClassName} flex items-start gap-2`}>
+          <div className="flex-1 min-w-0"><CompactSoundMeter /></div>
+          <button type="button" aria-expanded={false} onClick={onShowSound} className="shrink-0 text-violet-400 hover:text-violet-300">More</button>
+        </div>
+      )}
+      {sound === null && <p title={detail} className={`${rowClassName} text-zinc-300`}>{detail}</p>}
       <p title={appNeed} className={`${rowClassName} text-zinc-400`}>{appNeed}</p>
     </div>
   );
