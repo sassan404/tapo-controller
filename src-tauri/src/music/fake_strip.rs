@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use super::earlier_lights::{StripAccess, StripWrite};
 use crate::device::RawSegmentData;
-use crate::scenes::SceneEffect;
+use crate::virtual_strip::apply_write;
 
 pub struct FakeStrip {
     pub raw: Mutex<RawSegmentData>,
@@ -31,35 +31,6 @@ impl FakeStrip {
     pub fn raw(&self) -> RawSegmentData {
         self.raw.lock().unwrap().clone()
     }
-
-    fn show(&self, write: &StripWrite) {
-        let mut raw = self.raw.lock().unwrap();
-        match write {
-            StripWrite::Effect(SceneEffect::Segment(effect)) => {
-                raw.segment_effect_rule = Some(serde_json::from_value(serde_json::to_value(effect).unwrap()).unwrap());
-                raw.lighting_effect.iter_mut().for_each(|effect| effect.enable = false);
-                raw.device.device_on = true;
-            }
-            StripWrite::Effect(SceneEffect::Lighting(effect)) => {
-                raw.lighting_effect = Some(serde_json::from_value(serde_json::to_value(effect).unwrap()).unwrap());
-                raw.segment_effect_rule.iter_mut().for_each(|rule| rule.enable = false);
-                raw.device.device_on = true;
-            }
-            &StripWrite::Color { hue, saturation, brightness, device_on } => {
-                (raw.device.hue, raw.device.saturation, raw.device.color_temp) = (Some(hue), Some(saturation.into()), 0);
-                (raw.device.brightness, raw.device.device_on) = (brightness, device_on);
-                raw.segment_effect_rule.iter_mut().for_each(|rule| rule.enable = false);
-                raw.lighting_effect.iter_mut().for_each(|effect| effect.enable = false);
-            }
-            &StripWrite::White { color_temp, brightness, device_on } => {
-                (raw.device.color_temp, raw.device.brightness, raw.device.device_on) = (color_temp, brightness, device_on);
-                raw.segment_effect_rule.iter_mut().for_each(|rule| rule.enable = false);
-                raw.lighting_effect.iter_mut().for_each(|effect| effect.enable = false);
-            }
-            StripWrite::On => raw.device.device_on = true,
-            StripWrite::Off => raw.device.device_on = false,
-        }
-    }
 }
 
 impl StripAccess for FakeStrip {
@@ -70,7 +41,7 @@ impl StripAccess for FakeStrip {
 
     async fn write(&self, write: StripWrite) -> Result<(), String> {
         tokio::time::sleep(self.reply_time).await;
-        self.show(&write);
+        apply_write(&mut self.raw.lock().unwrap(), &write);
         self.writes.lock().unwrap().push(write);
         Ok(())
     }

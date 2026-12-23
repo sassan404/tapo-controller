@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "virtual-strip",
+  "description": "Capability for the window of the virtual strip, which only shows its lights",
+  "windows": ["virtual-strip"],
+  "permissions": [
+    "core:event:default",
+    "log:default"
+  ]
+}

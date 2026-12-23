@@ -1,16 +1,19 @@
-import { ReactNode, useEffect, useLayoutEffect, useRef } from 'react';
+import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { ChevronLeft } from 'lucide-react';
+import { ChevronLeft, ExternalLink } from 'lucide-react';
 import { loadChoices, MusicChoices, rememberChoices, withLook } from '../music/musicChoices';
 import { useStripReading } from '../stripReading';
 import type { ColorChoices } from '../useColorChoices';
 import { usePanelLayout } from '../usePanelLayout';
 import { Scene, useSceneLibrary } from '../useSceneLibrary';
+import { openVirtualStripWindow } from '../virtualStrip';
 import { Gallery } from './Gallery';
 import { NowPanel } from './NowPanel';
 import { paintCopyKind } from './Scenes';
 import { Studio, StudioTool } from './Studio';
 import { TitleBar } from './TitleBar';
+import { ViewLogsLink } from './ViewLogsLink';
+import { VirtualLabel } from './VirtualLabel';
 
 const TABS = ['gallery', 'studio'] as const;
 export type DeviceTab = typeof TABS[number];
@@ -20,10 +23,12 @@ export type DeviceTab = typeof TABS[number];
  * layout and only their classes change, so that resizing the window restarts nothing.
  * Render it with the strip's ip as key.
  */
-export function DeviceView({ ip, nickname, isOn, initialBrightness, tab, studioTool, colorChoices, connectionProblem, reconnectButton,
+export function DeviceView({ ip, nickname, isVirtual, isOn, initialBrightness, tab, studioTool, colorChoices, connectionProblem, reconnectButton,
   onOpenTab, onOpenTool, onShowDevices, onPower, onPowerRead, onLoginRefused }: {
   ip: string;
   nickname: string;
+  /** Whether it only exists in the app. */
+  isVirtual: boolean;
   isOn: boolean;
   initialBrightness: number;
   tab: DeviceTab;
@@ -46,6 +51,7 @@ export function DeviceView({ ip, nickname, isOn, initialBrightness, tab, studioT
   const openToolButton = useRef<HTMLButtonElement>(null);
   const scrolledPage = useRef<HTMLDivElement>(null);
   const shownTab = useRef<DeviceTab | null>(tab);
+  const [windowError, setWindowError] = useState('');
   const isSide = layout === 'side';
   const isLost = reading.condition !== null && reading.condition.kind !== 'off';
 
@@ -91,10 +97,20 @@ export function DeviceView({ ip, nickname, isOn, initialBrightness, tab, studioT
                 <ChevronLeft size={16} /> Devices
               </button>
               <div className={`w-2 h-2 shrink-0 rounded-full ${isLost ? 'bg-red-400' : isOn ? 'bg-emerald-400' : 'bg-zinc-600'}`} />
-              <span className="flex-1 truncate font-medium">{nickname}</span>
+              <span className={`truncate font-medium ${isVirtual ? '' : 'flex-1'}`}>{nickname}</span>
+              {isVirtual && (
+                <>
+                  <VirtualLabel />
+                  <button type="button" onClick={() => { setWindowError(''); openVirtualStripWindow().catch(error => setWindowError(String(error))); }}
+                    className="ml-auto flex shrink-0 items-center gap-1 text-xs text-violet-400 hover:text-violet-300">
+                    <ExternalLink aria-hidden="true" size={12} /> Large view
+                  </button>
+                </>
+              )}
               {reconnectButton}
             </div>
             {connectionProblem}
+            {windowError && <p role="alert" className="text-xs text-red-400 break-words">{windowError} <ViewLogsLink /></p>}
             <NowPanel ip={ip} reading={reading} library={library} layout={layout} isOn={isOn}
               onPower={onPower} onOpenTool={openToolWithFocus} />
           </div>

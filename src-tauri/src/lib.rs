@@ -17,6 +17,7 @@ mod saved_scenes;
 mod saved_files;
 mod segments;
 mod session;
+mod virtual_strip;
 mod music;
 mod play;
 mod show;
@@ -174,7 +175,7 @@ pub fn run() {
                             let dm = dm.inner().clone();
                             tauri::async_runtime::spawn(async move {
                                 let devices = dm.read().await;
-                                if let Some(device) = devices.values().next() {
+                                if let Some(device) = device::tray_device(&devices) {
                                     if let Err(error) = device.turn_on().await {
                                         error!("Tray: turn on failed: {error}");
                                     }
@@ -185,7 +186,7 @@ pub fn run() {
                             let dm = dm.inner().clone();
                             tauri::async_runtime::spawn(async move {
                                 let devices = dm.read().await;
-                                if let Some(device) = devices.values().next() {
+                                if let Some(device) = device::tray_device(&devices) {
                                     if let Err(error) = device.turn_off().await {
                                         error!("Tray: turn off failed: {error}");
                                     }
@@ -201,7 +202,7 @@ pub fn run() {
                             let dm = dm.inner().clone();
                             tauri::async_runtime::spawn(async move {
                                 let devices = dm.read().await;
-                                if let Some(device) = devices.values().next() {
+                                if let Some(device) = device::tray_device(&devices) {
                                     if let Err(error) = device.turn_on().await {
                                         error!("Tray: turn on failed: {error}");
                                     }
@@ -241,6 +242,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // The window of the virtual strip really closes, and stops nothing
+            if window.label() != "main" {
+                return;
+            }
             // Close to tray instead of quitting. Live scenes need the window, while music goes on.
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
@@ -341,6 +346,8 @@ pub fn run() {
             show::show_editor_commands::song_waveform,
             show::show_editor_commands::open_midi,
             show::show_editor_commands::midi_moments,
+            virtual_strip::virtual_strip_view,
+            virtual_strip::open_virtual_strip_window,
             log_commands::read_logs,
             log_commands::set_log_detail,
             log_commands::has_unread_errors,
@@ -351,8 +358,10 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
-                if let Some(window) = app_handle.get_webview_window("main") {
+            if let tauri::RunEvent::Reopen { .. } = event {
+                // The window of the virtual strip can be visible while the main one is hidden
+                let hidden_main = app_handle.get_webview_window("main").filter(|window| !window.is_visible().unwrap_or(false));
+                if let Some(window) = hidden_main {
                     window.show().ok();
                     window.set_focus().ok();
                 }

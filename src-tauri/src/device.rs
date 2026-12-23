@@ -16,7 +16,8 @@ use crate::credentials::{Login, LoginState};
 use crate::music::earlier_lights::{StripAccess, StripWrite};
 use crate::music::live_output::LiveOutput;
 use crate::scenes::{start_chosen_scene, SceneChoice, SceneEffect};
-use crate::segments::{build_segment_view, change_motion, paint_segments, start_painting, PaintedSegment, SegmentSource};
+use crate::segments::{build_segment_view, change_motion, paint_segments, start_painting, PaintedSegment, SegmentSource, SegmentView};
+use crate::virtual_strip::{self, is_virtual, VirtualStrip};
 use crate::session::{sort_error, ErrorKind, RenewalReason, Session, StripError, StripState, StripStates, StripStatus};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -29,12 +30,15 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 pub enum DeviceHandle {
     Rgbic(tapo::RgbicLightStripHandler),
     Rgb(tapo::RgbLightStripHandler),
+    /// For trying the app without a strip.
+    Virtual(VirtualStrip),
 }
 
 // ============ TapoDevice ============
 
 pub struct TapoDevice {
-    login: Login,
+    /// `None` for the virtual strip, which needs none.
+    login: Option<Login>,
     session: Session<DeviceHandle>,
     /// Every method that changes the strip asks it first and holds the guard that it returns.
     /// Asking twice in one task never returns, so such a method must not call another one.
@@ -99,7 +103,8 @@ fn log_segment_reply<Reply: Serialize>(
 }
 
 /// Logs in to the strip, whichever protocol it uses now.
-async fn log_in(login: &Login, ip: &str) -> Result<DeviceHandle, StripError> {
+async fn log_in(login: Option<&Login>, ip: &str) -> Result<DeviceHandle, StripError> {
+    let login = login.ok_or_else(|| StripError::from(NOT_SIGNED_IN.to_string()))?;
     let client = ApiClient::new(login.email.clone(), login.password.clone()).with_timeout(REQUEST_TIMEOUT);
 
     // Try L930 first (most features), fallback to L920, then L900. All three send the same login,
@@ -123,6 +128,7 @@ impl DeviceHandle {
     async fn get_info(&self, ip: &str) -> Result<DeviceInfo, StripError> {
         let ip = ip.to_string();
         match self {
+            DeviceHandle::Virtual(strip) => Ok(strip.info().await),
             DeviceHandle::Rgbic(device) => {
                 let info = device.get_device_info().await
                     .map_err(|error| StripError::with_context("Failed to get device info", error))?;
@@ -159,6 +165,7 @@ impl DeviceHandle {
     /// Reads the segment data without changing the strip.
     async fn get_raw_segment_data(&self) -> Result<RawSegmentData, StripError> {
         let device = match self {
+            DeviceHandle::Virtual(strip) => return Ok(strip.read().await),
             DeviceHandle::Rgbic(device) => {
                 let info = device.get_device_info().await
                     .map_err(|error| StripError::with_context("Failed to get device info", error))?;
@@ -216,6 +223,7 @@ impl DeviceHandle {
         match self {
             DeviceHandle::Rgbic(d) => d.set_brightness(brightness).await.map_err(StripError::from),
             DeviceHandle::Rgb(d) => d.set_brightness(brightness).await.map_err(StripError::from),
+            DeviceHandle::Virtual(strip) => { strip.set_brightness(brightness).await; Ok(()) }
         }
     }
 
@@ -223,10 +231,15 @@ impl DeviceHandle {
         match self {
             DeviceHandle::Rgbic(strip) => strip.set_segment_effect(design).await.map_err(StripError::from),
             DeviceHandle::Rgb(_) => Err("This strip has no segment support".to_string().into()),
+            DeviceHandle::Virtual(strip) => { strip.write_design(design).await; Ok(()) }
         }
     }
 
     async fn write_scene(&self, scene: SceneEffect, was_off: bool) -> Result<(), StripError> {
+        if let DeviceHandle::Virtual(strip) = self {
+            strip.write(&StripWrite::Effect(scene)).await;
+            return Ok(());
+        }
         let DeviceHandle::Rgbic(strip) = self else {
             return Err("This strip has no segment support".to_string().into());
         };
@@ -244,14 +257,26 @@ impl DeviceHandle {
 
 impl TapoDevice {
     async fn connect(login: &Login, strip_state: Arc<StripState>) -> Result<(Self, DeviceInfo), StripError> {
-        let handle = log_in(login, &strip_state.ip).await?;
+        let handle = log_in(Some(login), &strip_state.ip).await?;
+        Self::with_handle(handle, Some(login.clone()), strip_state).await
+    }
+
+    async fn with_handle(handle: DeviceHandle, login: Option<Login>, strip_state: Arc<StripState>) -> Result<(Self, DeviceInfo), StripError> {
         let info = handle.get_info(&strip_state.ip).await?;
         let device = Self {
-            login: login.clone(),
+            login,
             session: Session::new(handle, strip_state),
             live_output: LiveOutput::default(),
         };
         Ok((device, info))
+    }
+
+    /// What the virtual strip shows, or `None` for a real one.
+    pub async fn virtual_view(&self) -> Option<SegmentView> {
+        match &*self.session.current_handle().await {
+            DeviceHandle::Virtual(strip) => Some(strip.view()),
+            _ => None,
+        }
     }
 
     /// Runs the operation, and repeats all of it once if the session had to be renewed.
@@ -262,7 +287,7 @@ impl TapoDevice {
     where
         OperationFuture: Future<Output = Result<Reply, StripError>>,
     {
-        self.session.run(|| log_in(&self.login, &self.session.strip_state.ip), operation).await
+        self.session.run(|| log_in(self.login.as_ref(), &self.session.strip_state.ip), operation).await
             .map_err(|error| error.message)
     }
 
@@ -270,7 +295,7 @@ impl TapoDevice {
     async fn reconnect(&self) -> Result<DeviceInfo, String> {
         let ip = &self.session.strip_state.ip;
         let used_handle = self.session.current_handle().await;
-        self.session.renew(&used_handle, RenewalReason::RequestedByUser, || log_in(&self.login, ip)).await
+        self.session.renew(&used_handle, RenewalReason::RequestedByUser, || log_in(self.login.as_ref(), ip)).await
             .map_err(|error| error.message)?
             .ok_or(LOGIN_REFUSED)?;
         self.get_info().await
@@ -292,6 +317,7 @@ impl TapoDevice {
             match &*handle {
                 DeviceHandle::Rgbic(d) => d.on().await.map_err(StripError::from),
                 DeviceHandle::Rgb(d) => d.on().await.map_err(StripError::from),
+                DeviceHandle::Virtual(strip) => { strip.write(&StripWrite::On).await; Ok(()) }
             }
         }).await
     }
@@ -302,6 +328,7 @@ impl TapoDevice {
             match &*handle {
                 DeviceHandle::Rgbic(d) => d.off().await.map_err(StripError::from),
                 DeviceHandle::Rgb(d) => d.off().await.map_err(StripError::from),
+                DeviceHandle::Virtual(strip) => { strip.write(&StripWrite::Off).await; Ok(()) }
             }
         }).await
     }
@@ -319,6 +346,8 @@ impl TapoDevice {
                     strip.set_segment_effect_rule_brightness(brightness).await.map_err(StripError::from),
                 (DeviceHandle::Rgbic(strip), SegmentSource::LightingEffect) =>
                     strip.set_lighting_effect_brightness(brightness).await.map_err(StripError::from),
+                (DeviceHandle::Virtual(strip), SegmentSource::SegmentEffectRule) => { strip.dim_segment_effect(brightness).await; Ok(()) }
+                (DeviceHandle::Virtual(strip), SegmentSource::LightingEffect) => { strip.dim_lighting_effect(brightness).await; Ok(()) }
                 _ => handle.write_brightness(brightness).await,
             }
         }).await
@@ -389,6 +418,7 @@ impl TapoDevice {
             match &*handle {
                 DeviceHandle::Rgbic(d) => d.set_hue_saturation(hue, saturation).await.map_err(StripError::from),
                 DeviceHandle::Rgb(d) => d.set_hue_saturation(hue, saturation).await.map_err(StripError::from),
+                DeviceHandle::Virtual(strip) => { strip.set_color(hue, saturation).await; Ok(()) }
             }
         }).await
     }
@@ -400,6 +430,7 @@ impl TapoDevice {
             match &*handle {
                 DeviceHandle::Rgbic(d) => d.set_color_temperature(kelvin).await.map_err(StripError::from),
                 DeviceHandle::Rgb(d) => d.set_color_temperature(kelvin).await.map_err(StripError::from),
+                DeviceHandle::Virtual(strip) => { strip.set_white(kelvin).await; Ok(()) }
             }
         }).await
     }
@@ -414,6 +445,10 @@ impl StripAccess for TapoDevice {
     async fn write(&self, write: StripWrite) -> Result<(), String> {
         let write = &write;
         self.run(move |handle| async move {
+            if let DeviceHandle::Virtual(strip) = &*handle {
+                strip.write(write).await;
+                return Ok(());
+            }
             let DeviceHandle::Rgbic(strip) = &*handle else {
                 return Err("This strip has no segment support".to_string().into());
             };
@@ -439,7 +474,13 @@ pub fn new_device_manager() -> DeviceManager {
     Arc::new(RwLock::new(HashMap::new()))
 }
 
+/// The strip that the tray controls: a real one before the virtual one.
+pub fn tray_device(devices: &HashMap<String, TapoDevice>) -> Option<&TapoDevice> {
+    devices.iter().min_by_key(|(ip, _)| is_virtual(ip)).map(|(_, device)| device)
+}
+
 const LOGIN_REFUSED: &str = "The strip refused the login";
+const NOT_SIGNED_IN: &str = "To use a real strip, log out and sign in with your Tapo account";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum ConnectReason {
@@ -467,6 +508,8 @@ pub async fn connect_device(app: &tauri::AppHandle, ip: &str, reason: ConnectRea
         let connected_devices = device_manager.read().await;
         if let Some(device) = connected_devices.get(ip) {
             return match reason {
+                // Connecting the virtual strip again would only forget its lights
+                _ if is_virtual(ip) => device.get_info().await,
                 ConnectReason::Automatic => device.get_info().await,
                 ConnectReason::Reconnect | ConnectReason::Add => device.reconnect().await,
             };
@@ -476,12 +519,16 @@ pub async fn connect_device(app: &tauri::AppHandle, ip: &str, reason: ConnectRea
         return Err(LOGIN_REFUSED.to_string());
     }
 
-    let login = login_state.read().await.clone().ok_or("Not signed in")?;
-    let connection = TapoDevice::connect(&login, strip_state.clone()).await;
+    let login = login_state.read().await.clone();
+    let connection = if is_virtual(ip) {
+        TapoDevice::with_handle(DeviceHandle::Virtual(virtual_strip::new_for_app(app)), None, strip_state.clone()).await
+    } else {
+        TapoDevice::connect(login.as_ref().ok_or(NOT_SIGNED_IN)?, strip_state.clone()).await
+    };
 
     // Connecting can take a while, and logging out meanwhile must not leave a device connected
     let current_login = login_state.read().await;
-    if current_login.as_ref() != Some(&login) {
+    if !is_virtual(ip) && *current_login != login {
         return Err("Signed out while connecting".to_string());
     }
     let (device, info) = connection.map_err(|error| {
@@ -503,6 +550,10 @@ pub async fn connect_device(app: &tauri::AppHandle, ip: &str, reason: ConnectRea
 /// about each one that it shows differently.
 pub async fn connect_saved_strips(app: &tauri::AppHandle) {
     for saved_device in app.state::<StorageState>().0.get_saved_devices() {
+        // The virtual strip works without an account
+        if !is_virtual(&saved_device.ip) && app.state::<LoginState>().read().await.is_none() {
+            continue;
+        }
         // The music notices a lost strip by itself, and a read would only delay its frames
         let plays_music = app.state::<DeviceManager>().read().await.get(&saved_device.ip)
             .is_some_and(|device| device.live_output.status().running);
@@ -510,8 +561,8 @@ pub async fn connect_saved_strips(app: &tauri::AppHandle) {
             continue;
         }
         let result = connect_device(app, &saved_device.ip, ConnectReason::Automatic).await;
-        if app.state::<LoginState>().read().await.is_none() {
-            return;
+        if !is_virtual(&saved_device.ip) && app.state::<LoginState>().read().await.is_none() {
+            continue;
         }
 
         let strip_state = app.state::<StripStates>().get(&saved_device.ip);

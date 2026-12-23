@@ -14,6 +14,7 @@ use crate::segments::{build_segment_view, PaintedSegment};
 use crate::session::{StripStates, StripStatus};
 use crate::strip_looks::{KnownEffects, NowOnStrip};
 use crate::storage::{Storage, SavedDevice};
+use crate::virtual_strip::{self, is_virtual, VIRTUAL_STRIP};
 use crate::discovery;
 use crate::music::live_output::OutputKind;
 use crate::music::live_session::{stop_all_live_sessions, stop_live_session};
@@ -104,6 +105,7 @@ pub struct DeviceListItem {
     model: Option<String>,
     connected: bool,
     login_refused: bool,
+    is_virtual: bool,
     device_on: Option<bool>,
     brightness: Option<u8>,
 }
@@ -171,11 +173,18 @@ pub async fn logout(
     app: tauri::AppHandle,
     devices: State<'_, DeviceManager>,
     login_state: State<'_, LoginState>,
+    storage: State<'_, StorageState>,
 ) -> Result<KeychainResponse, String> {
     stop_all_live_sessions(&app, "signing out").await;
     let mut current_login = login_state.write().await;
     *current_login = None;
-    devices.write().await.clear();
+    {
+        let mut connected_devices = devices.write().await;
+        connected_devices.clear();
+        // Otherwise the next start would skip the sign-in screen
+        storage.0.remove_saved_device(VIRTUAL_STRIP);
+    }
+    virtual_strip::close_window(&app);
 
     let keychain_result = spawn_blocking(clear_password_from_keyring).await
         .unwrap_or_else(|_| Err("The keychain call stopped unexpectedly".to_string()));
@@ -198,9 +207,12 @@ pub async fn logout(
 pub async fn auth_status(
     devices: State<'_, DeviceManager>,
     login_state: State<'_, LoginState>,
+    storage: State<'_, StorageState>,
 ) -> Result<serde_json::Value, String> {
     if login_state.read().await.is_none() {
-        return Ok(serde_json::json!({ "authenticated": false, "connected": false }));
+        // The virtual strip can be used without an account
+        let has_virtual_strip = storage.0.get_saved_devices().iter().any(|device| is_virtual(&device.ip));
+        return Ok(serde_json::json!({ "authenticated": has_virtual_strip, "connected": false }));
     }
 
     let dm = devices.read().await;
@@ -237,6 +249,7 @@ pub async fn list_devices(
             model: s.model.clone(),
             connected: connected.contains_key(&s.ip),
             login_refused: false,
+            is_virtual: is_virtual(&s.ip),
             device_on: None,
             brightness: None,
         };
@@ -286,6 +299,9 @@ pub async fn delete_device(
     let mut dm = devices.write().await;
     dm.remove(&ip);
     storage.0.remove_saved_device(&ip);
+    if is_virtual(&ip) {
+        virtual_strip::close_window(&app);
+    }
     Ok(SuccessResponse { success: true })
 }
 

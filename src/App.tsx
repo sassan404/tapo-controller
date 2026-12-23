@@ -6,6 +6,8 @@ import { LogsScreen } from './components/LogsScreen';
 import { ViewLogsLink } from './components/ViewLogsLink';
 import { getStripChanges } from './stripChanges';
 import { useColorChoices } from './useColorChoices';
+import { VirtualLabel } from './components/VirtualLabel';
+import { VIRTUAL_STRIP } from './virtualStrip';
 import { Wifi, Lock, Mail, Loader2, LogOut, Sparkles, Search, Plus, Trash2, RefreshCw, ChevronLeft, Settings } from 'lucide-react';
 import { invoke } from './invoke';
 import { listen } from '@tauri-apps/api/event';
@@ -18,6 +20,8 @@ interface DeviceInfo {
   connected: boolean;
   /** The app does not log in to this strip again until the user asks for it. */
   login_refused: boolean;
+  /** Only exists in the app, to try it without a strip. */
+  is_virtual: boolean;
   device_on: boolean | null;
   brightness: number | null;
 }
@@ -154,6 +158,24 @@ export default function App() {
     }
   };
 
+  /** Needs no account, so it also works from the sign-in screen. */
+  const handleUseVirtualStrip = async () => {
+    setConnecting(true);
+    setError('');
+    try {
+      await invoke('add_device', { ip: VIRTUAL_STRIP });
+      await loadDevices();
+      setLoggedIn(true);
+      setShowAddDevice(false);
+      setSelectedDevice(VIRTUAL_STRIP);
+      setView('gallery');
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setConnecting(false);
+    }
+  };
+
   const handleLogout = async () => {
     const result = await invoke<{ warning: string | null }>('logout');
     setWarning(result.warning ?? '');
@@ -185,6 +207,11 @@ export default function App() {
     await loadDevices();
     if (selectedDevice === ip) {
       setSelectedDevice(devices.find(d => d.ip !== ip)?.ip || null);
+    }
+    // Without an account, only the virtual strip kept the sign-in screen away
+    if (ip === VIRTUAL_STRIP) {
+      const { authenticated } = await invoke<{ authenticated: boolean }>('auth_status');
+      setLoggedIn(authenticated);
     }
   };
 
@@ -326,6 +353,13 @@ export default function App() {
               {connecting ? <><Loader2 size={16} className="animate-spin" /> Signing in...</> : 'Sign In'}
             </button>
           </form>
+          <div className="mt-6 w-full max-w-xs space-y-2 border-t border-zinc-800 pt-6">
+            <button type="button" onClick={handleUseVirtualStrip} disabled={connecting}
+              className="w-full py-2 text-sm text-zinc-400 hover:text-violet-400 border border-zinc-800 hover:border-zinc-700 rounded-lg transition-colors disabled:opacity-50">
+              Use a virtual strip
+            </button>
+            <p className="text-center text-xs text-zinc-500">Try the app without a strip or an account.</p>
+          </div>
         </div>
       </div>
     );
@@ -436,6 +470,12 @@ export default function App() {
               className="w-full py-2.5 bg-violet-600 hover:bg-violet-500 rounded-lg text-sm font-medium disabled:opacity-50 flex items-center justify-center gap-2">
               {connecting ? <><Loader2 size={16} className="animate-spin" /> Connecting...</> : 'Add Device'}
             </button>
+            {!devices.some(device => device.is_virtual) && (
+              <button type="button" onClick={handleUseVirtualStrip} disabled={connecting}
+                className="w-full py-2 text-sm text-zinc-400 hover:text-violet-400 border border-zinc-800 hover:border-zinc-700 rounded-lg transition-colors disabled:opacity-50">
+                Use a virtual strip
+              </button>
+            )}
             {isFirstDevice && (
               <button type="button" onClick={handleLogout} disabled={connecting}
                 className="w-full text-xs text-zinc-400 hover:text-violet-400 disabled:opacity-50">
@@ -493,8 +533,10 @@ export default function App() {
                     <div className="flex items-center gap-2">
                       <div className={`w-2 h-2 rounded-full ${device.connected ? (device.device_on ? 'bg-emerald-400' : 'bg-zinc-500') : 'bg-red-400'}`} />
                       <div>
-                        <div className="text-base font-medium">{device.nickname || 'LED Device'}</div>
-                        <div className="text-xs text-zinc-500">{device.ip}</div>
+                        <div className="flex items-center gap-2 text-base font-medium">
+                          {device.nickname || 'LED Device'} {device.is_virtual && <VirtualLabel />}
+                        </div>
+                        <div className="text-xs text-zinc-500">{device.is_virtual ? 'Only in this app, for trying things out' : device.ip}</div>
                       </div>
                     </div>
                     <div className="flex items-center gap-1">
@@ -534,7 +576,7 @@ export default function App() {
   }
 
   return (
-    <DeviceView key={openDevice.ip} ip={openDevice.ip} nickname={openDevice.nickname} isOn={openDevice.device_on ?? false}
+    <DeviceView key={openDevice.ip} ip={openDevice.ip} nickname={openDevice.nickname} isVirtual={openDevice.is_virtual} isOn={openDevice.device_on ?? false}
       initialBrightness={openDevice.brightness ?? 100} tab={view} studioTool={studioTool} colorChoices={colorChoices}
       connectionProblem={connectionProblem(openDevice)} reconnectButton={openDevice.login_refused && reconnectButton(openDevice)}
       onOpenTab={setView} onOpenTool={tool => { setStudioTool(tool); setView('studio'); }}
