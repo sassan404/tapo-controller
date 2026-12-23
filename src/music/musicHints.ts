@@ -1,0 +1,100 @@
+import type { HintText } from '../components/Hint';
+
+/** The explanations behind the question marks of Music, Play and the sound meter, all in one place. */
+export const HINTS = {
+  // Listen
+  surprise: { text: 'Picks another style and new colors that suit each other, and starts the music if it is off. Your sliders and what the app listens to stay as they are. It turns My rules off, but keeps the rules.' },
+  source: {
+    text: 'Where the music comes from.',
+    options: {
+      'This computer': 'what your computer plays. The microphone stays off.',
+      Room: 'what the microphone hears, for music from a speaker or an instrument.',
+    },
+  },
+  lightDelay: { text: 'How long the strip takes to light up after the app tells it to. The app sends the beats that it predicts earlier by this much. Higher: the lights come earlier. Lower: they come later. It is kept for each strip.' },
+
+  // Detect
+  beatGraph: { text: 'The last 6 seconds of sound. The curve is how much each moment stands out from the sound just before it, the yellow line is how much it needs, and each dot is a beat. Drag the line up for fewer beats, or down for more. That switches Beats to My line.' },
+  beats: {
+    text: 'How the app decides that something is a beat.',
+    options: {
+      Automatic: 'the app adapts to the music, and predicts the next beat when the tempo is steady. Best for most songs.',
+      'My line': 'only sounds above the line that you set count. It predicts nothing, so the lights can follow slightly later.',
+    },
+  },
+  beatSounds: { text: 'Which part of the sound My line watches. Bass follows a kick drum, Middle follows voices and snares, High follows cymbals, and All follows everything.' },
+  shortestGap: { text: 'The shortest time between two beats. Low: fast beats all count. High: beats that come too soon are skipped, which calms the lights. 500 ms is 120 beats per minute.' },
+  drumBeats: { text: 'Leaves out singing and long notes when it looks for beats and hits. Turn it on when a melody sets off beats, and off for music without drums.' },
+  hitStrength: { text: 'How much a bass, middle or high sound must stand out to count as a hit. Low: many hits, also soft ones. High: only the strongest. Sparkle, Drums and the hit sounds in My rules use it.' },
+  sensitivity: { text: 'How much louder than the background noise the music must be. High: quiet music counts too, but noise may as well. Low: only clearly louder music counts. It is only for the microphone.' },
+
+  // Colors
+  colors: {
+    text: 'Which colors the music plays with.',
+    options: {
+      'My colors': 'the ones you pick, up to 8.',
+      Random: 'the app picks colors that suit each other when the music starts. Press it again while music plays for new ones.',
+      Preset: 'the colors of a scene, or of what was on the strip.',
+    },
+  },
+  onlyMyColors: {
+    text: 'Whether other colors than the chosen ones may appear.',
+    options: {
+      On: 'only the place and the brightness of your colors change.',
+      Off: 'colors may blend into each other on the way, which looks softer.',
+    },
+  },
+
+  // React
+  flashEvery: { text: 'How many beats pass between two flashes. With 1 every beat flashes, with 4 only every fourth, which is much calmer.' },
+  colorChange: {
+    text: 'What makes the colors change.',
+    options: {
+      'Next color on the beat': 'each part takes the next color on a beat.',
+      'Follow the tone': 'deep sounds move the colors to one end of your palette, bright sounds to the other.',
+      'Follow the loudness': 'the same, from quiet to loud.',
+      'Notes as light': 'the strongest note picks which of your colors shows.',
+      'Notes from my colours': 'each note has its own place in your palette.',
+      'Follow mood': 'towards your warmest color for bright music, and your coolest for sad music.',
+      Off: 'the colors stay where they are.',
+    },
+  },
+  colorEvery: { text: 'How many beats pass before the colors change. With Pulse they change together with a flash, so never more often than it flashes.' },
+  strength: { text: 'How much the lights dim where nothing happens. Low: everything stays bright and the changes are gentle. High: quiet parts get almost dark, so the active parts stand out.' },
+  colorAmount: { text: 'How far the sound moves the colors. Low: they stay close to their places. High: they move all the way.' },
+  smoothness: { text: 'How quickly flashes fade and colors change. Sharp: short and sudden. Smooth: a slow fade that ends in time for the next beat.' },
+  extras: {
+    text: 'Additions to the style, which can both be on.',
+    options: {
+      'White flash on beats': 'the peak of a beat is white. It works with Pulse and with beat flashes in My rules.',
+      'Tint beats to the note': 'the colors move towards the color of the note that plays. With Only my colors on, the closest color stays bright and the others dim instead.',
+    },
+  },
+  echo: { text: 'How long the earlier color stays after a change, from 0.4 to 4 seconds. Low: the change is clear. High: old and new colors overlap for longer.' },
+  vividness: { text: 'How strong the colors are. In the middle they are as you picked them. Lower makes them paler, higher makes them stronger. White stays white.' },
+  tremble: { text: 'A small, steady shiver that runs along the strip. Low: barely visible. High: clearly moving. It changes the shade of the colors, or only their brightness with Only my colors on.' },
+  trembleSpeed: { text: 'How often the shiver repeats each second. Low: a slow wave. High: a nervous flutter. It does nothing while Tremble is off.' },
+
+  // Settings of single styles
+  startFrom: { text: 'Where the movement begins. From the center it runs to both ends, and from both ends it meets in the middle.' },
+  speed: { text: 'How many of the small light segments the movement passes each second. Low: slow and easy to follow. High: quick bursts.' },
+  waveEvery: { text: 'How many beats pass before the next color sets off along the strip.' },
+  tail: { text: 'How long the glow behind the ring is. Low: a short, sharp ring. High: a long, soft one.' },
+  trailSound: { text: 'Which sound travels along the strip. Volume follows everything, and the others follow only the deep, middle or high sounds.' },
+  sparkleCount: { text: 'How many places light up on each high hit, such as a cymbal.' },
+  bands: { text: 'Into how many parts the sound is split along the strip, from deep to high. 3: bass, middle and high in broad areas. 16: fine detail, like an equalizer.' },
+
+  // Sound meter
+  meter: {
+    text: 'What the app hears right now.',
+    options: {
+      Beat: 'lights up on each beat.',
+      'Small dots': 'light up when a bass, middle or high hit is heard.',
+      Drums: 'how much of the sound is short and hard, such as drums.',
+      Melody: 'how much is held notes, such as singing or strings.',
+      Mood: 'an estimate from the notes: warm for major, cool for minor.',
+      Key: 'the scale the song seems to use. It needs some seconds of music.',
+      BPM: 'beats per minute, the tempo.',
+    },
+  },
+} satisfies Record<string, HintText>;

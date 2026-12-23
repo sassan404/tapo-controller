@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '../invoke';
+import { Hint } from '../components/Hint';
 import { ViewLogsLink } from '../components/ViewLogsLink';
+import { HINTS } from './musicHints';
 
 const MAXIMUM_LIGHT_DELAY_MILLISECONDS = 500;
 
@@ -13,6 +15,7 @@ export function LightDelayCalibration({ ip, running, onStart }: {
 }) {
   const [milliseconds, setMilliseconds] = useState<number | null>(null);
   const [error, setError] = useState('');
+  const sliderId = useId();
   const slider = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -53,13 +56,15 @@ export function LightDelayCalibration({ ip, running, onStart }: {
         Start the click
       </button>
       {milliseconds !== null && (
-        <label className="block">
-          <span className="flex items-center justify-between mb-2 text-sm text-zinc-400">
-            Light delay <span className="font-medium text-violet-400">{milliseconds} ms</span>
-          </span>
-          <input ref={slider} type="range" min="0" max={MAXIMUM_LIGHT_DELAY_MILLISECONDS} step="10" value={milliseconds}
+        <div>
+          <div className="flex items-center gap-1.5 mb-2 text-sm text-zinc-400">
+            <label htmlFor={sliderId}>Light delay</label>
+            <Hint about="Light delay" hint={HINTS.lightDelay} />
+            <span className="ml-auto font-medium text-violet-400">{milliseconds} ms</span>
+          </div>
+          <input id={sliderId} aria-valuetext={`${milliseconds} ms`} ref={slider} type="range" min="0" max={MAXIMUM_LIGHT_DELAY_MILLISECONDS} step="10" value={milliseconds}
             onChange={event => change(Number(event.target.value))} className="w-full" />
-        </label>
+        </div>
       )}
       {error && <p role="alert" className="text-xs text-red-400 break-words">{error} <ViewLogsLink /></p>}
     </div>
