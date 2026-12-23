@@ -10,7 +10,7 @@ import { openVirtualStripWindow } from '../virtualStrip';
 import { Gallery } from './Gallery';
 import { NowPanel } from './NowPanel';
 import { paintCopyKind } from './Scenes';
-import { Studio, StudioTool } from './Studio';
+import { LISTENING_TOOLS, Studio, StudioTool } from './Studio';
 import { TitleBar } from './TitleBar';
 import { ViewLogsLink } from './ViewLogsLink';
 import { VirtualLabel } from './VirtualLabel';
@@ -112,6 +112,7 @@ export function DeviceView({ ip, nickname, isVirtual, isOn, initialBrightness, t
             {connectionProblem}
             {windowError && <p role="alert" className="text-xs text-red-400 break-words">{windowError} <ViewLogsLink /></p>}
             <NowPanel ip={ip} reading={reading} library={library} layout={layout} isOn={isOn}
+              isOnListeningTool={tab === 'studio' && LISTENING_TOOLS.includes(studioTool)}
               onPower={onPower} onOpenTool={openToolWithFocus} />
           </div>
         </div>

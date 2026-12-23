@@ -43,12 +43,14 @@ function useStopMessage({ live, changesState: { busy } }: StripReading) {
 }
 
 /** Shows what is on the strip, whatever tab is open, and holds the controls that act on it. */
-export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTool }: {
+export function NowPanel({ ip, reading, library, layout, isOn, isOnListeningTool, onPower, onOpenTool }: {
   ip: string;
   reading: StripReading;
   library: SceneLibrary;
   layout: PanelLayout;
   isOn: boolean;
+  /** Whether the open tool listens and reacts to sound. */
+  isOnListeningTool: boolean;
   onPower: () => void;
   onOpenTool: (tool: 'music' | 'show' | 'play') => void;
 }) {
@@ -74,7 +76,7 @@ export function NowPanel({ ip, reading, library, layout, isOn, onPower, onOpenTo
   };
 
   // The meter rests while nothing listens. A strip that is one light cannot follow music.
-  const showsSound = changesState.hasSegments !== false;
+  const showsSound = isOnListeningTool && changesState.hasSegments !== false;
   // Only the side has room for the full meter without covering the tab
   const showsFullSound = showsSound && (layout === 'side' || isSoundOpen);
 

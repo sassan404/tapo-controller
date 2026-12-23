@@ -63,27 +63,56 @@ function chordLabel(chord: SoundEvent['chord']): string {
   return chord ? `${NOTE_NAMES[chord.root % 12]}${chord.minor ? 'm' : ''}` : '–';
 }
 
-/** Says in the title bar while the app listens, also on other screens. */
-export function ListeningIndicator() {
-  const [source, setSource] = useState<SoundSource | null>(null);
+function sourceClassName(source: SoundSource | null): string {
+  if (!source) return 'text-zinc-500';
+  return source.kind === 'room' ? 'text-red-400' : 'text-emerald-400';
+}
 
+/** What the app listens to now, or null while it does not listen. */
+function useHeardSource(): SoundSource | null {
+  const [source, setSource] = useState<SoundSource | null>(null);
   useEffect(() => {
-    const levelsListening = listen<SoundEvent>('sound-levels', event => setSource(event.payload.source));
+    const levelsListening = listen<SoundEvent>('sound-levels', event => {
+      const heard = event.payload.source;
+      // The same object keeps the many events from drawing it again
+      setSource(current => (current?.kind === heard.kind ? current : heard));
+    });
     const stopListening = listen('sound-stopped', () => setSource(null));
     return () => {
       levelsListening.then(stop => stop());
       stopListening.then(stop => stop());
     };
   }, []);
+  return source;
+}
 
+/** Says in the title bar while the app listens, also on other screens. */
+export function ListeningIndicator() {
+  const source = useHeardSource();
   if (!source) return null;
   const usesMicrophone = source.kind === 'room';
   return (
-    <span role="status" className={`flex items-center gap-1 text-xs font-medium ${usesMicrophone ? 'text-red-400' : 'text-emerald-400'}`}>
+    <span role="status" className={`flex items-center gap-1 text-xs font-medium ${sourceClassName(source)}`}>
       {usesMicrophone ? <Mic size={12} /> : <MonitorSpeaker size={12} />}
       {usesMicrophone ? 'Microphone on' : 'Listening'}
     </span>
   );
+}
+
+/** What the app listens to, or that it does not listen. */
+function SourceLabel({ source }: { source: SoundSource | null }) {
+  const usesMicrophone = source?.kind === 'room';
+  return (
+    <span className={`flex min-w-0 shrink-0 items-center gap-1.5 text-xs font-medium ${sourceClassName(source)}`}>
+      {usesMicrophone ? <Mic size={14} /> : <MonitorSpeaker size={14} />}
+      {!source ? 'Not listening' : usesMicrophone ? 'Microphone on' : 'Listening to this computer'}
+    </span>
+  );
+}
+
+/** Says whether the app listens, beside something that shows what it hears. */
+export function ListeningState() {
+  return <SourceLabel source={useHeardSource()} />;
 }
 
 /** What the app hears now, or null while it does not listen, and what was just heard. */
@@ -125,24 +154,13 @@ export function useSound() {
   return { sound, lit };
 }
 
-const NOT_LISTENING = 'Not listening';
-
-function sourceClassName(sound: SoundEvent | null): string {
-  if (!sound) return 'text-zinc-500';
-  return sound.source.kind === 'room' ? 'text-red-400' : 'text-emerald-400';
-}
-
 /** One line of what the app hears, which says first whether the microphone is on. */
 export function CompactSoundMeter() {
   const { sound, lit } = useSound();
-  const usesMicrophone = sound?.source.kind === 'room';
   const volume = Math.round((sound?.levels.volume ?? 0) * 100);
   return (
     <div className="flex items-center gap-2">
-      <span className={`flex shrink-0 items-center gap-1.5 font-medium ${sourceClassName(sound)}`}>
-        {usesMicrophone ? <Mic size={14} /> : <MonitorSpeaker size={14} />}
-        {!sound ? NOT_LISTENING : usesMicrophone ? 'Microphone on' : 'Listening to this computer'}
-      </span>
+      <SourceLabel source={sound?.source ?? null} />
       {sound?.problem ? <span title={sound.problem} className="truncate text-amber-400">{sound.problem}</span> : (
         <>
           <span aria-hidden="true" className={`w-3 h-3 shrink-0 rounded-full transition-colors duration-75 ${lit.beat ? 'bg-amber-300' : 'bg-zinc-800'}`} />
@@ -190,17 +208,13 @@ function MomentLight({ label, isLit }: { label: string; isLit: boolean }) {
 /** Shows what the app hears, and clearly says whether it listens. It rests at zero without sound, and keeps its height, so that it moves nothing. */
 export function SoundMeter() {
   const { sound, lit } = useSound();
-  const usesMicrophone = sound?.source.kind === 'room';
   const mood = sound?.mood ?? 0;
   const moodWidth = Math.min(1, Math.abs(mood)) * 50;
   const tempo = sound?.tempo ? `${Math.round(sound.tempo.beats_per_minute)} BPM${sound.tempo.steady ? ', steady' : ''}` : sound ? 'No tempo yet' : 'Tempo: –';
   return (
     <div role="group" aria-label="What the app hears" className="space-y-1.5">
       <div className="flex items-center gap-2 h-5">
-        <p role="status" className={`flex min-w-0 items-center gap-1.5 text-xs font-medium ${sourceClassName(sound)}`}>
-          {usesMicrophone ? <Mic size={14} /> : <MonitorSpeaker size={14} />}
-          {!sound ? NOT_LISTENING : usesMicrophone ? 'Microphone on' : 'Listening to this computer'}
-        </p>
+        <p role="status"><SourceLabel source={sound?.source ?? null} /></p>
         <Hint about="the sound meter" hint={HINTS.meter} />
         <span className="ml-auto text-xs text-zinc-500">Beat</span>
         <span aria-hidden="true" className={`w-5 h-5 shrink-0 rounded-full transition-colors duration-75 ${lit.beat ? 'bg-amber-300' : 'bg-zinc-800'}`} />

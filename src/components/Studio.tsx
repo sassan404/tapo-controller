@@ -10,6 +10,8 @@ import { PaintTab } from './PaintTab';
 
 const TOOL_LABELS = { color: 'Color', paint: 'Paint', play: 'Play', music: 'Music', show: 'Show' };
 export type StudioTool = keyof typeof TOOL_LABELS;
+/** The tools that listen and react to sound. A show plays a song that was studied before. */
+export const LISTENING_TOOLS: StudioTool[] = ['music'];
 
 /** Everything that makes or tunes a look, one tool at a time. */
 export function Studio({ ip, reading, library, tool, openToolButton, colorChoices, onOpenTool }: {

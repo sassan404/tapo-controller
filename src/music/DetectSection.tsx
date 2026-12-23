@@ -5,7 +5,7 @@ import {
   BEAT_SOUND_LABELS, BeatLine, DEFAULT_BEAT_LINE, DetectSettings, Drum, DRUM_LABELS, MusicChoices, NOTE_NAMES, RuleSound,
 } from './musicChoices';
 import { HINTS } from './musicHints';
-import { useSound } from './SoundMeter';
+import { ListeningState, useSound } from './SoundMeter';
 
 const DRUMS = Object.keys(DRUM_LABELS) as Drum[];
 
@@ -49,7 +49,10 @@ export function DetectSection({ choices, onChange }: {
   return (
     <MusicSection title="Detect" explanation="What the app looks for in the music. The meter and the graph show what it finds after Start.">
       <div className="space-y-1.5">
-        <p className="flex items-center gap-1.5 text-sm text-zinc-400">Beat graph <Hint about="Beat graph" hint={HINTS.beatGraph} /></p>
+        <div className="flex items-center gap-1.5 text-sm text-zinc-400">
+          Beat graph <Hint about="Beat graph" hint={HINTS.beatGraph} />
+          <span className="ml-auto"><ListeningState /></span>
+        </div>
         <BeatGraph beatLine={beatLine} onThresholdChange={threshold => setBeatLine({ threshold })} />
       </div>
 

@@ -106,7 +106,8 @@ Update or delete this file when it no longer matches the code. The code is right
     and tones, so real songs may need other values.
   - `HitRange` lists everything that a rule can flash on, in one order for all counts. The styles only use the first three.
   - The app listens only between Start and Stop. Listening before Start was built and taken out again on the user's
-    decision. The sound meter and the beat graph always show, and rest while nothing listens.
+    decision. The sound meter and the beat graph show on every tool that listens, which is only
+    Music now (`LISTENING_TOOLS` in `Studio.tsx`), say whether the app listens, and rest while it does not.
 - The 13 unused commands (`last_ip`, `device_info`, `device_effect`, `available_effects`,
   `list_presets`, `create_preset`, `delete_preset_cmd`, `apply_preset`, `list_schedules`,
   `create_schedule`, `update_schedule`, `delete_schedule_cmd` and `toggle_schedule`) were removed on
@@ -139,7 +140,8 @@ plays elsewhere, several strips at once, finding a strip whose IP address change
 - [ ] Virtual strip: **Use a virtual strip** works from the Devices list and without signing in, and is still there after a restart
 - [ ] **Large view** opens, stays in front, follows Paint, Gallery, Music and Play, and closes without stopping the music
 - [ ] Removing the virtual strip or logging out closes the window and, without an account, shows the sign-in screen
-- [ ] The sound meter and the beat graph always show, rest before **Start** and after **Stop**, and move in between
+- [ ] The virtual strip can be opened as soon as the app opens, also when the saved real strips do not answer
+- [ ] The sound meter and the beat graph show on Music only, say whether the app listens, rest before **Start** and after **Stop**, and move in between
 - [ ] Kick, Snare and Hi-hat light up with the right drums in real songs. If not, tune `drum_detection.rs`
 - [ ] Build-up, Break and Drop fit a dance song, and **Bar** counts from the right beat
 - [ ] Turning off notes and choosing a key change the note that is picked
