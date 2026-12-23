@@ -34,10 +34,8 @@ function GroupTitle({ children }: { children: string }) {
 }
 
 /** What the app finds in the music. New ways to detect or classify the sound belong here. */
-export function DetectSection({ choices, hearsSound, onChange }: {
+export function DetectSection({ choices, onChange }: {
   choices: MusicChoices;
-  /** Whether the app listens now, with or without lights. */
-  hearsSound: boolean;
   onChange: (changed: Partial<MusicChoices>) => void;
 }) {
   const { beat_line: beatLine, style, detect } = choices;
@@ -49,15 +47,11 @@ export function DetectSection({ choices, hearsSound, onChange }: {
   const listensToComputer = choices.sourceKind === 'this_computer';
 
   return (
-    <MusicSection title="Detect" explanation="What the app looks for in the music. The meter shows what it finds.">
-      {hearsSound
-        ? (
-          <div className="space-y-1.5">
-            <p className="flex items-center gap-1.5 text-sm text-zinc-400">Beat graph <Hint about="Beat graph" hint={HINTS.beatGraph} /></p>
-            <BeatGraph beatLine={beatLine} onThresholdChange={threshold => setBeatLine({ threshold })} />
-          </div>
-        )
-        : <p className="text-xs text-zinc-500">The graph of the beats appears when you press Listen or Start.</p>}
+    <MusicSection title="Detect" explanation="What the app looks for in the music. The meter and the graph show what it finds after Start.">
+      <div className="space-y-1.5">
+        <p className="flex items-center gap-1.5 text-sm text-zinc-400">Beat graph <Hint about="Beat graph" hint={HINTS.beatGraph} /></p>
+        <BeatGraph beatLine={beatLine} onThresholdChange={threshold => setBeatLine({ threshold })} />
+      </div>
 
       <div className="space-y-1.5">
         <div className={rowClassName}>

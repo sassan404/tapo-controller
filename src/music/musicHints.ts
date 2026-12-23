@@ -11,11 +11,10 @@ export const HINTS = {
       Room: 'what the microphone hears, for music from a speaker or an instrument.',
     },
   },
-  listenFirst: { text: 'Turns the microphone on without changing the lights, so that you can see what the app hears and set it up. It turns off when you leave this page or hide the window. Start also turns it on, for as long as the music lights run.' },
   lightDelay: { text: 'How long the strip takes to light up after the app tells it to. The app sends the beats that it predicts earlier by this much. Higher: the lights come earlier. Lower: they come later. It is kept for each strip.' },
 
   // Detect
-  beatGraph: { text: 'The last 6 seconds of sound. The curve is how much each moment stands out from the sound just before it, the yellow line is how much it needs, and each dot is a beat. Drag the line up for fewer beats, or down for more. That switches Beats to My line.' },
+  beatGraph: { text: 'The last 6 seconds of sound, while the music lights run. The curve is how much each moment stands out from the sound just before it, the yellow line is how much it needs, and each dot is a beat. Drag the line up for fewer beats, or down for more. That switches Beats to My line.' },
   beats: {
     text: 'How the app decides that something is a beat.',
     options: {

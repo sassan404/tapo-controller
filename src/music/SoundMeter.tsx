@@ -63,20 +63,6 @@ function chordLabel(chord: SoundEvent['chord']): string {
   return chord ? `${NOTE_NAMES[chord.root % 12]}${chord.minor ? 'm' : ''}` : '–';
 }
 
-/** Whether the app hears anything now, for music lights or only to show it. */
-export function useIsListening() {
-  const [isListening, setListening] = useState(false);
-  useEffect(() => {
-    const levelsListening = listen('sound-levels', () => setListening(true));
-    const stopListening = listen('sound-stopped', () => setListening(false));
-    return () => {
-      levelsListening.then(stop => stop());
-      stopListening.then(stop => stop());
-    };
-  }, []);
-  return isListening;
-}
-
 /** Says in the title bar while the app listens, also on other screens. */
 export function ListeningIndicator() {
   const [source, setSource] = useState<SoundSource | null>(null);
@@ -100,7 +86,7 @@ export function ListeningIndicator() {
   );
 }
 
-/** What the app hears now, or null before it listens, and what was just heard. */
+/** What the app hears now, or null while it does not listen, and what was just heard. */
 export function useSound() {
   const [sound, setSound] = useState<SoundEvent | null>(null);
   const [lit, setLit] = useState<Partial<Record<HeardMoment, boolean>>>({});
@@ -139,27 +125,32 @@ export function useSound() {
   return { sound, lit };
 }
 
+const NOT_LISTENING = 'Not listening';
+
+function sourceClassName(sound: SoundEvent | null): string {
+  if (!sound) return 'text-zinc-500';
+  return sound.source.kind === 'room' ? 'text-red-400' : 'text-emerald-400';
+}
+
 /** One line of what the app hears, which says first whether the microphone is on. */
 export function CompactSoundMeter() {
   const { sound, lit } = useSound();
-  if (!sound) return <span className="text-zinc-500">Starting to listen...</span>;
-
-  const usesMicrophone = sound.source.kind === 'room';
-  const volume = Math.round(sound.levels.volume * 100);
+  const usesMicrophone = sound?.source.kind === 'room';
+  const volume = Math.round((sound?.levels.volume ?? 0) * 100);
   return (
     <div className="flex items-center gap-2">
-      <span className={`flex shrink-0 items-center gap-1.5 font-medium ${usesMicrophone ? 'text-red-400' : 'text-emerald-400'}`}>
+      <span className={`flex shrink-0 items-center gap-1.5 font-medium ${sourceClassName(sound)}`}>
         {usesMicrophone ? <Mic size={14} /> : <MonitorSpeaker size={14} />}
-        {usesMicrophone ? 'Microphone on' : 'Listening to this computer'}
+        {!sound ? NOT_LISTENING : usesMicrophone ? 'Microphone on' : 'Listening to this computer'}
       </span>
-      {sound.problem ? <span title={sound.problem} className="truncate text-amber-400">{sound.problem}</span> : (
+      {sound?.problem ? <span title={sound.problem} className="truncate text-amber-400">{sound.problem}</span> : (
         <>
           <span aria-hidden="true" className={`w-3 h-3 shrink-0 rounded-full transition-colors duration-75 ${lit.beat ? 'bg-amber-300' : 'bg-zinc-800'}`} />
           <div role="meter" aria-label="Volume" aria-valuemin={0} aria-valuemax={100} aria-valuenow={volume}
             className="flex-1 min-w-0 h-1.5 bg-zinc-800 rounded-full overflow-hidden">
             <div className="h-full bg-violet-500" style={{ width: `${volume}%` }} />
           </div>
-          <span className="w-14 shrink-0 text-right text-zinc-400">{sound.tempo ? `${Math.round(sound.tempo.beats_per_minute)} BPM` : ''}</span>
+          <span className="w-14 shrink-0 text-right text-zinc-400">{sound?.tempo ? `${Math.round(sound.tempo.beats_per_minute)} BPM` : ''}</span>
         </>
       )}
     </div>
@@ -196,19 +187,19 @@ function MomentLight({ label, isLit }: { label: string; isLit: boolean }) {
   );
 }
 
-/** Shows what the app hears, and clearly says while it listens. It keeps its height, so that it moves nothing. */
+/** Shows what the app hears, and clearly says whether it listens. It rests at zero without sound, and keeps its height, so that it moves nothing. */
 export function SoundMeter() {
   const { sound, lit } = useSound();
   const usesMicrophone = sound?.source.kind === 'room';
   const mood = sound?.mood ?? 0;
   const moodWidth = Math.min(1, Math.abs(mood)) * 50;
-  const tempo = sound?.tempo ? `${Math.round(sound.tempo.beats_per_minute)} BPM${sound.tempo.steady ? ', steady' : ''}` : 'No tempo yet';
+  const tempo = sound?.tempo ? `${Math.round(sound.tempo.beats_per_minute)} BPM${sound.tempo.steady ? ', steady' : ''}` : sound ? 'No tempo yet' : 'Tempo: –';
   return (
     <div role="group" aria-label="What the app hears" className="space-y-1.5">
       <div className="flex items-center gap-2 h-5">
-        <p role="status" className={`flex min-w-0 items-center gap-1.5 text-xs font-medium ${!sound ? 'text-zinc-500' : usesMicrophone ? 'text-red-400' : 'text-emerald-400'}`}>
+        <p role="status" className={`flex min-w-0 items-center gap-1.5 text-xs font-medium ${sourceClassName(sound)}`}>
           {usesMicrophone ? <Mic size={14} /> : <MonitorSpeaker size={14} />}
-          {!sound ? 'Starting to listen...' : usesMicrophone ? 'Microphone on' : 'Listening to this computer'}
+          {!sound ? NOT_LISTENING : usesMicrophone ? 'Microphone on' : 'Listening to this computer'}
         </p>
         <Hint about="the sound meter" hint={HINTS.meter} />
         <span className="ml-auto text-xs text-zinc-500">Beat</span>
@@ -243,7 +234,7 @@ export function SoundMeter() {
           <span aria-hidden="true" className={`absolute top-0 h-full ${mood >= 0 ? 'bg-amber-400' : 'bg-sky-400'}`}
             style={{ width: `${moodWidth}%`, left: mood >= 0 ? '50%' : `${50 - moodWidth}%` }} />
         </div>
-        <span className="w-10 shrink-0 text-right text-xs text-zinc-500">{mood > 0.05 ? 'Warm' : mood < -0.05 ? 'Cool' : 'Calm'}</span>
+        <span className="w-10 shrink-0 text-right text-xs text-zinc-500">{!sound ? '–' : mood > 0.05 ? 'Warm' : mood < -0.05 ? 'Cool' : 'Calm'}</span>
       </div>
       {/* A problem takes the place of the notes and tempo */}
       <div className="h-8 overflow-y-auto text-xs leading-4 text-zinc-400">
@@ -252,7 +243,7 @@ export function SoundMeter() {
             <span>Note: <span className="font-medium text-zinc-200">{noteLabel(sound?.note ?? null)}</span></span>
             <span>Bass: <span className="font-medium text-zinc-200">{noteLabel(sound?.bass_note ?? null)}</span></span>
             <span>Chord: <span className="font-medium text-zinc-200">{chordLabel(sound?.chord ?? null)}</span></span>
-            <span>Key: <span className="font-medium text-zinc-200">{keyLabel(sound?.key ?? null)}</span></span>
+            <span>Key: <span className="font-medium text-zinc-200">{sound ? keyLabel(sound.key) : '–'}</span></span>
             <span>{tempo}</span>
           </div>
         )}
