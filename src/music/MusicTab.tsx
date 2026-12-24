@@ -10,7 +10,9 @@ import { Instrument } from './Instrument';
 import { ListenSection, Microphone } from './ListenSection';
 import { useLiveOutput } from './liveOutput';
 import { MusicSection } from './MusicStyleSettings';
-import { correctedRules, LightRule, loadChoices, MusicChoices, musicSettings, rememberChoices, soundSource, STYLE_LABELS } from './musicChoices';
+import {
+  correctedRules, LightRule, loadChoices, MAXIMUM_LIGHT_RULES, missingSideRules, MusicChoices, musicSettings, rememberChoices, soundSource, STYLE_LABELS,
+} from './musicChoices';
 import { distinctLitColors } from './paletteColors';
 import { ReactSection } from './ReactSection';
 
@@ -103,16 +105,21 @@ export function MusicTab({ ip, savedScenes, savedScenesKnown, scenes }: {
     }
   };
 
-  const chooseMyRules = () => {
+  /** Plays My rules, which start as the chosen pattern, with a rule for each side of the sound if wanted. */
+  const chooseMyRules = (lightsSides = false) => {
     setRulesMessage('');
     setRulesError('');
-    if (choices.rules.length > 0) {
-      choose({ use_rules: true });
+    const withSides = (rules: LightRule[]) => {
+      const added = lightsSides ? [...rules, ...missingSideRules(rules)] : rules;
+      return added.length <= MAXIMUM_LIGHT_RULES ? added : rules;
+    };
+    if (choices.use_rules || choices.rules.length > 0) {
+      choose({ rules: withSides(choices.rules), use_rules: true });
       return;
     }
     invoke<{ rules: LightRule[]; message: string | null }>('rules_from_style', { settings: musicSettings({ ...choices, use_rules: false }) })
       .then(result => {
-        choose({ rules: correctedRules(result.rules), use_rules: true });
+        choose({ rules: withSides(correctedRules(result.rules)), use_rules: true });
         if (result.message) setRulesMessage(result.message);
       })
       .catch(problem => setRulesError(String(problem)));
@@ -136,7 +143,8 @@ export function MusicTab({ ip, savedScenes, savedScenesKnown, scenes }: {
         onChange={choose} onNewRandom={() => choose({}, 'update_music', true)} />
       <ReactSection choices={choices} colors={litColors} hasOneColor={litColors.length === 1}
         calming={live.held_back_share > 0.1} rulesMessage={rulesMessage} rulesError={rulesError}
-        onChange={choose} onMyRules={chooseMyRules} />
+        onChange={choose} onStyle={style => { setRulesMessage(''); choose({ style, use_rules: false }); }}
+        onMyRules={() => chooseMyRules()} onLightSides={() => chooseMyRules(true)} />
 
       <MusicSection title="Play along" explanation="Play your own lights over the music.">
         <Instrument ip={ip} isActive={musicPlays} colors={litColors}

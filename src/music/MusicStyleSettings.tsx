@@ -1,6 +1,6 @@
 import { ReactNode, useId } from 'react';
 import { Hint, HintText } from '../components/Hint';
-import { MusicChoices, SpectrumBands, STYLE_DESCRIPTIONS, STYLE_LABELS } from './musicChoices';
+import type { MusicChoices, SpectrumBands } from './musicChoices';
 import { HINTS } from './musicHints';
 
 export const rowClassName = 'flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-3';
@@ -197,16 +197,18 @@ export function MusicStyleSettings({ choices, onChange }: {
   }
 }
 
-export function StyleChoice({ style, pressed, onClick }: {
-  style: MusicChoices['style'];
+/** One pattern to pick, with what it does. */
+export function PatternCard({ name, description, pressed, onClick }: {
+  name: string;
+  description: string;
   pressed: boolean;
   onClick: () => void;
 }) {
   return (
     <button type="button" aria-pressed={pressed} onClick={onClick}
-      className={`flex min-w-[112px] flex-1 flex-col items-start rounded-lg px-3 py-2 text-left transition-colors ${pressed ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'}`}>
-      <span className="text-xs font-medium">{STYLE_LABELS[style]}</span>
-      <span className={`mt-1 text-[10px] leading-tight ${pressed ? 'text-violet-100' : 'text-zinc-500'}`}>{STYLE_DESCRIPTIONS[style]}</span>
+      className={`flex min-w-[130px] flex-1 flex-col items-start rounded-lg px-3 py-2 text-left transition-colors ${pressed ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'}`}>
+      <span className="text-xs font-medium">{name}</span>
+      <span className={`mt-1 text-[10px] leading-tight ${pressed ? 'text-violet-100' : 'text-zinc-400'}`}>{description}</span>
     </button>
   );
 }

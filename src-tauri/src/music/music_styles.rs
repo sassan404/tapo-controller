@@ -282,7 +282,7 @@ pub fn render(style: MusicStyle, moment: &StyleMoment) -> Vec<SegmentState> {
                         .filter(|hit| sparkle_positions(hit.seed, segment_count, moment.sparkle_count).contains(&position))
                         .map(|hit| {
                             let age = moment.at.saturating_duration_since(hit.started_at);
-                            hit_flash_level(moment.smoothness, SPARKLE_FADE_MILLISECONDS, age, moment.hit_intervals[HitRange::High.index()])
+                            hit_flash_level(moment.smoothness, SPARKLE_FADE_MILLISECONDS, age, sparkle_interval(moment.smoothness, moment.hit_intervals[HitRange::High.index()]))
                         })
                         .fold(0.0f32, f32::max);
                     (moment.palette[position], share)
@@ -609,6 +609,12 @@ fn hit_flash_level(smoothness: Option<u8>, legacy_fade_milliseconds: u16, age: D
     }
 }
 
+/// The time that a sparkle has to fade. The next hit lights other places, so a smooth sparkle can
+/// fade on after it. Without this, fast hi-hats would leave Sharp and Smooth the same.
+fn sparkle_interval(smoothness: Option<u8>, between_hits: Option<Duration>) -> Option<Duration> {
+    if smoothness.is_some() { Some(LONGEST_SMOOTH_HIT_INTERVAL) } else { between_hits }
+}
+
 fn smooth_hit_level(smoothness: u8, age: Duration, interval: Option<Duration>) -> f32 {
     smooth_flash_level(smoothness, age, interval.map(|interval| interval.min(LONGEST_SMOOTH_HIT_INTERVAL)))
 }
@@ -662,7 +668,8 @@ fn light_rule_share(rule: &LightRule, frame: &RuleFrame, moment: &StyleMoment, l
             wave_front_from_launches(&frame.wave_launches, along, speed, moment.at, width)
         }
         RuleEffect::Sparkle => {
-            let interval = rule_interval(rule, moment);
+            let between = rule_interval(rule, moment);
+            let interval = if rule.sound == RuleSound::Beat { between } else { sparkle_interval(rule.smoothness, between) };
             frame.events.iter()
                 .filter(|event| event.started_at <= moment.at)
                 .filter(|event| sparkle_positions(event.seed, length, rule.count).contains(&local))
@@ -1874,6 +1881,17 @@ mod tests {
             assert_eq!(frame[5][2], 0, "iteration {iteration} lit a dark segment");
             assert_eq!(frame[30][2], 0, "iteration {iteration} lit a dark segment");
         }
+    }
+
+    #[test]
+    fn a_smooth_sparkle_fades_slowly_also_with_fast_hits() {
+        let between = Some(Duration::from_millis(125));
+        let level = |smoothness| {
+            hit_flash_level(smoothness, SPARKLE_FADE_MILLISECONDS, Duration::from_millis(130), sparkle_interval(smoothness, between))
+        };
+        assert!(level(Some(100)) > 2.0 * level(Some(0)), "{:?} and {:?}", level(Some(100)), level(Some(0)));
+        // Older looks keep the fade that ends before the next hit
+        assert_eq!(level(None), fade_level_limited(SPARKLE_FADE_MILLISECONDS, Duration::from_millis(130), between));
     }
 
     #[test]

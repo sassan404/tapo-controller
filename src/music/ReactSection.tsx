@@ -1,28 +1,73 @@
+import { ReactNode, useId } from 'react';
+import { Hint } from '../components/Hint';
 import { ViewLogsLink } from '../components/ViewLogsLink';
 import type { SegmentColor } from '../segmentAnimation';
 import { chosenCombination } from './colorCombinations';
 import { RANDOM_COLORS } from './colorSets';
 import {
-  BeatCountChoice, Choice, labelClassName, MusicSection, MusicStyleSettings, RowLabel, rowClassName, Slider, SmoothnessSlider, StyleChoice,
+  BeatCountChoice, Choice, MusicSection, MusicStyleSettings, PatternCard, RowLabel, rowClassName, Slider, SmoothnessSlider,
 } from './MusicStyleSettings';
-import { COLOR_REACTION_LABELS, ColorReaction, MusicChoices, STYLE_LABELS } from './musicChoices';
+import { COLOR_CHANGES, MusicChoices, MusicStyle, STYLE_DESCRIPTIONS, STYLE_GROUPS, STYLE_LABELS } from './musicChoices';
 import { HINTS } from './musicHints';
+import { ReactFineTune } from './ReactFineTune';
 import { RuleEditor } from './RuleEditor';
-import { SideLights } from './SideLights';
-import { TouchControls } from './TouchControls';
 
-/** What the beat and note extras do now. */
-function extrasWording({ white_flash, note_tint, use_rules, style }: MusicChoices) {
-  const sentences = [
-    white_flash && (use_rules ? 'Flash rules on the beat turn white, and rules may use White.'
-      : style === 'pulse' ? 'Each beat flashes white first.' : 'White flashes show only with the Pulse style.'),
-    note_tint && 'The color closest to the note stays bright and the others dim.',
-  ];
-  return sentences.filter(Boolean).join(' ');
+/** One step of React, in the order in which a user decides. */
+function Step({ title, children }: { title: string; children: ReactNode }) {
+  const titleId = useId();
+  return (
+    <div role="group" aria-labelledby={titleId} className="space-y-3">
+      <h4 id={titleId} className="text-sm font-medium text-zinc-300">{title}</h4>
+      {children}
+    </div>
+  );
+}
+
+const SOUND_REACTIONS = { follow_tone: 'Low to high', follow_loudness: 'Quiet to loud' } as const;
+
+/** What moves the colors, which every style but Wave leaves to the user. */
+function ColorChange({ choices, onChange }: { choices: MusicChoices; onChange: (changed: Partial<MusicChoices>) => void }) {
+  const { color_reaction: reaction } = choices;
+  const followsSound = reaction === 'follow_tone' || reaction === 'follow_loudness';
+  return (
+    <>
+      <div className={rowClassName}>
+        <RowLabel id="music-color-change" label="Colors move" hint={HINTS.colorChange} />
+        <div role="group" aria-labelledby="music-color-change" className="flex flex-wrap gap-1">
+          {COLOR_CHANGES.map(({ label, reactions }) => {
+            const isPressed = reactions.includes(reaction);
+            return (
+              <Choice key={label} label={label} pressed={isPressed}
+                onClick={() => { if (!isPressed) onChange({ color_reaction: reactions[0] }); }} />
+            );
+          })}
+        </div>
+      </div>
+      {followsSound && (
+        <div className={rowClassName}>
+          <RowLabel id="music-color-sound" label="Follow" hint={HINTS.colorSound} />
+          <div role="group" aria-labelledby="music-color-sound" className="flex flex-wrap gap-1">
+            {(Object.keys(SOUND_REACTIONS) as (keyof typeof SOUND_REACTIONS)[]).map(listed => (
+              <Choice key={listed} label={SOUND_REACTIONS[listed]} pressed={reaction === listed} onClick={() => onChange({ color_reaction: listed })} />
+            ))}
+          </div>
+        </div>
+      )}
+      {reaction === 'next_color_on_beat' && (
+        <BeatCountChoice label="Color every" hint={HINTS.colorEvery} value={choices.beats_per_color} onChange={beats_per_color => onChange({ beats_per_color })} />
+      )}
+      {reaction !== 'next_color_on_beat' && reaction !== 'off' && (
+        <div className="flex">
+          <Slider label="Color amount" hint={HINTS.colorAmount} value={choices.color_amount} onChange={color_amount => onChange({ color_amount })}
+            format={value => (value === 100 && reaction !== 'follow_mood' ? 'One color at a time' : `${value}%`)} />
+        </div>
+      )}
+    </>
+  );
 }
 
 /** How the lights and colors change with what the app detects. */
-export function ReactSection({ choices, colors, hasOneColor, calming, rulesMessage, rulesError, onChange, onMyRules }: {
+export function ReactSection({ choices, colors, hasOneColor, calming, rulesMessage, rulesError, onChange, onStyle, onMyRules, onLightSides }: {
   choices: MusicChoices;
   /** The colors a rule can pick, or empty while they are unknown. */
   colors: SegmentColor[];
@@ -32,98 +77,78 @@ export function ReactSection({ choices, colors, hasOneColor, calming, rulesMessa
   rulesMessage: string;
   rulesError: string;
   onChange: (changed: Partial<MusicChoices>) => void;
+  onStyle: (style: MusicStyle) => void;
   onMyRules: () => void;
+  onLightSides: () => void;
 }) {
   const { style, use_rules: usesRules, color_reaction: reaction } = choices;
   const changesColors = !usesRules && style !== 'wave';
   const usesSmoothness = !usesRules && (
     style === 'pulse' || style === 'sparkle' || style === 'drums' || (style !== 'wave' && reaction === 'next_color_on_beat')
   );
-  const extras = extrasWording(choices);
-  const { detect } = choices;
-  const setPauses = (changed: Partial<MusicChoices['detect']>) => onChange({ detect: { ...detect, ...changed } });
 
   return (
     <MusicSection title="React" explanation="How the lights and colors change with what the app detects.">
-      <div className={rowClassName}>
-        <span className={labelClassName} id="music-style">Style</span>
-        <div role="group" aria-labelledby="music-style" className="flex flex-wrap gap-1.5">
-          {(Object.keys(STYLE_LABELS) as MusicChoices['style'][]).map(listed => (
-            <StyleChoice key={listed} style={listed} pressed={!usesRules && style === listed}
-              onClick={() => onChange({ style: listed, use_rules: false })} />
-          ))}
-          <button type="button" aria-pressed={usesRules} onClick={onMyRules}
-            className={`flex min-w-[112px] flex-1 flex-col items-start rounded-lg px-3 py-2 text-left transition-colors ${usesRules ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'}`}>
-            <span className="text-xs font-medium">My rules</span>
-            <span className={`mt-1 text-[10px] leading-tight ${usesRules ? 'text-violet-100' : 'text-zinc-500'}`}>Your own sound → light rules.</span>
-          </button>
-        </div>
-      </div>
-      {rulesMessage && <p role="status" className="text-xs text-amber-400">{rulesMessage}</p>}
-      {rulesError && <p role="alert" className="text-xs text-red-400 break-words">{rulesError} <ViewLogsLink /></p>}
-
-      {usesRules ? (
-        <RuleEditor rules={choices.rules} onChange={rules => onChange({ rules })}
-          colorChoices={colors} colorCountHint={colors.length === 0 && chosenCombination(choices).source === RANDOM_COLORS ? 4 : undefined} calming={calming}
-          allowsWhite={choices.white_flash} onAllowWhite={() => onChange({ white_flash: true })} />
-      ) : (
-        <MusicStyleSettings choices={choices} onChange={onChange} />
-      )}
-      {!usesRules && style === 'pulse' && (
-        <BeatCountChoice label="Flash every" hint={HINTS.flashEvery} value={choices.beats_per_flash} onChange={beats_per_flash => onChange({ beats_per_flash })} />
-      )}
-
-      {changesColors && (
-        <>
-          <div className={rowClassName}>
-            <RowLabel id="music-color-change" label="Color change" hint={HINTS.colorChange} />
-            <div role="group" aria-labelledby="music-color-change" className="flex flex-wrap gap-1">
-              {(Object.keys(COLOR_REACTION_LABELS) as ColorReaction[]).map(listed => (
-                <Choice key={listed} label={COLOR_REACTION_LABELS[listed]} pressed={reaction === listed}
-                  onClick={() => onChange({ color_reaction: listed })} />
+      <Step title="Pick a pattern">
+        {Object.entries(STYLE_GROUPS).map(([group, styles]) => (
+          <div key={group} role="group" aria-label={group} className="space-y-1">
+            <p className="text-xs text-zinc-500">{group}</p>
+            <div className="flex flex-wrap gap-1.5">
+              {styles.map(listed => (
+                <PatternCard key={listed} name={STYLE_LABELS[listed]} description={STYLE_DESCRIPTIONS[listed]}
+                  pressed={!usesRules && style === listed} onClick={() => onStyle(listed)} />
               ))}
             </div>
           </div>
-          {reaction === 'next_color_on_beat' && (
-            <BeatCountChoice label="Color every" hint={HINTS.colorEvery} value={choices.beats_per_color} onChange={beats_per_color => onChange({ beats_per_color })} />
-          )}
-        </>
-      )}
-      {!usesRules && hasOneColor && (
-        <p className="text-xs text-zinc-500">This palette has only one color, so the colors cannot change.</p>
-      )}
-
-      <div className="flex flex-wrap gap-4">
-        <Slider label="Strength" hint={HINTS.strength} value={choices.strength} onChange={strength => onChange({ strength })} />
-        {changesColors && reaction !== 'next_color_on_beat' && reaction !== 'off' && (
-          <Slider label="Color amount" hint={HINTS.colorAmount} value={choices.color_amount} onChange={color_amount => onChange({ color_amount })} />
-        )}
-        {usesSmoothness && (
-          <SmoothnessSlider value={choices.smoothness} onChange={smoothness => onChange({ smoothness, flash_shape: null })} />
-        )}
-      </div>
-
-      <div className={rowClassName}>
-        <RowLabel id="music-extras" label="Extras" hint={HINTS.extras} />
-        <div className="flex-1 min-w-0 space-y-1.5">
-          <div role="group" aria-labelledby="music-extras" className="flex flex-wrap gap-1">
-            <Choice label="White flash on beats" pressed={choices.white_flash} onClick={() => onChange({ white_flash: !choices.white_flash })} />
-            <Choice label="Tint beats to the note" pressed={choices.note_tint} onClick={() => onChange({ note_tint: !choices.note_tint })} />
-            <Choice label="Go dark when the music stops" pressed={detect.dark_in_pauses} onClick={() => setPauses({ dark_in_pauses: !detect.dark_in_pauses })} />
+        ))}
+        <div role="group" aria-label="Build your own" className="space-y-1">
+          <p className="text-xs text-zinc-500">Build your own</p>
+          <div className="flex">
+            <PatternCard name="My rules" description="You decide which sound makes which light, and where. It starts from the pattern you picked."
+              pressed={usesRules} onClick={onMyRules} />
           </div>
-          {extras && <p className="text-xs text-zinc-500">{extras}</p>}
         </div>
-      </div>
-      {detect.dark_in_pauses && (
-        <div className="flex">
-          <Slider label="Go dark after" hint={HINTS.pauses} value={detect.pause_milliseconds} lowest={200} highest={3000} step={100}
-            format={value => `${(value / 1000).toFixed(1)} s of silence`} onChange={pause_milliseconds => setPauses({ pause_milliseconds })} />
-        </div>
-      )}
-      <SideLights choices={choices} onChange={onChange} />
+      </Step>
+      {rulesMessage && <p role="status" className="text-xs text-amber-400">{rulesMessage}</p>}
+      {rulesError && <p role="alert" className="text-xs text-red-400 break-words">{rulesError} <ViewLogsLink /></p>}
 
-      <TouchControls touch={choices.touch} onChange={touch => onChange({ touch })}
-        trembleNote="brightness only, to keep your colors" />
+      <Step title={`Adjust ${usesRules ? 'My rules' : STYLE_LABELS[style]}`}>
+        {usesRules ? (
+          <RuleEditor rules={choices.rules} onChange={rules => onChange({ rules })}
+            colorChoices={colors} colorCountHint={colors.length === 0 && chosenCombination(choices).source === RANDOM_COLORS ? 4 : undefined} calming={calming}
+            allowsWhite={choices.white_flash} onAllowWhite={() => onChange({ white_flash: true })} />
+        ) : (
+          <MusicStyleSettings choices={choices} onChange={onChange} />
+        )}
+        {!usesRules && style === 'pulse' && (
+          <BeatCountChoice label="Flash every" hint={HINTS.flashEvery} value={choices.beats_per_flash} onChange={beats_per_flash => onChange({ beats_per_flash })} />
+        )}
+        <div className="flex flex-wrap gap-4">
+          <Slider label="Strength" hint={HINTS.strength} value={choices.strength} onChange={strength => onChange({ strength })} />
+          {usesSmoothness && (
+            <SmoothnessSlider value={choices.smoothness} onChange={smoothness => onChange({ smoothness, flash_shape: null })} />
+          )}
+        </div>
+        {(usesRules || style === 'pulse') && (
+          <div className="flex items-center gap-1.5">
+            <label className="flex items-center gap-2 text-sm text-zinc-300">
+              <input type="checkbox" checked={choices.white_flash} onChange={event => onChange({ white_flash: event.target.checked })} />
+              White flash on beats
+            </label>
+            <Hint about="White flash on beats" hint={HINTS.whiteFlash} />
+          </div>
+        )}
+      </Step>
+
+      {changesColors && (
+        <Step title="How the colors move">
+          {hasOneColor
+            ? <p className="text-xs text-zinc-500">You chose only one color, so the colors cannot move.</p>
+            : <ColorChange choices={choices} onChange={onChange} />}
+        </Step>
+      )}
+
+      <ReactFineTune choices={choices} onChange={onChange} onLightSides={onLightSides} />
     </MusicSection>
   );
 }

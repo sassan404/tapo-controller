@@ -311,8 +311,7 @@ export function RuleEditor({ rules, onChange, colorChoices, colorCountHint, calm
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-medium text-zinc-300">My rules</h3>
+      <div className="flex justify-end">
         <button type="button" disabled={atLimit} onClick={() => onChange([...rules, defaultLightRule()])}
           className="px-3 py-1.5 text-xs rounded-lg bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700 disabled:opacity-40">
           Add rule

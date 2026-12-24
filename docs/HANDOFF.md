@@ -19,7 +19,7 @@ Update or delete this file when it no longer matches the code. The code is right
    npm run build:frontend
    ```
 
-   All four checks pass with no warnings, and there are 479 Rust tests. There are no frontend tests.
+   All four checks pass with no warnings, and there are 480 Rust tests. There are no frontend tests.
    A lower test count only follows removed tests.
 
 ## State
@@ -121,6 +121,15 @@ Update or delete this file when it no longer matches the code. The code is right
     beat if strong ones repeat there. Otherwise the lights follow each strong beat as it is heard. The tempo never changes.
     The limits (`AUTOMATIC_LINE`) were set with generated drums, so real songs may need others.
   - What changes the lights and not the detection is in React: **Go dark when the music stops** and `SideLights.tsx`.
+- **React in steps**, at the user's request: pick a pattern (`STYLE_GROUPS`), adjust it, how the colors move
+  (`COLOR_CHANGES`), then closed groups in `ReactFineTune.tsx`. Detect and React share `FineTuneGroup.tsx`.
+  **Not yet tried in the app**. Names in older notes here: *Color change* is now **How the colors move**, *Extras* are gone,
+  and **Tint beats to the note** is **Brighten the note's color** (Show keeps the old name, as it really tints there).
+  - The backend still has all seven color reactions. `notes_as_light` is no longer offered, as it looked like
+    `notes_from_colors`, but older looks keep it and show as **With the notes**.
+  - A smooth sparkle no longer ends before the next hit (`sparkle_interval`), as fast hi-hats made Sharp and Smooth
+    the same. Looks without the value keep the old fade. The flash limiter is unchanged and still last.
+  - **Light each side** turns the pattern into My rules first, but never replaces rules that the user has.
 - **Nine additions to Detect**, in code and tests with generated sound only:
   - `loudness_changes.rs` finds pauses, sudden loud moments and the energy; `stereo.rs` measures the left and right
     channel, which `sound_input.rs` passes beside the mono sound; `tempo_help.rs` applies half, double and the tapped

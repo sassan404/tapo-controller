@@ -540,7 +540,7 @@ pub fn rules_from_style(settings: &MusicSettings) -> RulesFromStyle {
                 });
             }
             ColorReaction::FollowMood => {
-                message = Some("Follow mood is not carried over to rules".to_string());
+                message = Some("Colors that move with the mood are not carried over to rules".to_string());
             }
             ColorReaction::Off => {}
         }

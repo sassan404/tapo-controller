@@ -66,7 +66,7 @@ export const HOW_TO_USE: Record<DetectGroup, string> = {
   beats: 'Pick Pulse, Wave or Ripple, or a rule for Beat or Bar start.',
   drums: 'Pick Sparkle or Drums, or add a rule for a drum or a hit in My rules.',
   range: 'Add a rule for My range or My range hit in My rules.',
-  notes: 'Pick a color change that follows notes, or add a rule for Note in My rules.',
+  notes: 'Let the colors move with the notes, or add a rule for Note in My rules.',
   song: 'Add a rule for Build-up, Break, Drop or Sudden loud moment in My rules.',
 };
 

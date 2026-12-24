@@ -532,6 +532,6 @@ mod tests {
         follow_mood.color_reaction = ColorReaction::FollowMood;
         let converted = rules_from_style(follow_mood);
         assert_eq!(converted.rules.len(), 1, "only the style rule remains");
-        assert_eq!(converted.message.as_deref(), Some("Follow mood is not carried over to rules"));
+        assert_eq!(converted.message.as_deref(), Some("Colors that move with the mood are not carried over to rules"));
     }
 }

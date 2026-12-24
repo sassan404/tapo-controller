@@ -22,15 +22,25 @@ export const STYLE_DESCRIPTIONS = {
   drums: 'Bass, middle and high hits have their own parts.',
 };
 
-export const COLOR_REACTION_LABELS = {
-  next_color_on_beat: 'Next color on the beat',
-  follow_tone: 'Follow the tone',
-  follow_loudness: 'Follow the loudness',
-  notes_as_light: 'Notes as light',
-  notes_from_colors: 'Notes from my colours',
-  follow_mood: 'Follow mood',
-  off: 'Off',
+/** The styles by what they follow, in the order they are shown. */
+export const STYLE_GROUPS: Record<string, MusicStyle[]> = {
+  'On the beat': ['pulse', 'wave', 'ripple'],
+  'With the sound': ['level', 'spectrum', 'trail', 'flow'],
+  'On drum hits': ['drums', 'sparkle'],
 };
+
+const COLOR_REACTIONS = [
+  'next_color_on_beat', 'follow_tone', 'follow_loudness', 'notes_as_light', 'notes_from_colors', 'follow_mood', 'off',
+] as const;
+
+/** What can move the colors. A choice starts with its first reaction, and older looks may have another of them. */
+export const COLOR_CHANGES: { label: string; reactions: ColorReaction[] }[] = [
+  { label: 'On the beat', reactions: ['next_color_on_beat'] },
+  { label: 'With the sound', reactions: ['follow_tone', 'follow_loudness'] },
+  { label: 'With the notes', reactions: ['notes_from_colors', 'notes_as_light'] },
+  { label: 'With the mood', reactions: ['follow_mood'] },
+  { label: 'Stay', reactions: ['off'] },
+];
 
 export const BEAT_SOUND_LABELS = { all: 'All', bass: 'Bass', middle: 'Middle', high: 'High' };
 
@@ -49,7 +59,8 @@ export const RULE_EFFECT_LABELS = {
   fill: 'Fill', glow: 'Glow', trail: 'Trail', drift: 'Drift', follow_color: 'Follow color', spectrum: 'Spectrum',
 };
 
-export type ColorReaction = keyof typeof COLOR_REACTION_LABELS;
+export type MusicStyle = keyof typeof STYLE_LABELS;
+export type ColorReaction = typeof COLOR_REACTIONS[number];
 export type BeatSounds = keyof typeof BEAT_SOUND_LABELS;
 export type BeatsPerColor = 1 | 2 | 4;
 export type BeatsPerFlash = 1 | 2 | 4;
@@ -271,7 +282,7 @@ export interface MusicChoices {
   sourceKind: SoundSource['kind'];
   /** Empty for the default microphone. */
   microphoneId: string;
-  style: keyof typeof STYLE_LABELS;
+  style: MusicStyle;
   /** At least one. The app hears only the colors of the chosen one. */
   combinations: ColorCombination[];
   combination_id: string;
@@ -361,9 +372,7 @@ const DEFAULT_CHOICES: MusicChoices = {
 };
 
 function correctedReaction(reaction: unknown): ColorReaction {
-  return typeof reaction === 'string' && Object.prototype.hasOwnProperty.call(COLOR_REACTION_LABELS, reaction)
-    ? reaction as ColorReaction
-    : 'next_color_on_beat';
+  return COLOR_REACTIONS.find(known => known === reaction) ?? 'next_color_on_beat';
 }
 
 function correctedBeats(beats: unknown): BeatsPerColor {
@@ -524,6 +533,27 @@ export function correctedLightRule(value: unknown): LightRule {
     flash_shape: correctedFlashShape(fields.flash_shape),
     automatic_fade: fields.automatic_fade === true,
   };
+}
+
+/** Each side of the sound fills its half of the strip, from the middle outwards. */
+const SIDE_RULES: LightRule[] = [
+  { ...defaultLightRule(), sound: 'left', effect: 'fill', area: { from_percent: 0, to_percent: 50, mirrored: false }, start: 'end' },
+  { ...defaultLightRule(), sound: 'right', effect: 'fill', area: { from_percent: 50, to_percent: 100, mirrored: false }, start: 'start' },
+].map(correctedLightRule);
+
+/** The rules for the sides that no rule lights yet. */
+export function missingSideRules(rules: LightRule[]): LightRule[] {
+  return SIDE_RULES.filter(side => !rules.some(rule => rule.enabled && rule.sound === side.sound));
+}
+
+export function hasSideRules({ rules, use_rules }: MusicChoices): boolean {
+  return use_rules && missingSideRules(rules).length === 0;
+}
+
+/** Leaves out the added side rules, and keeps the ones that were changed since. */
+export function withoutSideRules(rules: LightRule[]): LightRule[] {
+  const added = SIDE_RULES.map(side => JSON.stringify(side));
+  return rules.filter(rule => !added.includes(JSON.stringify(correctedLightRule(rule))));
 }
 
 export function correctedRules(rules: unknown): LightRule[] {

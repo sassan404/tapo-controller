@@ -1,10 +1,10 @@
-import { ReactNode, useId, useState } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { useState } from 'react';
 import { Hint } from '../components/Hint';
 import { ViewLogsLink } from '../components/ViewLogsLink';
 import { BeatGraph, GRAPH_LABELS, GraphKind } from './BeatGraph';
 import { DETECT_GROUPS, DetectGroup, groupDefaults, groupSummary, HOW_TO_USE, isGroupChanged, isGroupUsed } from './detectGroups';
 import { detectDefaults, DETECT_PRESETS, isChosen, withPreset } from './detectPresets';
+import { FineTuneGroup, useOpenGroup } from './FineTuneGroup';
 import { Choice, labelClassName, MusicSection, RowLabel, rowClassName, Slider } from './MusicStyleSettings';
 import {
   BEAT_SOUND_LABELS, BeatLine, DEFAULT_BEAT_LINE, DetectSettings, Drum, DRUM_LABELS, MusicChoices, NOTE_NAMES,
@@ -19,7 +19,6 @@ const DRUMS = Object.keys(DRUM_LABELS) as Drum[];
 const HITS: HeardMoment[] = ['bass', 'middle', 'high'];
 const GROUPS = Object.keys(DETECT_GROUPS) as DetectGroup[];
 const DRUM_GRAPHS: GraphKind[] = ['kick', 'snare', 'hi_hat', 'bass', 'middle', 'high'];
-const OPEN_GROUP_KEY = 'detect-open-group';
 
 /** Chooses which notes count, and shows how strongly each one sounds now. */
 function NotePicker({ notes, onChange }: { notes: boolean[]; onChange: (notes: boolean[]) => void }) {
@@ -41,52 +40,6 @@ function NotePicker({ notes, onChange }: { notes: boolean[]; onChange: (notes: b
   );
 }
 
-/** One line that says what a group is set to, and opens its settings. */
-function GroupRow({ group, choices, isOpen, onToggle, onReset, children }: {
-  group: DetectGroup;
-  choices: MusicChoices;
-  isOpen: boolean;
-  onToggle: () => void;
-  onReset: () => void;
-  children: ReactNode;
-}) {
-  const contentId = useId();
-  const isUsed = isGroupUsed(choices, group);
-  return (
-    <div className="rounded-lg bg-zinc-900">
-      <h4>
-        <button type="button" aria-expanded={isOpen} aria-controls={isOpen ? contentId : undefined} onClick={onToggle}
-          className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-zinc-800/60 transition-colors">
-          <ChevronRight size={14} aria-hidden="true" className={`shrink-0 text-zinc-500 transition-transform ${isOpen ? 'rotate-90' : ''}`} />
-          <span className={isUsed ? 'text-zinc-200' : 'text-zinc-400'}>{DETECT_GROUPS[group]}</span>
-          {isGroupChanged(choices, group) && (
-            <span title="Changed by you" className="h-1.5 w-1.5 shrink-0 rounded-full bg-violet-400"><span className="sr-only">Changed by you</span></span>
-          )}
-          {isUsed && <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">Used now</span>}
-          <span className="ml-auto text-xs text-zinc-500">{groupSummary(choices, group)}</span>
-        </button>
-      </h4>
-      {isOpen && (
-        <div id={contentId} className="space-y-4 px-3 pb-3 pt-1">
-          {!isUsed && <p className="text-xs text-zinc-500">This does not change your lights now. {HOW_TO_USE[group]}</p>}
-          {children}
-          <div className="flex justify-end">
-            <button type="button" disabled={isChosen(choices, groupDefaults(choices, group))} onClick={onReset}
-              className="px-3 py-1.5 text-xs rounded-lg text-zinc-300 hover:bg-zinc-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
-              Reset {DETECT_GROUPS[group]}
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function savedOpenGroup(): DetectGroup | null {
-  const saved = localStorage.getItem(OPEN_GROUP_KEY);
-  return GROUPS.find(group => group === saved) ?? null;
-}
-
 /** What the app finds in the music. New ways to detect or classify the sound belong in one of its groups. */
 export function DetectSection({ choices, onChange }: {
   choices: MusicChoices;
@@ -95,15 +48,9 @@ export function DetectSection({ choices, onChange }: {
   const { beat_line: beatLine, detect } = choices;
   const setBeatLine = (changed: Partial<BeatLine>) => onChange({ beat_line: { ...(beatLine ?? DEFAULT_BEAT_LINE), ...changed } });
   const setDetect = (changed: Partial<DetectSettings>) => onChange({ detect: { ...detect, ...changed } });
-  const [openGroup, setOpenGroup] = useState(savedOpenGroup);
+  const { openGroup, toggleGroup } = useOpenGroup('detect-open-group', GROUPS);
   const [drumGraph, setDrumGraph] = useState<GraphKind>('kick');
   const [error, setError] = useState('');
-
-  const toggleGroup = (group: DetectGroup) => {
-    const opened = openGroup === group ? null : group;
-    setOpenGroup(opened);
-    localStorage.setItem(OPEN_GROUP_KEY, opened ?? '');
-  };
 
   // The graph shows the sound of the open group
   const graph: GraphKind = openGroup === 'drums' ? drumGraph : openGroup === 'range' ? 'own' : 'beat';
@@ -286,10 +233,13 @@ export function DetectSection({ choices, onChange }: {
       <div className="space-y-1.5">
         <p className="text-sm text-zinc-400">Fine-tune</p>
         {GROUPS.map(group => (
-          <GroupRow key={group} group={group} choices={choices} isOpen={openGroup === group} onToggle={() => toggleGroup(group)}
-            onReset={() => onChange(groupDefaults(choices, group))}>
+          <FineTuneGroup key={group} title={DETECT_GROUPS[group]} summary={groupSummary(choices, group)}
+            isChanged={isGroupChanged(choices, group)} isUsed={isGroupUsed(choices, group)}
+            unusedNote={`This does not change your lights now. ${HOW_TO_USE[group]}`}
+            isOpen={openGroup === group} onToggle={() => toggleGroup(group)}
+            canReset={!isChosen(choices, groupDefaults(choices, group))} onReset={() => onChange(groupDefaults(choices, group))}>
             {groupSettings(group)}
-          </GroupRow>
+          </FineTuneGroup>
         ))}
       </div>
     </MusicSection>
