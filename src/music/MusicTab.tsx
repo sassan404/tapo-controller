@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { invoke } from '../invoke';
 import type { Scene } from '../useSceneLibrary';
+import { chosenCombination } from './colorCombinations';
 import { ColorsSection } from './ColorsSection';
 import { ColorSet, CUSTOM_COLORS, RANDOM_COLORS, STRIP_COLORS } from './colorSets';
 import { DetectSection } from './DetectSection';
@@ -49,7 +50,8 @@ export function MusicTab({ ip, savedScenes, scenes }: {
 
   const musicPlays = live.activity === 'music';
   const chosenSet = colorSets.find(set => set.key === choices.colors);
-  const chosenColors = choices.colors === CUSTOM_COLORS ? choices.custom_colors : chosenSet?.colors ?? [];
+  const myColors = chosenCombination(choices).colors;
+  const chosenColors = choices.colors === CUSTOM_COLORS ? myColors : chosenSet?.colors ?? [];
   const ruleColorChoices = choices.colors === RANDOM_COLORS ? [] : chosenColors;
   // The app picks these colors itself, so the keys cannot show them
   const usesUnknownColors = choices.colors === RANDOM_COLORS || choices.colors === STRIP_COLORS.key;
@@ -125,7 +127,7 @@ export function MusicTab({ ip, savedScenes, scenes }: {
         onChange={choose} onMyRules={chooseMyRules} />
 
       <MusicSection title="Play along" explanation="Play your own lights over the music.">
-        <Instrument ip={ip} isActive={musicPlays} colors={chosenColors.length > 0 && !usesUnknownColors ? chosenColors : choices.custom_colors}
+        <Instrument ip={ip} isActive={musicPlays} colors={chosenColors.length > 0 && !usesUnknownColors ? chosenColors : myColors}
           note={`${usesUnknownColors ? 'The keys play My colors. ' : ''}A color shows over the music while you hold it and then fades.`} />
       </MusicSection>
     </>

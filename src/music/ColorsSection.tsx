@@ -1,5 +1,5 @@
-import { ColorPaletteEditor } from './ColorPaletteEditor';
 import { ColorSet, CUSTOM_COLORS, RANDOM_COLORS } from './colorSets';
+import { CombinationPicker } from './CombinationPicker';
 import { Choice, MusicSection, RowLabel, rowClassName } from './MusicStyleSettings';
 import type { MusicChoices } from './musicChoices';
 import { HINTS } from './musicHints';
@@ -24,8 +24,7 @@ export function ColorsSection({ choices, colorSets, onChange, onRandom }: {
             <Choice label="Random" pressed={choices.colors === RANDOM_COLORS} onClick={onRandom} />
           </div>
           {choices.colors === CUSTOM_COLORS && (
-            <ColorPaletteEditor colors={choices.custom_colors}
-              onChange={custom_colors => onChange({ colors: CUSTOM_COLORS, custom_colors })} />
+            <CombinationPicker choice={{ combinations: choices.combinations, combination_id: choices.combination_id }} onChange={onChange} />
           )}
           <div className="space-y-1">
             <span className="block text-xs text-zinc-500">Or use a preset</span>

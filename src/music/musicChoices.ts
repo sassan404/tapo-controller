@@ -1,6 +1,8 @@
 import type { SegmentColor } from '../segmentAnimation';
 import { correctedTouch, DEFAULT_TOUCH, LightTouch } from './lightTouch';
-import { correctedPaletteColors, DEFAULT_PALETTE_COLORS } from './paletteColors';
+import { chosenCombination, ColorCombination, correctedCombinations, withColorsOfLook } from './colorCombinations';
+import { CUSTOM_COLORS } from './colorSets';
+import { correctedPaletteColors } from './paletteColors';
 import type { SoundSource } from './SoundMeter';
 
 export const STYLE_LABELS = {
@@ -271,7 +273,9 @@ export interface MusicChoices {
   microphoneId: string;
   style: keyof typeof STYLE_LABELS;
   colors: string;
-  custom_colors: SegmentColor[];
+  /** The palettes under My colors, at least one. The app hears only the colors of the chosen one. */
+  combinations: ColorCombination[];
+  combination_id: string;
   /** 0 to 100. */
   sensitivity: number;
   strength: number;
@@ -350,7 +354,7 @@ export interface MusicLook {
 const CHOICES_KEY = 'music-choices';
 const DEFAULT_CHOICES: MusicChoices = {
   sourceKind: 'this_computer', microphoneId: '', style: 'pulse', colors: 'custom',
-  custom_colors: DEFAULT_PALETTE_COLORS.map(color => ({ ...color })),
+  ...correctedCombinations(undefined, undefined, undefined),
   sensitivity: 50, strength: 70,
   color_reaction: 'next_color_on_beat', beats_per_color: 1, color_amount: 70,
   beat_line: null, flash_shape: null, smoothness: 0, beats_per_flash: 1,
@@ -571,7 +575,7 @@ export function loadChoices(): MusicChoices {
       microphoneId: merged.microphoneId,
       style: merged.style,
       colors: merged.colors,
-      custom_colors: correctedPaletteColors(merged.custom_colors),
+      ...correctedCombinations(stored.combinations, stored.combination_id, stored.custom_colors),
       sensitivity: merged.sensitivity,
       strength: merged.strength,
       color_reaction: correctedReaction(merged.color_reaction),
@@ -611,14 +615,14 @@ export function soundSource({ sourceKind, microphoneId }: MusicChoices): SoundSo
 }
 
 export function musicSettings({
-  style, colors, custom_colors, sensitivity, strength, color_reaction, beats_per_color, color_amount,
+  style, colors, combinations, combination_id, sensitivity, strength, color_reaction, beats_per_color, color_amount,
   beat_line, flash_shape, smoothness, beats_per_flash, wave_start, wave_speed, ripple_tail, trail_sounds,
   sparkle_count, hit_threshold, spectrum_bands, detect, drum_beats, white_flash, note_tint, strict_colors, touch, rules, use_rules,
 }: MusicChoices): MusicSettings {
   return {
     style,
     colors,
-    custom_colors: correctedPaletteColors(custom_colors),
+    custom_colors: correctedPaletteColors(chosenCombination({ combinations, combination_id }).colors),
     sensitivity: sensitivity / 100,
     strength: strength / 100,
     color_reaction,
@@ -651,16 +655,17 @@ export function styleLabel(settings: Pick<MusicSettings, 'style' | 'rules'>): st
 }
 
 /** The choices with this look, which keep what the app listens to. */
-export function withLook(choices: MusicChoices, { settings }: MusicLook): MusicChoices {
+export function withLook(choices: MusicChoices, { name, settings }: MusicLook): MusicChoices {
   const lookRules = settings.rules === null || settings.rules === undefined ? null : correctedRules(settings.rules);
   const use_rules = lookRules !== null;
   return {
     ...choices,
     style: settings.style,
     colors: settings.colors,
-    custom_colors: Array.isArray(settings.custom_colors) && settings.custom_colors.length > 0
-      ? correctedPaletteColors(settings.custom_colors)
-      : choices.custom_colors,
+    // Colors that the look does not play with are left out, as they would only fill the list
+    ...(settings.colors === CUSTOM_COLORS && Array.isArray(settings.custom_colors) && settings.custom_colors.length > 0
+      ? withColorsOfLook(choices, name, correctedPaletteColors(settings.custom_colors))
+      : {}),
     sensitivity: Math.round(settings.sensitivity * 100),
     strength: Math.round(settings.strength * 100),
     color_reaction: correctedReaction(settings.color_reaction),
