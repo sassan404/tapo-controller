@@ -89,17 +89,10 @@ export const HINTS = {
 
   // Colors
   colors: {
-    text: 'Which colors the music plays with.',
+    text: 'Which colors the music plays with. Only these show. Keep several combinations and click one to play it, also while music plays. Each uses your own colors or ready-made ones.',
     options: {
-      'My colors': 'the ones you pick, up to 8 in each combination. Keep several combinations and click one to play it, also while music plays.',
+      'My colors': 'the ones you pick, up to 8.',
       'Ready-made': 'colors from a list. Random lets the app pick colors that suit each other. The others are the colors of a scene, or of what was on the strip.',
-    },
-  },
-  onlyMyColors: {
-    text: 'Whether other colors than the chosen ones may appear.',
-    options: {
-      On: 'only the place and the brightness of your colors change.',
-      Off: 'colors may blend into each other on the way, which looks softer.',
     },
   },
 
@@ -126,12 +119,12 @@ export const HINTS = {
     options: {
       'White flash on beats': 'the peak of a beat is white. It works with Pulse and with beat flashes in My rules.',
       'Go dark when the music stops': 'the lights go out in a silence, and come back at the first sound.',
-      'Tint beats to the note': 'the colors move towards the color of the note that plays. With Only my colors on, the closest color stays bright and the others dim instead.',
+      'Tint beats to the note': 'the color closest to the note that plays stays bright, and the others dim.',
     },
   },
   echo: { text: 'How long the earlier color stays after a change, from 0.4 to 4 seconds. Low: the change is clear. High: old and new colors overlap for longer.' },
   vividness: { text: 'How strong the colors are. In the middle they are as you picked them. Lower makes them paler, higher makes them stronger. White stays white.' },
-  tremble: { text: 'A small, steady shiver that runs along the strip. Low: barely visible. High: clearly moving. It changes the shade of the colors, or only their brightness with Only my colors on.' },
+  tremble: { text: 'A small, steady shiver that runs along the strip. Low: barely visible. High: clearly moving. It changes the shade of the colors, or in Music only their brightness, so that no other colors appear.' },
   trembleSpeed: { text: 'How often the shiver repeats each second. Low: a slow wave. High: a nervous flutter. It does nothing while Tremble is off.' },
 
   // Settings of single styles

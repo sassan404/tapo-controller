@@ -1,5 +1,6 @@
 import { ViewLogsLink } from '../components/ViewLogsLink';
 import type { SegmentColor } from '../segmentAnimation';
+import { chosenCombination } from './colorCombinations';
 import { RANDOM_COLORS } from './colorSets';
 import {
   BeatCountChoice, Choice, labelClassName, MusicSection, MusicStyleSettings, RowLabel, rowClassName, Slider, SmoothnessSlider, StyleChoice,
@@ -11,11 +12,11 @@ import { SideLights } from './SideLights';
 import { TouchControls } from './TouchControls';
 
 /** What the beat and note extras do now. */
-function extrasWording({ strict_colors, white_flash, note_tint, use_rules, style }: MusicChoices) {
+function extrasWording({ white_flash, note_tint, use_rules, style }: MusicChoices) {
   const sentences = [
     white_flash && (use_rules ? 'Flash rules on the beat turn white, and rules may use White.'
       : style === 'pulse' ? 'Each beat flashes white first.' : 'White flashes show only with the Pulse style.'),
-    note_tint && (strict_colors ? 'The color closest to the note stays bright and the others dim.' : 'The colors move towards the color of the note.'),
+    note_tint && 'The color closest to the note stays bright and the others dim.',
   ];
   return sentences.filter(Boolean).join(' ');
 }
@@ -63,9 +64,8 @@ export function ReactSection({ choices, colors, hasOneColor, calming, rulesMessa
 
       {usesRules ? (
         <RuleEditor rules={choices.rules} onChange={rules => onChange({ rules })}
-          colorChoices={colors} colorCountHint={choices.colors === RANDOM_COLORS ? 4 : undefined} calming={calming}
-          strictColors={choices.strict_colors} allowsWhite={!choices.strict_colors || choices.white_flash}
-          onTurnOffStrictColors={() => onChange({ strict_colors: false })} />
+          colorChoices={colors} colorCountHint={chosenCombination(choices).source === RANDOM_COLORS ? 4 : undefined} calming={calming}
+          allowsWhite={choices.white_flash} onAllowWhite={() => onChange({ white_flash: true })} />
       ) : (
         <MusicStyleSettings choices={choices} onChange={onChange} />
       )}
@@ -123,7 +123,7 @@ export function ReactSection({ choices, colors, hasOneColor, calming, rulesMessa
       <SideLights choices={choices} onChange={onChange} />
 
       <TouchControls touch={choices.touch} onChange={touch => onChange({ touch })}
-        trembleNote={choices.strict_colors ? 'brightness only, to keep your colors' : undefined} />
+        trembleNote="brightness only, to keep your colors" />
     </MusicSection>
   );
 }

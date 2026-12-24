@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { invoke } from '../invoke';
 import type { Scene } from '../useSceneLibrary';
-import { chosenCombination } from './colorCombinations';
+import { chosenCombination, withChanged, withSource } from './colorCombinations';
 import { ColorsSection } from './ColorsSection';
-import { ColorSet, CUSTOM_COLORS, RANDOM_COLORS, STRIP_COLORS } from './colorSets';
+import { ColorSet, CUSTOM_COLORS, RANDOM_COLORS, RANDOM_SET, STRIP_COLORS } from './colorSets';
 import { DetectSection } from './DetectSection';
 import { Instrument } from './Instrument';
 import { ListenSection, Microphone } from './ListenSection';
@@ -23,12 +23,14 @@ export function MusicTab({ ip, savedScenes, scenes }: {
   const live = useLiveOutput(ip);
   const [choices, setChoices] = useState(loadChoices);
   const [builtInSets, setBuiltInSets] = useState<ColorSet[] | null>(null);
+  const chosen = chosenCombination(choices);
+  const usedSources = choices.combinations.map(({ source }) => source).join('\n');
   const colorSets = useMemo<ColorSet[]>(() => {
     if (!builtInSets || !savedScenes) return [];
     const sets = [...builtInSets, STRIP_COLORS, ...savedScenes];
-    const chosenScene = scenes.find(scene => scene.key === choices.colors);
-    return chosenScene && !sets.some(set => set.key === chosenScene.key) ? [...sets, chosenScene] : sets;
-  }, [builtInSets, savedScenes, scenes, choices.colors]);
+    const usedScenes = scenes.filter(scene => usedSources.split('\n').includes(scene.key) && !sets.some(set => set.key === scene.key));
+    return [...sets, ...usedScenes];
+  }, [builtInSets, savedScenes, scenes, usedSources]);
   const [microphones, setMicrophones] = useState<Microphone[]>([]);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
@@ -42,19 +44,18 @@ export function MusicTab({ ip, savedScenes, scenes }: {
 
   // A saved scene that was chosen and then deleted gives way to Disco
   useEffect(() => {
-    const isPreset = choices.colors !== CUSTOM_COLORS && choices.colors !== RANDOM_COLORS;
-    if (colorSets.length > 0 && scenes.length > 0 && isPreset && !colorSets.some(set => set.key === choices.colors)) {
-      choose({ colors: (colorSets.find(set => set.key === 'disco') ?? colorSets[0]).key });
+    const isPreset = chosen.source !== CUSTOM_COLORS && chosen.source !== RANDOM_COLORS;
+    if (colorSets.length > 0 && scenes.length > 0 && isPreset && !colorSets.some(set => set.key === chosen.source)) {
+      choose(withChanged(choices, { source: (colorSets.find(set => set.key === 'disco') ?? colorSets[0]).key }));
     }
-  }, [colorSets, scenes]);
+  }, [colorSets, scenes, chosen.source]);
 
   const musicPlays = live.activity === 'music';
-  const chosenSet = colorSets.find(set => set.key === choices.colors);
-  const myColors = chosenCombination(choices).colors;
-  const chosenColors = choices.colors === CUSTOM_COLORS ? myColors : chosenSet?.colors ?? [];
-  const ruleColorChoices = choices.colors === RANDOM_COLORS ? [] : chosenColors;
+  const chosenSet = colorSets.find(set => set.key === chosen.source);
+  const chosenColors = chosen.source === CUSTOM_COLORS ? chosen.colors : chosenSet?.colors ?? [];
+  const ruleColorChoices = chosen.source === RANDOM_COLORS ? [] : chosenColors;
   // The app picks these colors itself, so the keys cannot show them
-  const usesUnknownColors = choices.colors === RANDOM_COLORS || choices.colors === STRIP_COLORS.key;
+  const usesUnknownColors = chosen.source === RANDOM_COLORS || chosen.source === STRIP_COLORS.key;
   const choose = (changed: Partial<MusicChoices>, command: 'update_music' | 'change_music_look' = 'update_music') => {
     const newChoices = { ...choices, ...changed };
     setChoices(newChoices);
@@ -64,6 +65,9 @@ export function MusicTab({ ip, savedScenes, scenes }: {
     if ('sourceKind' in changed || 'microphoneId' in changed) {
       invoke('change_music_source', { source: soundSource(newChoices) }).catch(report);
     } else {
+      // Another combination with Random gets colors of its own
+      const next = chosenCombination(newChoices);
+      if (next.id !== chosen.id && next.source === RANDOM_COLORS) command = 'change_music_look';
       invoke(command, { settings: musicSettings(newChoices) }).catch(report);
     }
   };
@@ -95,23 +99,11 @@ export function MusicTab({ ip, savedScenes, scenes }: {
       .catch(problem => setRulesError(String(problem)));
   };
 
-  const chooseRandom = () => {
-    if (choices.colors !== RANDOM_COLORS || !musicPlays) {
-      choose({ colors: RANDOM_COLORS });
-      return;
-    }
-    // Picking Random again while it plays picks fresh colors
-    const newChoices = { ...choices, colors: RANDOM_COLORS };
-    setChoices(newChoices);
-    rememberChoices(newChoices);
-    invoke('change_music_look', { settings: musicSettings(newChoices) }).catch(changeError => setError(String(changeError)));
-  };
-
   /** Picks another style and fresh colors, and keeps the sliders and what the app listens to. */
   const surprise = () => {
     const styles = (Object.keys(STYLE_LABELS) as MusicChoices['style'][]).filter(style => style !== choices.style);
     const pick = <Item,>(items: Item[]) => items[Math.floor(Math.random() * items.length)];
-    const picked = { style: pick(styles), colors: RANDOM_COLORS, use_rules: false };
+    const picked = { ...withSource(choices, RANDOM_SET.name, RANDOM_SET.key), style: pick(styles), use_rules: false };
     choose(picked, 'change_music_look');
     if (!musicPlays) start({ ...choices, ...picked });
   };
@@ -121,13 +113,13 @@ export function MusicTab({ ip, savedScenes, scenes }: {
       <ListenSection ip={ip} live={live} choices={choices} microphones={microphones} starting={starting} error={error}
         onChange={choose} onStart={() => start(choices)} onSurprise={surprise} />
       <DetectSection choices={choices} onChange={choose} />
-      <ColorsSection choices={choices} colorSets={colorSets} musicPlays={musicPlays} onChange={choose} onRandom={chooseRandom} />
+      <ColorsSection choices={choices} colorSets={colorSets} musicPlays={musicPlays} onChange={choose} onNewRandom={() => choose({}, 'change_music_look')} />
       <ReactSection choices={choices} colors={ruleColorChoices} hasOneColor={!usesUnknownColors && chosenColors.length === 1}
         calming={live.held_back_share > 0.1} rulesMessage={rulesMessage} rulesError={rulesError}
         onChange={choose} onMyRules={chooseMyRules} />
 
       <MusicSection title="Play along" explanation="Play your own lights over the music.">
-        <Instrument ip={ip} isActive={musicPlays} colors={chosenColors.length > 0 && !usesUnknownColors ? chosenColors : myColors}
+        <Instrument ip={ip} isActive={musicPlays} colors={chosenColors.length > 0 && !usesUnknownColors ? chosenColors : chosen.colors}
           note={`${usesUnknownColors ? 'The keys play My colors. ' : ''}A color shows over the music while you hold it and then fades.`} />
       </MusicSection>
     </>

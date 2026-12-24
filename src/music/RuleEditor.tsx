@@ -42,7 +42,7 @@ function effectUsesColor(effect: RuleEffect): boolean {
   return effect !== 'next_color' && effect !== 'follow_color';
 }
 
-function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTest, colorChoices, colorCountHint, strictColors, allowsWhite, onTurnOffStrictColors }: {
+function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTest, colorChoices, colorCountHint, allowsWhite, onAllowWhite }: {
   rule: LightRule;
   index: number;
   total: number;
@@ -53,10 +53,10 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
   onTest: () => void;
   colorChoices: SegmentColor[];
   colorCountHint?: number;
-  strictColors: boolean;
   /** Whether the color White is shown, as with White flash on beats. */
   allowsWhite: boolean;
-  onTurnOffStrictColors: () => void;
+  /** Turns White flash on beats on. */
+  onAllowWhite: () => void;
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [customOpen, setCustomOpen] = useState(() => !AREA_PRESETS.some(preset => areaMatches(rule.area, preset.area)));
@@ -75,12 +75,11 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
   const usesAmount = rule.effect === 'follow_color';
   const hasSettings = usesColor || usesEveryBeats || usesStart || usesSpeed || usesTail || usesCount
     || usesFade || usesSmoothness || usesBands || usesAmount;
-  const strictNote = (
+  const whiteNote = (
     <p role="note" className="text-xs text-zinc-500">
-      {allowsWhite ? 'Colour of the note is' : 'White and Colour of the note are'} off while Only my colors is on, so no other colors appear.{' '}
-      <button type="button" onClick={onTurnOffStrictColors}
-        className="text-violet-400 underline hover:text-violet-300">
-        Turn Only my colors off
+      White needs White flash on beats, as only your chosen colors show otherwise.{' '}
+      <button type="button" onClick={onAllowWhite} className="text-violet-400 underline hover:text-violet-300">
+        Turn White flash on beats on
       </button>
     </p>
   );
@@ -172,8 +171,7 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
         </button>
       </div>
 
-      {!settingsOpen && strictColors && usesColor
-        && ((rule.color === 'white' && !allowsWhite) || rule.color === 'note_light') && strictNote}
+      {!settingsOpen && usesColor && rule.color === 'white' && !allowsWhite && whiteNote}
 
       {settingsOpen && (
         <div className="space-y-3 border-t border-zinc-800 pt-3">
@@ -184,8 +182,6 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
                 <Choice label="Own" pressed={rule.color === 'own'} onClick={() => setColor('own')} />
                 <Choice label="White" pressed={rule.color === 'white'} disabled={!allowsWhite}
                   onClick={() => setColor('white')} />
-                <Choice label="Colour of the note" pressed={rule.color === 'note_light'} disabled={strictColors}
-                  onClick={() => setColor('note_light')} />
                 {Array.from({ length: colorOptionCount }, (_, colorIndex) => (
                   <Choice key={colorIndex} label={`Color ${colorIndex + 1}`}
                     pressed={typeof rule.color === 'object' && rule.color.set_color === colorIndex}
@@ -199,7 +195,7 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
               </div>
             </div>
           )}
-          {strictColors && usesColor && strictNote}
+          {usesColor && !allowsWhite && whiteNote}
 
           <div className="flex flex-wrap gap-4">
             {usesColor && (
@@ -276,17 +272,17 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
 }
 
 /** The user's rules: when a sound plays, show an effect on part of the strip. */
-export function RuleEditor({ rules, onChange, colorChoices, colorCountHint, calming, strictColors, allowsWhite, onTurnOffStrictColors }: {
+export function RuleEditor({ rules, onChange, colorChoices, colorCountHint, calming, allowsWhite, onAllowWhite }: {
   rules: LightRule[];
   onChange: (rules: LightRule[]) => void;
   colorChoices: SegmentColor[];
   /** For Random colors, which are chosen only when the music starts. */
   colorCountHint?: number;
   calming: boolean;
-  strictColors: boolean;
   /** Whether the color White is shown, as with White flash on beats. */
   allowsWhite: boolean;
-  onTurnOffStrictColors: () => void;
+  /** Turns White flash on beats on. */
+  onAllowWhite: () => void;
 }) {
   const [testError, setTestError] = useState('');
   const atLimit = rules.length >= MAXIMUM_LIGHT_RULES;
@@ -331,9 +327,8 @@ export function RuleEditor({ rules, onChange, colorChoices, colorCountHint, calm
           <RuleRow key={index} rule={rule} index={index} total={rules.length}
             colorChoices={colorChoices}
             colorCountHint={colorCountHint}
-            strictColors={strictColors}
             allowsWhite={allowsWhite}
-            onTurnOffStrictColors={onTurnOffStrictColors}
+            onAllowWhite={onAllowWhite}
             onChange={updated => onChange(rules.map((item, position) => position === index ? updated : item))}
             onMove={direction => move(index, direction)}
             onCopy={() => copy(index)}

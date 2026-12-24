@@ -1,6 +1,7 @@
 import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { ChevronLeft, ExternalLink } from 'lucide-react';
+import { withSource } from '../music/colorCombinations';
 import { loadChoices, MusicChoices, rememberChoices, withLook } from '../music/musicChoices';
 import { useStripReading } from '../stripReading';
 import type { ColorChoices } from '../useColorChoices';
@@ -133,7 +134,10 @@ export function DeviceView({ ip, nickname, isVirtual, isOn, initialBrightness, t
                 <Gallery ip={ip} reading={reading} library={library}
                   onEditShow={() => openToolWithFocus('show')}
                   onEditLook={look => editMusic(withLook(loadChoices(), look))}
-                  onUseWithMusic={scene => editMusic({ ...loadChoices(), colors: scene.key })}
+                  onUseWithMusic={scene => {
+                    const choices = loadChoices();
+                    editMusic({ ...choices, ...withSource(choices, scene.name, scene.key) });
+                  }}
                   onPaint={paintScene} />
               )}
               {tab === 'studio' && (

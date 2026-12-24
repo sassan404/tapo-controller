@@ -51,9 +51,7 @@ export function isGroupUsed(choices: MusicChoices, group: DetectGroup): boolean 
   const { style, color_reaction: reaction, use_rules, note_tint } = choices;
   if (group === 'notes' && note_tint) return true;
   if (use_rules) {
-    return choices.rules.some(rule => rule.enabled
-      && (GROUP_SOUNDS[group].includes(rule.sound)
-        || (group === 'notes' && rule.color === 'note_light' && !choices.strict_colors && !['bass_note', 'chord'].includes(rule.sound))));
+    return choices.rules.some(rule => rule.enabled && GROUP_SOUNDS[group].includes(rule.sound));
   }
   switch (group) {
     case 'beats': return ['pulse', 'wave', 'ripple'].includes(style) || reaction === 'next_color_on_beat';

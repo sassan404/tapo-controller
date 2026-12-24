@@ -1,6 +1,6 @@
 import type { SegmentColor } from '../segmentAnimation';
 import { correctedTouch, DEFAULT_TOUCH, LightTouch } from './lightTouch';
-import { chosenCombination, ColorCombination, correctedCombinations, withColorsOfLook } from './colorCombinations';
+import { chosenCombination, ColorCombination, correctedCombinations, withColorsOfLook, withSource } from './colorCombinations';
 import { CUSTOM_COLORS } from './colorSets';
 import { correctedPaletteColors } from './paletteColors';
 import type { SoundSource } from './SoundMeter';
@@ -58,7 +58,7 @@ export type TrailSounds = 'volume' | 'bass' | 'middle' | 'high';
 export type SpectrumBands = 3 | 8 | 16;
 export type RuleSound = keyof typeof RULE_SOUND_LABELS;
 export type RuleEffect = keyof typeof RULE_EFFECT_LABELS;
-export type RuleColor = 'own' | 'white' | 'note_light' | { set_color: number };
+export type RuleColor = 'own' | 'white' | { set_color: number };
 
 /** The sounds of a rule in the groups of its list. */
 export const RULE_SOUND_GROUPS: Record<string, RuleSound[]> = {
@@ -272,8 +272,7 @@ export interface MusicChoices {
   /** Empty for the default microphone. */
   microphoneId: string;
   style: keyof typeof STYLE_LABELS;
-  colors: string;
-  /** The palettes under My colors, at least one. The app hears only the colors of the chosen one. */
+  /** At least one. The app hears only the colors of the chosen one. */
   combinations: ColorCombination[];
   combination_id: string;
   /** 0 to 100. */
@@ -301,8 +300,6 @@ export interface MusicChoices {
   drum_beats: boolean;
   white_flash: boolean;
   note_tint: boolean;
-  /** Keep the colors to the selected palette: only placement and brightness change. */
-  strict_colors: boolean;
   touch: LightTouch;
   rules: LightRule[];
   /** Remembered while a style plays, so that My rules can come back later. */
@@ -353,14 +350,14 @@ export interface MusicLook {
 
 const CHOICES_KEY = 'music-choices';
 const DEFAULT_CHOICES: MusicChoices = {
-  sourceKind: 'this_computer', microphoneId: '', style: 'pulse', colors: 'custom',
-  ...correctedCombinations(undefined, undefined, undefined),
+  sourceKind: 'this_computer', microphoneId: '', style: 'pulse',
+  ...correctedCombinations({}),
   sensitivity: 50, strength: 70,
   color_reaction: 'next_color_on_beat', beats_per_color: 1, color_amount: 70,
   beat_line: null, flash_shape: null, smoothness: 0, beats_per_flash: 1,
   wave_start: 'center', wave_speed: 25, ripple_tail: 12, trail_sounds: 'volume',
   sparkle_count: 4, hit_threshold: 3.0, spectrum_bands: 16, detect: DEFAULT_DETECT,
-  drum_beats: false, white_flash: false, note_tint: false, strict_colors: true, touch: DEFAULT_TOUCH, rules: [], use_rules: false,
+  drum_beats: false, white_flash: false, note_tint: false, touch: DEFAULT_TOUCH, rules: [], use_rules: false,
 };
 
 function correctedReaction(reaction: unknown): ColorReaction {
@@ -474,7 +471,8 @@ function correctedSmoothness(value: unknown): number | null {
 }
 
 function correctedRuleColor(color: unknown): RuleColor {
-  if (color === 'own' || color === 'white' || color === 'note_light') return color;
+  // The older note_light looks like own, as only the chosen colors show
+  if (color === 'own' || color === 'white') return color;
   if (typeof color === 'object' && color !== null && !Array.isArray(color)) {
     const index = (color as Record<string, unknown>).set_color;
     if (typeof index === 'number' && Number.isFinite(index)) {
@@ -574,8 +572,7 @@ export function loadChoices(): MusicChoices {
       sourceKind: merged.sourceKind,
       microphoneId: merged.microphoneId,
       style: merged.style,
-      colors: merged.colors,
-      ...correctedCombinations(stored.combinations, stored.combination_id, stored.custom_colors),
+      ...correctedCombinations(stored),
       sensitivity: merged.sensitivity,
       strength: merged.strength,
       color_reaction: correctedReaction(merged.color_reaction),
@@ -596,7 +593,6 @@ export function loadChoices(): MusicChoices {
       drum_beats: merged.drum_beats === true,
       white_flash: merged.white_flash === true,
       note_tint: merged.note_tint === true,
-      strict_colors: merged.strict_colors !== false,
       touch: correctedTouch(merged.touch),
       rules: correctedRules(merged.rules),
       use_rules: merged.use_rules === true,
@@ -615,14 +611,15 @@ export function soundSource({ sourceKind, microphoneId }: MusicChoices): SoundSo
 }
 
 export function musicSettings({
-  style, colors, combinations, combination_id, sensitivity, strength, color_reaction, beats_per_color, color_amount,
+  style, combinations, combination_id, sensitivity, strength, color_reaction, beats_per_color, color_amount,
   beat_line, flash_shape, smoothness, beats_per_flash, wave_start, wave_speed, ripple_tail, trail_sounds,
-  sparkle_count, hit_threshold, spectrum_bands, detect, drum_beats, white_flash, note_tint, strict_colors, touch, rules, use_rules,
+  sparkle_count, hit_threshold, spectrum_bands, detect, drum_beats, white_flash, note_tint, touch, rules, use_rules,
 }: MusicChoices): MusicSettings {
+  const chosen = chosenCombination({ combinations, combination_id });
   return {
     style,
-    colors,
-    custom_colors: correctedPaletteColors(chosenCombination({ combinations, combination_id }).colors),
+    colors: chosen.source,
+    custom_colors: correctedPaletteColors(chosen.colors),
     sensitivity: sensitivity / 100,
     strength: strength / 100,
     color_reaction,
@@ -643,7 +640,8 @@ export function musicSettings({
     drum_beats: drum_beats === true,
     white_flash: white_flash === true,
     note_tint: note_tint === true,
-    strict_colors: strict_colors !== false,
+    // Older looks could mix in other colors
+    strict_colors: true,
     touch: correctedTouch(touch),
     rules: use_rules ? correctedRules(rules) : null,
   };
@@ -661,11 +659,9 @@ export function withLook(choices: MusicChoices, { name, settings }: MusicLook): 
   return {
     ...choices,
     style: settings.style,
-    colors: settings.colors,
-    // Colors that the look does not play with are left out, as they would only fill the list
     ...(settings.colors === CUSTOM_COLORS && Array.isArray(settings.custom_colors) && settings.custom_colors.length > 0
       ? withColorsOfLook(choices, name, correctedPaletteColors(settings.custom_colors))
-      : {}),
+      : withSource(choices, name, settings.colors)),
     sensitivity: Math.round(settings.sensitivity * 100),
     strength: Math.round(settings.strength * 100),
     color_reaction: correctedReaction(settings.color_reaction),
@@ -686,7 +682,6 @@ export function withLook(choices: MusicChoices, { name, settings }: MusicLook): 
     drum_beats: settings.drum_beats === true,
     white_flash: settings.white_flash === true,
     note_tint: settings.note_tint === true,
-    strict_colors: settings.strict_colors === true,
     touch: correctedTouch(settings.touch),
     rules: use_rules ? lookRules : choices.rules,
     use_rules,

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '../invoke';
 import { LookButton, MenuCard, SavedCard } from '../components/LookCard';
+import { withSource } from './colorCombinations';
+import { RANDOM_SET } from './colorSets';
 import { loadChoices, MusicChoices, MusicLook, musicSettings, rememberChoices, soundSource, STYLE_LABELS, styleLabel, withLook } from './musicChoices';
 
 /** The music looks, and what starts them or changes the music that plays. */
@@ -42,7 +44,7 @@ export function useMusicLooks(ip: string, musicPlays: boolean) {
     surprise: () => {
       const pick = <Item,>(items: Item[]) => items[Math.floor(Math.random() * items.length)];
       const styles = (Object.keys(STYLE_LABELS) as MusicChoices['style'][]).filter(style => style !== choices.style);
-      return play({ ...choices, style: pick(styles), colors: 'random', use_rules: false });
+      return play({ ...choices, ...withSource(choices, RANDOM_SET.name, RANDOM_SET.key), style: pick(styles), use_rules: false });
     },
     isPlaying: (look: MusicLook) => musicPlays && JSON.stringify(withLook(choices, look)) === JSON.stringify(choices),
     /** Renames or deletes a look, and tells whether it worked. */

@@ -1,21 +1,48 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Copy, Plus, Trash2 } from 'lucide-react';
 import { ColorPaletteEditor } from './ColorPaletteEditor';
 import {
-  chosenCombination, CombinationChoice, combinationName, LONGEST_COMBINATION_NAME, MAXIMUM_COMBINATIONS,
+  chosenCombination, ColorCombination, CombinationChoice, combinationName, LONGEST_COMBINATION_NAME, MAXIMUM_COMBINATIONS,
   withChanged, withDuplicate, withNewCombination, withoutChosen,
 } from './colorCombinations';
+import { ColorSet, CUSTOM_COLORS, RANDOM_COLORS, RANDOM_SET } from './colorSets';
+import { Choice } from './MusicStyleSettings';
 import { paletteSwatchStyle } from './paletteColors';
+import { PresetSelect } from './PresetSelect';
 
 const smallButton = 'flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed';
 
+/** The colors of a combination, or the name of ready-made ones that are not known yet. */
+function CombinationColors({ combination, sets }: { combination: ColorCombination; sets: ColorSet[] }) {
+  const set = sets.find(({ key }) => key === combination.source);
+  const colors = combination.source === CUSTOM_COLORS ? combination.colors : set?.colors ?? [];
+  if (colors.length === 0) return <span className="block h-3 max-w-36 truncate text-[10px] leading-3 text-zinc-400">{set?.name}</span>;
+  return (
+    <span aria-hidden="true" className="flex h-3 min-w-20 rounded overflow-hidden">
+      {colors.map((color, index) => <span key={index} className="flex-1" style={paletteSwatchStyle(color)} />)}
+    </span>
+  );
+}
+
 /** The color combinations. The chosen one plays and can be edited. */
-export function CombinationPicker({ choice, onChange }: {
+export function CombinationPicker({ choice, colorSets, musicPlays, onChange, onNewRandom }: {
   choice: CombinationChoice;
+  /** The ready-made colors besides Random, empty until they have been listed. */
+  colorSets: ColorSet[];
+  musicPlays: boolean;
   onChange: (choice: CombinationChoice) => void;
+  onNewRandom: () => void;
 }) {
   const [removingId, setRemovingId] = useState('');
   const chosen = chosenCombination(choice);
+  const readyMade = [RANDOM_SET, ...colorSets];
+  const isReadyMade = chosen.source !== CUSTOM_COLORS;
+  /** By combination, so that Ready-made comes back to it after a look at My colors. */
+  const lastReadyMade = useRef<Record<string, string>>({});
+  const setSource = (source: string) => {
+    if (isReadyMade) lastReadyMade.current[chosen.id] = chosen.source;
+    onChange(withChanged(choice, { source }));
+  };
   const isFull = choice.combinations.length >= MAXIMUM_COMBINATIONS;
 
   return (
@@ -28,9 +55,7 @@ export function CombinationPicker({ choice, onChange }: {
               onClick={() => onChange({ ...choice, combination_id: combination.id })}
               className={`max-w-full px-2.5 py-2 space-y-1.5 text-left rounded-lg bg-zinc-800 transition-colors ${isChosen ? 'ring-2 ring-violet-500 text-white' : 'text-zinc-300 hover:bg-zinc-700'}`}>
               <span className="block max-w-36 truncate text-xs">{combinationName(combination)}</span>
-              <span aria-hidden="true" className="flex h-3 min-w-20 rounded overflow-hidden">
-                {combination.colors.map((color, index) => <span key={index} className="flex-1" style={paletteSwatchStyle(color)} />)}
-              </span>
+              <CombinationColors combination={combination} sets={readyMade} />
             </button>
           );
         })}
@@ -62,7 +87,22 @@ export function CombinationPicker({ choice, onChange }: {
               className="px-2.5 py-1.5 text-xs rounded-lg bg-red-600 text-white hover:bg-red-500">Delete</button>
           </div>
         )}
-        <ColorPaletteEditor key={chosen.id} colors={chosen.colors} onChange={colors => onChange(withChanged(choice, { colors }))} />
+        <div role="group" aria-label="Colors of the combination" className="flex flex-wrap gap-1">
+          <Choice label="My colors" pressed={!isReadyMade} onClick={() => { if (isReadyMade) setSource(CUSTOM_COLORS); }} />
+          <Choice label="Ready-made" pressed={isReadyMade}
+            onClick={() => { if (!isReadyMade) setSource(lastReadyMade.current[chosen.id] ?? RANDOM_COLORS); }} />
+        </div>
+        {isReadyMade ? (
+          <PresetSelect key={chosen.id} sets={readyMade} value={chosen.source} onChange={setSource} />
+        ) : (
+          <ColorPaletteEditor key={chosen.id} colors={chosen.colors} onChange={colors => onChange(withChanged(choice, { colors }))} />
+        )}
+        {chosen.source === RANDOM_COLORS && (
+          <div className="flex flex-wrap items-center gap-2">
+            {musicPlays && <Choice label="New random colors" pressed={false} onClick={onNewRandom} />}
+            <p className="text-xs text-zinc-500">The app picks colors that suit each other when the music starts.</p>
+          </div>
+        )}
       </div>
     </div>
   );
