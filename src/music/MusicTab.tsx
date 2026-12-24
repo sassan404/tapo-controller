@@ -11,7 +11,7 @@ import { ListenSection, Microphone } from './ListenSection';
 import { useLiveOutput } from './liveOutput';
 import { MusicSection } from './MusicStyleSettings';
 import {
-  correctedRules, LightRule, loadChoices, MAXIMUM_LIGHT_RULES, missingSideRules, MusicChoices, musicSettings, rememberChoices, soundSource, STYLE_LABELS,
+  correctedRules, LightRule, loadChoices, MAXIMUM_LIGHT_RULES, missingSideRules, MusicChoices, musicSettings, rememberChoices, soundSource, STYLE_LABELS, withStyle,
 } from './musicChoices';
 import { distinctLitColors } from './paletteColors';
 import { ReactSection } from './ReactSection';
@@ -129,7 +129,7 @@ export function MusicTab({ ip, savedScenes, savedScenesKnown, scenes }: {
   const surprise = () => {
     const styles = (Object.keys(STYLE_LABELS) as MusicChoices['style'][]).filter(style => style !== choices.style);
     const pick = <Item,>(items: Item[]) => items[Math.floor(Math.random() * items.length)];
-    const picked = { ...withSource(choices, RANDOM_SET.name, RANDOM_SET.key), style: pick(styles), use_rules: false };
+    const picked = { ...withSource(choices, RANDOM_SET.name, RANDOM_SET.key), ...withStyle(choices, pick(styles)), use_rules: false };
     choose(picked, 'change_music_look');
     if (!musicPlays) start({ ...choices, ...picked });
   };
@@ -143,7 +143,7 @@ export function MusicTab({ ip, savedScenes, savedScenesKnown, scenes }: {
         onChange={choose} onNewRandom={() => choose({}, 'update_music', true)} />
       <ReactSection choices={choices} colors={litColors} hasOneColor={litColors.length === 1}
         calming={live.held_back_share > 0.1} rulesMessage={rulesMessage} rulesError={rulesError}
-        onChange={choose} onStyle={style => { setRulesMessage(''); choose({ style, use_rules: false }); }}
+        onChange={choose} onStyle={style => { setRulesMessage(''); choose({ ...withStyle(choices, style), use_rules: false }); }}
         onMyRules={() => chooseMyRules()} onLightSides={() => chooseMyRules(true)} />
 
       <MusicSection title="Play along" explanation="Play your own lights over the music.">

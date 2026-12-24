@@ -7,19 +7,48 @@ import { RANDOM_COLORS } from './colorSets';
 import {
   BeatCountChoice, Choice, MusicSection, MusicStyleSettings, PatternCard, RowLabel, rowClassName, Slider, SmoothnessSlider,
 } from './MusicStyleSettings';
-import { COLOR_CHANGES, MusicChoices, MusicStyle, STYLE_DESCRIPTIONS, STYLE_GROUPS, STYLE_LABELS } from './musicChoices';
+import {
+  COLOR_CHANGES, MusicChoices, MusicStyle, settingsOfStyle, STYLE_DESCRIPTIONS, STYLE_GOOD_FOR, STYLE_GROUPS, STYLE_LABELS, styleDefaults, usesSmoothness,
+} from './musicChoices';
+import { isChosen } from './detectPresets';
+import { ResetButton } from './FineTuneGroup';
 import { HINTS } from './musicHints';
+import { PatternPreview } from './PatternPreview';
 import { ReactFineTune } from './ReactFineTune';
 import { RuleEditor } from './RuleEditor';
+import { HeardMoment, useNotHeard } from './SoundMeter';
 
 /** One step of React, in the order in which a user decides. */
-function Step({ title, children }: { title: string; children: ReactNode }) {
+function Step({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   const titleId = useId();
   return (
     <div role="group" aria-labelledby={titleId} className="space-y-3">
-      <h4 id={titleId} className="text-sm font-medium text-zinc-300">{title}</h4>
+      <div className="flex items-center justify-between gap-2">
+        <h4 id={titleId} className="text-sm font-medium text-zinc-300">{title}</h4>
+        {action}
+      </div>
       {children}
     </div>
+  );
+}
+
+/** The sounds without which a pattern stands still. The others follow any music. */
+const NEEDED_SOUNDS: Partial<Record<MusicStyle, { moments: HeardMoment[]; name: string }>> = {
+  pulse: { moments: ['beat'], name: 'beats' },
+  wave: { moments: ['beat'], name: 'beats' },
+  ripple: { moments: ['beat'], name: 'beats' },
+  drums: { moments: ['bass', 'middle', 'high'], name: 'drum hits' },
+  sparkle: { moments: ['high'], name: 'high hits' },
+};
+const MISSING_AFTER_MILLISECONDS = 8000;
+
+/** Says why a pattern stands still, when the music has nothing that it follows. */
+function MissingSound({ style, needed: { moments, name } }: { style: MusicStyle; needed: { moments: HeardMoment[]; name: string } }) {
+  const isMissing = useNotHeard(moments, MISSING_AFTER_MILLISECONDS);
+  return (
+    <p role="status" className={isMissing ? 'text-xs text-amber-400' : 'sr-only'}>
+      {isMissing && `No ${name} heard for a while, so ${STYLE_LABELS[style]} stands still. Move Reacts to, under Detect, to the right, or pick a pattern under With the sound.`}
+    </p>
   );
 }
 
@@ -81,11 +110,10 @@ export function ReactSection({ choices, colors, hasOneColor, calming, rulesMessa
   onMyRules: () => void;
   onLightSides: () => void;
 }) {
-  const { style, use_rules: usesRules, color_reaction: reaction } = choices;
+  const { style, use_rules: usesRules } = choices;
   const changesColors = !usesRules && style !== 'wave';
-  const usesSmoothness = !usesRules && (
-    style === 'pulse' || style === 'sparkle' || style === 'drums' || (style !== 'wave' && reaction === 'next_color_on_beat')
-  );
+  const atFirst = styleDefaults(choices);
+  const needed = usesRules ? undefined : NEEDED_SOUNDS[style];
 
   return (
     <MusicSection title="React" explanation="How the lights and colors change with what the app detects.">
@@ -95,7 +123,8 @@ export function ReactSection({ choices, colors, hasOneColor, calming, rulesMessa
             <p className="text-xs text-zinc-500">{group}</p>
             <div className="flex flex-wrap gap-1.5">
               {styles.map(listed => (
-                <PatternCard key={listed} name={STYLE_LABELS[listed]} description={STYLE_DESCRIPTIONS[listed]}
+                <PatternCard key={listed} name={STYLE_LABELS[listed]} description={STYLE_DESCRIPTIONS[listed]} goodFor={STYLE_GOOD_FOR[listed]}
+                  preview={<PatternPreview style={listed} settings={settingsOfStyle(choices, listed)} colors={colors} />}
                   pressed={!usesRules && style === listed} onClick={() => onStyle(listed)} />
               ))}
             </div>
@@ -112,7 +141,9 @@ export function ReactSection({ choices, colors, hasOneColor, calming, rulesMessa
       {rulesMessage && <p role="status" className="text-xs text-amber-400">{rulesMessage}</p>}
       {rulesError && <p role="alert" className="text-xs text-red-400 break-words">{rulesError} <ViewLogsLink /></p>}
 
-      <Step title={`Adjust ${usesRules ? 'My rules' : STYLE_LABELS[style]}`}>
+      <Step title={`Adjust ${usesRules ? 'My rules' : STYLE_LABELS[style]}`}
+        action={!usesRules && <ResetButton label={`Reset ${STYLE_LABELS[style]}`} disabled={isChosen(choices, atFirst)} onClick={() => onChange(atFirst)} />}>
+        {needed && <MissingSound key={style} style={style} needed={needed} />}
         {usesRules ? (
           <RuleEditor rules={choices.rules} onChange={rules => onChange({ rules })}
             colorChoices={colors} colorCountHint={colors.length === 0 && chosenCombination(choices).source === RANDOM_COLORS ? 4 : undefined} calming={calming}
@@ -125,7 +156,7 @@ export function ReactSection({ choices, colors, hasOneColor, calming, rulesMessa
         )}
         <div className="flex flex-wrap gap-4">
           <Slider label="Strength" hint={HINTS.strength} value={choices.strength} onChange={strength => onChange({ strength })} />
-          {usesSmoothness && (
+          {usesSmoothness(choices) && (
             <SmoothnessSlider value={choices.smoothness} onChange={smoothness => onChange({ smoothness, flash_shape: null })} />
           )}
         </div>

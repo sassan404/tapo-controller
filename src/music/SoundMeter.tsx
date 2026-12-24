@@ -164,6 +164,35 @@ export function useSound() {
   return { sound, lit };
 }
 
+/** Whether music has played for this long without any of these sounds. */
+export function useNotHeard(moments: HeardMoment[], milliseconds: number): boolean {
+  const [isMissing, setIsMissing] = useState(false);
+  const wanted = moments.join(' ');
+  useEffect(() => {
+    let lastCount: number | null = null;
+    let since = performance.now();
+    setIsMissing(false);
+    const levelsListening = listen<SoundEvent>('sound-levels', ({ payload }) => {
+      const counts = momentCounts(payload);
+      const count = (wanted.split(' ') as HeardMoment[]).reduce((sum, moment) => sum + counts[moment], 0);
+      const now = performance.now();
+      // Silence says nothing about the music
+      if (count !== lastCount || payload.silent || payload.paused) since = now;
+      lastCount = count;
+      setIsMissing(now - since >= milliseconds);
+    });
+    const stopListening = listen('sound-stopped', () => {
+      lastCount = null;
+      setIsMissing(false);
+    });
+    return () => {
+      levelsListening.then(stop => stop());
+      stopListening.then(stop => stop());
+    };
+  }, [wanted, milliseconds]);
+  return isMissing;
+}
+
 /** Flashes beside a setting whenever its sound is heard. */
 export function HeardLight({ of }: { of: HeardMoment[] }) {
   const { lit } = useSound();

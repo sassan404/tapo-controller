@@ -22,6 +22,18 @@ export const STYLE_DESCRIPTIONS = {
   drums: 'Bass, middle and high hits have their own parts.',
 };
 
+export const STYLE_GOOD_FOR: Record<MusicStyle, string> = {
+  pulse: 'dance and pop',
+  wave: 'a steady beat',
+  ripple: 'slower songs with a beat',
+  level: 'any music',
+  spectrum: 'full songs with many sounds',
+  trail: 'a voice or one instrument',
+  flow: 'calm music',
+  drums: 'strong drums',
+  sparkle: 'cymbals and hi-hats',
+};
+
 /** The styles by what they follow, in the order they are shown. */
 export const STYLE_GROUPS: Record<string, MusicStyle[]> = {
   'On the beat': ['pulse', 'wave', 'ripple'],
@@ -278,6 +290,9 @@ export const DEFAULT_FLASH_SHAPE: FlashShape = {
   fade_milliseconds: 300,
 };
 
+/** What several styles use, but each keeps for itself. */
+export type StyleSettings = Pick<MusicChoices, 'beats_per_color' | 'wave_start' | 'wave_speed'>;
+
 export interface MusicChoices {
   sourceKind: SoundSource['kind'];
   /** Empty for the default microphone. */
@@ -315,6 +330,8 @@ export interface MusicChoices {
   rules: LightRule[];
   /** Remembered while a style plays, so that My rules can come back later. */
   use_rules: boolean;
+  /** What every style had when it was last left. The settings of the chosen one are above. */
+  kept_by_style: Record<MusicStyle, StyleSettings>;
 }
 
 /** As live_music.rs reads them, with sliders from 0 to 1. */
@@ -369,7 +386,63 @@ const DEFAULT_CHOICES: MusicChoices = {
   wave_start: 'center', wave_speed: 25, ripple_tail: 12, trail_sounds: 'volume',
   sparkle_count: 4, hit_threshold: 3.0, spectrum_bands: 16, detect: DEFAULT_DETECT,
   drum_beats: false, white_flash: false, note_tint: false, touch: DEFAULT_TOUCH, rules: [], use_rules: false,
+  kept_by_style: correctedKept(null, { beats_per_color: 1, wave_start: 'center', wave_speed: 25 }),
 };
+
+/** The settings that each style keeps. Older choices had one set for all of them. */
+function correctedKept(kept: unknown, current: StyleSettings): Record<MusicStyle, StyleSettings> {
+  const byStyle = typeof kept === 'object' && kept !== null ? kept as Record<string, unknown> : {};
+  return Object.fromEntries((Object.keys(STYLE_LABELS) as MusicStyle[]).map(style => {
+    const stored = byStyle[style];
+    const fields = { ...current, ...(typeof stored === 'object' && stored !== null ? stored : {}) } as Record<string, unknown>;
+    return [style, {
+      beats_per_color: correctedBeats(fields.beats_per_color),
+      wave_start: correctedWaveStart(fields.wave_start),
+      wave_speed: correctedRange(fields.wave_speed, 10, 45, 25),
+    }];
+  })) as Record<MusicStyle, StyleSettings>;
+}
+
+/** Another style with the settings that it had. */
+export function withStyle(choices: MusicChoices, style: MusicStyle): Partial<MusicChoices> {
+  if (style === choices.style) return { style };
+  const { beats_per_color, wave_start, wave_speed } = choices;
+  return {
+    style,
+    ...choices.kept_by_style[style],
+    kept_by_style: { ...choices.kept_by_style, [choices.style]: { beats_per_color, wave_start, wave_speed } },
+  };
+}
+
+/** What a style is set to, also while another one is chosen. */
+export function settingsOfStyle(choices: MusicChoices, style: MusicStyle): MusicChoices {
+  return { ...choices, ...withStyle(choices, style) };
+}
+
+/** Whether Sharp to Smooth changes the lights. */
+export function usesSmoothness({ style, use_rules, color_reaction }: MusicChoices): boolean {
+  return !use_rules && (
+    style === 'pulse' || style === 'sparkle' || style === 'drums' || (style !== 'wave' && color_reaction === 'next_color_on_beat')
+  );
+}
+
+const STYLE_FIELDS: Record<MusicStyle, (keyof MusicChoices)[]> = {
+  pulse: ['beats_per_flash', 'white_flash'],
+  wave: ['wave_start', 'wave_speed', 'beats_per_color'],
+  ripple: ['wave_start', 'wave_speed', 'ripple_tail'],
+  level: [],
+  spectrum: ['spectrum_bands'],
+  trail: ['trail_sounds', 'wave_start', 'wave_speed'],
+  flow: [],
+  drums: [],
+  sparkle: ['sparkle_count'],
+};
+
+/** Everything that Adjust shows for the chosen style, as it was at first. */
+export function styleDefaults(choices: MusicChoices): Partial<MusicChoices> {
+  const fields: (keyof MusicChoices)[] = ['strength', ...STYLE_FIELDS[choices.style], ...(usesSmoothness(choices) ? ['smoothness', 'flash_shape'] as const : [])];
+  return Object.fromEntries(fields.map(field => [field, DEFAULT_CHOICES[field]]));
+}
 
 function correctedReaction(reaction: unknown): ColorReaction {
   return COLOR_REACTIONS.find(known => known === reaction) ?? 'next_color_on_beat';
@@ -626,6 +699,7 @@ export function loadChoices(): MusicChoices {
       touch: correctedTouch(merged.touch),
       rules: correctedRules(merged.rules),
       use_rules: merged.use_rules === true,
+      kept_by_style: correctedKept(stored.kept_by_style, merged),
     };
   } catch {
     return { ...DEFAULT_CHOICES, rules: [], use_rules: false, beat_line: null, flash_shape: null, smoothness: 0, beats_per_flash: 1 };
@@ -688,7 +762,7 @@ export function withLook(choices: MusicChoices, { name, settings }: MusicLook): 
   const use_rules = lookRules !== null;
   return {
     ...choices,
-    style: settings.style,
+    ...withStyle(choices, settings.style),
     ...(settings.colors === CUSTOM_COLORS && Array.isArray(settings.custom_colors) && settings.custom_colors.length > 0
       ? withColorsOfLook(choices, name, correctedPaletteColors(settings.custom_colors))
       : withSource(choices, name, settings.colors)),

@@ -1,6 +1,6 @@
 # Handoff
 
-Where the work stands, for whoever continues it. Updated on 2026-12-23 after adding nine more ways to detect or correct the sound in Music.
+Where the work stands, for whoever continues it. Updated on 2026-12-24 after ordering React in steps, with previews of the patterns.
 Rules for working in this repository are in [`AGENTS.md`](../AGENTS.md). What the app does, and where the code is, are in
 [`README.md`](../README.md). This file only has what those two don't.
 
@@ -129,6 +129,10 @@ Update or delete this file when it no longer matches the code. The code is right
     `notes_from_colors`, but older looks keep it and show as **With the notes**.
   - A smooth sparkle no longer ends before the next hit (`sparkle_interval`), as fast hi-hats made Sharp and Smooth
     the same. Looks without the value keep the old fade. The flash limiter is unchanged and still last.
+  - The cards show `previewLights.ts`, a simple copy of what `music_styles.rs` draws, with a made-up song. Change it when
+    a style changes. It must not flash more than 3 times a second, and rests off screen or with reduced motion.
+  - `kept_by_style` keeps the start, the speed and the beats per color of each style. Use `withStyle` to change the
+    style. A new style needs an entry in `STYLE_GROUPS`, `STYLE_GOOD_FOR`, `STYLE_FIELDS` and maybe `NEEDED_SOUNDS`.
   - **Light each side** turns the pattern into My rules first, but never replaces rules that the user has.
 - **Nine additions to Detect**, in code and tests with generated sound only:
   - `loudness_changes.rs` finds pauses, sudden loud moments and the energy; `stereo.rs` measures the left and right
@@ -192,6 +196,11 @@ and are **not yet tried with real songs or on the strip**. The values of the rea
 - [ ] Sudden loud moment and Energy fit what you hear
 - [ ] Light each side: a sound on the left fills the first half, on this Mac too (it needs stereo sound from the system)
 
+- [ ] React: the previews look like what the strip does, and move smoothly while music plays
+- [ ] Wave, Ripple and Trail keep their own start and speed, and **Reset** brings back only the chosen pattern
+- [ ] Sparkle with fast hi-hats: Smooth fades visibly slower than Sharp
+- [ ] Calm music with Sparkle shows the note about missing high hits, and Level does not
+- [ ] **Light each side** keeps the pattern that played, and turning it off takes the two rules away
 - [ ] Virtual strip: **Use a virtual strip** works from the Devices list and without signing in, and is still there after a restart
 - [ ] **Large view** opens, stays in front, follows Paint, Gallery, Music and Play, and closes without stopping the music
 - [ ] Removing the virtual strip or logging out closes the window and, without an account, shows the sign-in screen
