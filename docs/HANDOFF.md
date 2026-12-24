@@ -236,7 +236,7 @@ These other behaviors are not confirmed:
 
 - [ ] Music **My colors** and **Random** while listening, with a slow and a fast song
 - [ ] Music **My colors**: the old colors are the first combination; New, rename, Duplicate and Delete; clicking another one while music plays changes the strip, and all are still there after a restart
-- [ ] Music preset dropdown still starts and is remembered (and Show preset dropdown)
+- [ ] Music **Preset**, beside My colors and Random, shows its list, starts and is remembered (and Show preset dropdown)
 - [ ] Music **Only my colors**: Notes as light, Follow mood and White / note rules stay strictly within the selected colors
 - [ ] Music extras each on by itself (White flash on beats, Tint beats to the note) with Only my colors off
 - [ ] Show **My colors** with both extras off: only the chosen colors appear

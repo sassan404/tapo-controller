@@ -93,7 +93,7 @@ export const HINTS = {
     options: {
       'My colors': 'the ones you pick, up to 8 in each combination. Keep several combinations and click one to play it, also while music plays.',
       Random: 'the app picks colors that suit each other when the music starts. Press it again while music plays for new ones.',
-      Preset: 'the colors of a scene, or of what was on the strip.',
+      Preset: 'the colors of a scene, or of what was on the strip. Pick which one in the list below.',
     },
   },
   onlyMyColors: {

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { ColorSet, CUSTOM_COLORS, RANDOM_COLORS } from './colorSets';
 import { CombinationPicker } from './CombinationPicker';
 import { Choice, MusicSection, RowLabel, rowClassName } from './MusicStyleSettings';
@@ -14,6 +15,17 @@ export function ColorsSection({ choices, colorSets, onChange, onRandom }: {
   /** Picks fresh colors when Random was chosen already. */
   onRandom: () => void;
 }) {
+  const isPreset = choices.colors !== CUSTOM_COLORS && choices.colors !== RANDOM_COLORS;
+  // So that Preset comes back to it after a look at the other options
+  const lastPreset = useRef('');
+  useEffect(() => {
+    if (isPreset) lastPreset.current = choices.colors;
+  }, [isPreset, choices.colors]);
+  const choosePreset = () => {
+    const preset = colorSets.find(set => set.key === lastPreset.current) ?? colorSets[0];
+    if (!isPreset && preset) onChange({ colors: preset.key });
+  };
+
   return (
     <MusicSection title="Colors" explanation="Which colors are on the strip.">
       <div className={rowClassName}>
@@ -22,15 +34,12 @@ export function ColorsSection({ choices, colorSets, onChange, onRandom }: {
           <div role="group" aria-labelledby="music-colors" className="flex flex-wrap gap-1">
             <Choice label="My colors" pressed={choices.colors === CUSTOM_COLORS} onClick={() => onChange({ colors: CUSTOM_COLORS })} />
             <Choice label="Random" pressed={choices.colors === RANDOM_COLORS} onClick={onRandom} />
+            <Choice label="Preset" pressed={isPreset} disabled={!isPreset && colorSets.length === 0} onClick={choosePreset} />
           </div>
           {choices.colors === CUSTOM_COLORS && (
             <CombinationPicker choice={{ combinations: choices.combinations, combination_id: choices.combination_id }} onChange={onChange} />
           )}
-          <div className="space-y-1">
-            <span className="block text-xs text-zinc-500">Or use a preset</span>
-            <PresetSelect sets={colorSets} value={colorSets.some(set => set.key === choices.colors) ? choices.colors : ''}
-              onChange={colors => onChange({ colors })} />
-          </div>
+          {isPreset && <PresetSelect sets={colorSets} value={choices.colors} onChange={colors => onChange({ colors })} />}
         </div>
       </div>
 
