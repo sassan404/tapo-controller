@@ -9,6 +9,8 @@ const KEPT_OF_LAST_SAMPLE: f32 = 0.95;
 pub struct Sides<'sound> {
     pub left: &'sound [f32],
     pub right: &'sound [f32],
+    /// Whether a leading voice can be told apart by being on both sides, as in a song but not in a room.
+    pub has_center: bool,
 }
 
 pub struct SideLevels {
@@ -69,12 +71,12 @@ mod tests {
         let tone = |volume: f32| (0..24_000).map(|index| volume * (index as f32 * 0.1).sin()).collect::<Vec<f32>>();
         let (loud, quiet) = (tone(0.4), tone(0.1));
         let mut levels = SideLevels::new(48_000);
-        let [left, right] = levels.push(&Sides { left: &loud, right: &quiet });
+        let [left, right] = levels.push(&Sides { left: &loud, right: &quiet, has_center: true });
         assert!(left > 0.95 && (right - 0.25).abs() < 0.03, "{left} {right}");
-        levels.push(&Sides { left: &quiet, right: &quiet });
-        let [left, right] = levels.push(&Sides { left: &quiet, right: &quiet });
+        levels.push(&Sides { left: &quiet, right: &quiet, has_center: true });
+        let [left, right] = levels.push(&Sides { left: &quiet, right: &quiet, has_center: true });
         assert!((left - right).abs() < 0.1, "{left} {right}");
         let silence = vec![0.0; 96_000];
-        assert!(levels.push(&Sides { left: &silence, right: &silence }).iter().all(|level| *level < 0.01));
+        assert!(levels.push(&Sides { left: &silence, right: &silence, has_center: true }).iter().all(|level| *level < 0.01));
     }
 }

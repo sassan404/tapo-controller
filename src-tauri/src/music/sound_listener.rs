@@ -7,6 +7,9 @@ use super::bass_and_chords::{BassNoteAnalyzer, BassNoteStep, Chord, ChordDetecto
 use super::beat_detection::{GraphStep, HitDetector, Tempo};
 use super::detect_settings::{DetectSettings, ListenSettings};
 use super::drum_detection::DrumDetector;
+use super::held_notes::{HeldNote, HeldNoteFinder};
+use super::hit_strength::HitStrength;
+use super::music_rules::{RuleRanges, MAXIMUM_LIGHT_RULES};
 use super::loudness_changes::LoudnessWatcher;
 use super::loudness_range::fixed_loudness;
 use super::note_analysis::{strongest_allowed_note, ChromaAnalyzer, ChromaStep, DetectedKey, KeyTracker, CHROMA_STEP_LENGTH, NOTE_CLARITY};
@@ -34,6 +37,8 @@ pub struct LiveSound {
     pub beat_count: u64,
     /// When the sound of the last beat was taken.
     pub last_beat_at: Option<Instant>,
+    /// From 0 to 1, compared with the strongest recent beat.
+    pub last_beat_strength: f32,
     pub tempo: Option<Tempo>,
     /// How many times louder than the background noise the sound is.
     pub above_noise: f32,
@@ -76,6 +81,8 @@ pub struct LiveSound {
     pub sides: [f32; 2],
     /// From 0 to 1 and not compared with the song, as `fixed_loudness` measures.
     pub loudness: f32,
+    /// The sound in the range of each rule that has one.
+    pub rule_ranges: [RangeSound; MAXIMUM_LIGHT_RULES],
     /// Why nothing can be heard, if so.
     pub problem: String,
 }
@@ -84,6 +91,8 @@ pub struct LiveSound {
 pub struct SoundHit {
     pub count: u64,
     pub last_at: Option<Instant>,
+    /// From 0 to 1, compared with the strongest recent one. It can still grow just after the hit.
+    pub strength: f32,
 }
 
 impl SoundHit {
@@ -91,6 +100,18 @@ impl SoundHit {
         self.count += 1;
         self.last_at = Some(at);
     }
+
+    fn set_strength(&mut self, strength: Option<f32>) {
+        self.strength = strength.unwrap_or(self.strength);
+    }
+}
+
+/// What is heard in the range of one rule.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RangeSound {
+    pub level: f32,
+    pub hit: SoundHit,
+    pub held: HeldNote,
 }
 
 impl Default for LiveSound {
@@ -102,6 +123,7 @@ impl Default for LiveSound {
             silent: true,
             beat_count: 0,
             last_beat_at: None,
+            last_beat_strength: 0.0,
             tempo: None,
             above_noise: 0.0,
             tone: 0.0,
@@ -129,6 +151,7 @@ impl Default for LiveSound {
             energy: 0.0,
             sides: [0.0; 2],
             loudness: 0.0,
+            rule_ranges: Default::default(),
             problem: String::new(),
         }
     }
@@ -156,6 +179,28 @@ impl SoundStepBuffer {
     }
 }
 
+/// How strong the newest hit of each kind is.
+struct HitStrengths {
+    beat: HitStrength,
+    hits: [HitStrength; 3],
+    drums: [HitStrength; 3],
+    own: HitStrength,
+    rules: [HitStrength; MAXIMUM_LIGHT_RULES],
+}
+
+impl HitStrengths {
+    fn new(step_seconds: f32) -> Self {
+        let new = |_| HitStrength::new(step_seconds);
+        Self {
+            beat: new(0),
+            hits: std::array::from_fn(new),
+            drums: std::array::from_fn(new),
+            own: new(0),
+            rules: std::array::from_fn(new),
+        }
+    }
+}
+
 /// Analyzes the sound of one open stream.
 pub struct SoundListener {
     sample_rate: f64,
@@ -172,6 +217,10 @@ pub struct SoundListener {
     tempo_helper: TempoHelper,
     own_hits: HitDetector,
     heard_own_range: (u16, u16),
+    rule_ranges: RuleRanges,
+    rule_hits: [HitDetector; MAXIMUM_LIGHT_RULES],
+    held_notes: HeldNoteFinder,
+    strengths: HitStrengths,
     loudness: LoudnessWatcher,
     sides: SideLevels,
     spectrum: [f32; 16],
@@ -203,6 +252,10 @@ impl SoundListener {
             tempo_helper: TempoHelper::default(),
             own_hits: HitDetector::new(step_seconds),
             heard_own_range: (0, 0),
+            rule_ranges: RuleRanges::default(),
+            rule_hits: std::array::from_fn(|_| HitDetector::new(step_seconds)),
+            held_notes: HeldNoteFinder::new(sample_rate),
+            strengths: HitStrengths::new(step_seconds as f32),
             loudness: LoudnessWatcher::new(step_seconds as f32),
             sides: SideLevels::new(sample_rate),
             spectrum: [0.0; 16],
@@ -242,6 +295,11 @@ impl SoundListener {
     ) -> bool {
         self.hear_notes(mono, &settings.detect);
         sound.sides = self.sides.push(sides);
+        self.use_rule_ranges(settings.rule_ranges);
+        let held_ranges = std::array::from_fn(|place| settings.rule_ranges.ranges[place].filter(|_| settings.rule_ranges.held[place]));
+        for (heard, held) in sound.rule_ranges.iter_mut().zip(self.held_notes.push(sides, held_ranges)) {
+            heard.held = held;
+        }
         let own_range = settings.detect.own_range;
         if self.heard_own_range != (own_range.lowest, own_range.highest) {
             // What was usual in the last range says nothing about this one
@@ -249,7 +307,7 @@ impl SoundListener {
             self.own_hits = HitDetector::new(STEP_LENGTH as f64 / self.sample_rate);
         }
         self.bars.set_beats_per_bar(settings.detect.beats_per_bar);
-        let Self { analyzer, hits, drums, sections, bars, tempo_helper, own_hits, loudness, .. } = self;
+        let Self { analyzer, hits, drums, sections, bars, tempo_helper, own_hits, loudness, rule_hits, strengths, .. } = self;
         let step_seconds = (STEP_LENGTH as f64 / self.sample_rate) as f32;
         // A hit lies in the middle of the window that it was found in
         let half_window = WINDOW_LENGTH as f64 / 2.0 / self.sample_rate;
@@ -268,6 +326,7 @@ impl SoundListener {
         analyzer.set_beat_sensitivity(settings.detect.beat_sensitivity);
         analyzer.set_drum_beats(settings.drum_beats);
         analyzer.set_own_range(f32::from(own_range.lowest), f32::from(own_range.highest));
+        analyzer.set_rule_ranges(settings.rule_ranges.ranges);
         analyzer.push(mono, |mut step| {
             heard |= !step.silent;
             let shown = sound.levels;
@@ -295,6 +354,10 @@ impl SoundListener {
                 sound.beat_count += 1;
                 sound.last_beat_at = Some(time_of(beat_seconds.max(0.0)));
             }
+            let SoundLevels { volume, bass, middle, high } = step.loudness;
+            if let Some(strength) = strengths.beat.add(volume, step.beat_seconds.is_some()) {
+                sound.last_beat_strength = strength;
+            }
 
             let hit_onsets = if settings.drum_beats {
                 [step.drum_onsets[1], step.drum_onsets[2], step.drum_onsets[3]]
@@ -308,11 +371,17 @@ impl SoundListener {
                     hit.add(time_of(middle_of(seconds)));
                 }
             }
+            for (((hit, strength), level), new) in sound.hits.iter_mut().zip(&mut strengths.hits).zip([bass, middle, high]).zip(new_hits) {
+                hit.set_strength(strength.add(level, new.is_some()));
+            }
             let new_drum_hits = drums.add(step.drum_growth, step.seconds, &settings.detect);
             for (hit, seconds) in sound.drum_hits.iter_mut().zip(new_drum_hits) {
                 if let Some(seconds) = seconds {
                     hit.add(time_of(middle_of(seconds)));
                 }
+            }
+            for (((hit, strength), level), new) in sound.drum_hits.iter_mut().zip(&mut strengths.drums).zip([bass, middle, high]).zip(new_drum_hits) {
+                hit.set_strength(strength.add(level, new.is_some()));
             }
             sound.own_range = smooth_level(sound.own_range, step.own_level, step_seconds);
             let [new_own_hit, ..] = own_hits.add_drums(
@@ -321,16 +390,30 @@ impl SoundListener {
             if let Some(seconds) = new_own_hit {
                 sound.own_range_hit.add(time_of(middle_of(seconds)));
             }
+            sound.own_range_hit.set_strength(strengths.own.add(step.own_level, new_own_hit.is_some()));
+            for (place, (level, onset)) in step.rule_ranges.into_iter().enumerate() {
+                let heard = &mut sound.rule_ranges[place];
+                heard.level = smooth_level(heard.level, level, step_seconds);
+                let [new_hit, ..] = rule_hits[place].add_drums(
+                    [onset, 0.0, 0.0], step.seconds, [own_range.threshold; 3], shortest_gap, [SMALLEST_OWN_HIT_SHARE; 3],
+                );
+                if let Some(seconds) = new_hit {
+                    heard.hit.add(time_of(middle_of(seconds)));
+                }
+                heard.hit.set_strength(strengths.rules[place].add(level, new_hit.is_some()));
+            }
             let change = loudness.add(step.loudness.volume, step.onset, step.silent, &settings.detect);
             (sound.paused, sound.energy) = (change.paused, change.energy);
             if change.jumped {
                 sound.loud_jump.add(time_of(middle_of(step.seconds)));
+                sound.loud_jump.strength = 1.0;
             }
 
             let section = sections.add(step.loudness, step.silent, settings.detect.section_sensitivity);
             (sound.build_up, sound.quiet_break) = (section.build_up, section.quiet_break);
             if section.dropped {
                 sound.drop.add(time_of(middle_of(step.seconds)));
+                sound.drop.strength = 1.0;
                 bars.add_clue(BarClue::Drop, middle_of(step.seconds));
             }
             if let Some(kick) = new_drum_hits[0] {
@@ -350,10 +433,24 @@ impl SoundListener {
             if let Some(started_at) = bar.started_at {
                 sound.bar_start.add(time_of(started_at.max(0.0)));
             }
+            // The bar starts with a beat
+            sound.bar_start.strength = sound.last_beat_strength;
             let ([bass, middle, high], [kick, snare, hi_hat], [own, ..]) = (hits.graph(), drums.graph(), own_hits.graph());
             steps.push([step.graph, kick, snare, hi_hat, bass, middle, high, own], step_seconds * 1000.0);
         });
         heard
+    }
+
+    /// What was usual in the last range of a rule says nothing about another one.
+    fn use_rule_ranges(&mut self, ranges: RuleRanges) {
+        let step_seconds = STEP_LENGTH as f64 / self.sample_rate;
+        for place in 0..MAXIMUM_LIGHT_RULES {
+            if self.rule_ranges.ranges[place] != ranges.ranges[place] {
+                self.rule_hits[place] = HitDetector::new(step_seconds);
+                self.strengths.rules[place] = HitStrength::new(step_seconds as f32);
+            }
+        }
+        self.rule_ranges = ranges;
     }
 
     fn hear_notes(&mut self, mono: &[f32], detect: &DetectSettings) {
@@ -383,7 +480,8 @@ impl SoundListener {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::music::detect_settings::{OwnRange, TempoSpeed};
+    use crate::music::detect_settings::{OwnRange, SoundRange, TempoSpeed};
+    use crate::music::music_rules::{LightRule, RuleSound};
 
     #[test]
     fn the_step_buffer_sends_every_step_once_and_stays_limited() {
@@ -509,7 +607,7 @@ mod tests {
         let mut heard = Heard { states: Vec::new(), drums: Default::default(), bars: Vec::new(), own: Vec::new() };
         for (number, samples) in song.chunks(480).enumerate() {
             let before = sound.clone();
-            listener.hear(samples, &Sides { left: samples, right: samples }, &settings, |seconds| start + std::time::Duration::from_secs_f64(seconds), &mut sound, &mut steps);
+            listener.hear(samples, &Sides { left: samples, right: samples, has_center: true }, &settings, |seconds| start + std::time::Duration::from_secs_f64(seconds), &mut sound, &mut steps);
             let at = |hit: SoundHit| (hit.last_at.unwrap() - start).as_secs_f32();
             for drum in 0..3 {
                 if sound.drum_hits[drum].count > before.drum_hits[drum].count {
@@ -544,7 +642,7 @@ mod tests {
             let (mut listener, mut sound, mut steps) = (SoundListener::new(SAMPLE_RATE), LiveSound::default(), SoundStepBuffer::default());
             let mut loudest = (0.0f32, 0.0f32);
             for part in music.chunks(480) {
-                listener.hear(part, &Sides { left: part, right: part }, &ListenSettings::default(), |_| Instant::now(), &mut sound, &mut steps);
+                listener.hear(part, &Sides { left: part, right: part, has_center: true }, &ListenSettings::default(), |_| Instant::now(), &mut sound, &mut steps);
                 loudest = (loudest.0.max(sound.loudness), loudest.1.max(sound.levels.volume));
             }
             loudest
@@ -552,6 +650,162 @@ mod tests {
         let (loud, quiet) = (at_volume(1.0), at_volume(0.1));
         assert!((loud.0 - quiet.0 - 1.0 / 3.0).abs() < 0.03, "a tenth is 20 of the 60 decibels less: {loud:?} {quiet:?}");
         assert!((loud.1 - quiet.1).abs() < 0.05, "{loud:?} {quiet:?}");
+    }
+
+    /// Hears a stereo song, and tells what `read` finds after each hundredth of a second.
+    fn hear_all<Found>(left: &[f32], right: &[f32], settings: &ListenSettings, mut read: impl FnMut(f32, &LiveSound) -> Found) -> Vec<Found> {
+        let (mut listener, mut sound, mut steps) = (SoundListener::new(SAMPLE_RATE), LiveSound::default(), SoundStepBuffer::default());
+        let start = Instant::now();
+        left.chunks(480).zip(right.chunks(480)).enumerate().map(|(number, (left, right))| {
+            let mono: Vec<f32> = left.iter().zip(right).map(|(left, right)| (left + right) / 2.0).collect();
+            let time_of = |seconds| start + std::time::Duration::from_secs_f64(seconds);
+            listener.hear(&mono, &Sides { left, right, has_center: true }, settings, time_of, &mut sound, &mut steps);
+            read((number + 1) as f32 / 100.0, &sound)
+        }).collect()
+    }
+
+    fn with_rules(rules: &[LightRule]) -> ListenSettings {
+        ListenSettings { rule_ranges: RuleRanges::of(rules), ..Default::default() }
+    }
+
+    /// A held "aaa" with a trembling pitch and the resonances of an open mouth.
+    fn sung(midi: f32, seconds: f32, volume: f32) -> Vec<f32> {
+        let mut turn = 0.0f32;
+        (0..(seconds * SAMPLE_RATE as f32) as usize).map(|index| {
+            let at = seconds_of(index);
+            let bend = 0.5 * (std::f32::consts::TAU * 5.5 * at).sin() * (at * 2.0).min(1.0) - (-at * 25.0).exp();
+            let pitch = 440.0 * 2f32.powf((midi + bend - 69.0) / 12.0);
+            turn += pitch / SAMPLE_RATE as f32;
+            let edges = (at * 20.0).min(1.0) * ((seconds - at) * 12.0).clamp(0.0, 1.0);
+            volume * edges * (1..=14).map(|overtone| {
+                let mouth: f32 = [(750.0, 130.0), (1150.0, 150.0), (2800.0, 250.0)].iter()
+                    .map(|(center, width)| 1.0 / (1.0 + ((pitch * overtone as f32 - center) / width).powi(2))).sum();
+                mouth / (overtone as f32).sqrt() * (std::f32::consts::TAU * turn * overtone as f32).sin()
+            }).sum::<f32>()
+        }).collect()
+    }
+
+    /// How long a note is held at most outside 4 to 7.7 seconds, and in it.
+    fn longest_held(left: &[f32], right: &[f32]) -> (f32, f32) {
+        let settings = with_rules(&[LightRule { sound: RuleSound::HeldNote, ..LightRule::default() }]);
+        let held = hear_all(left, right, &settings, |at, sound| (at, sound.rule_ranges[0].held.seconds));
+        let longest = |is_wanted: fn(f32) -> bool| held.iter().filter(|(at, _)| is_wanted(*at)).map(|(_, held)| *held).fold(0.0, f32::max);
+        (longest(|at| !(4.0..7.7).contains(&at)), longest(|at| (4.0..7.3).contains(&at)))
+    }
+
+    /// Held for 3.2 seconds from second 4, with short sung notes after it.
+    fn with_voice(midi: f32, left: &mut [f32], right: &mut [f32]) {
+        for side in [left, right] {
+            mix(side, 4.0, &sung(midi, 3.2, 0.12));
+            for (number, step) in [-5.0, -2.0, 2.0, 3.0, -2.0, -5.0, -7.0].into_iter().enumerate() {
+                mix(side, 8.5 + 0.5 * number as f32, &sung(midi + step, 0.3, 0.12));
+            }
+        }
+    }
+
+    fn held_note_is_found(midi: f32, has_drums: bool, has_chords: bool) {
+        let length = 13 * SAMPLE_RATE as usize;
+        let (mut left, mut right) = (vec![0.0; length], vec![0.0; length]);
+        if has_drums {
+            for side in [&mut left, &mut right] { mix(side, 0.0, &song(6, true, false)); }
+        }
+        if has_chords {
+            // An instrument at the left, a little later and quieter at the right
+            let chords = song(6, false, true);
+            mix(&mut left, 0.0, &chords);
+            mix(&mut right, 0.008, &chords.iter().map(|sample| sample * 0.3).collect::<Vec<_>>());
+        }
+        with_voice(midi, &mut left, &mut right);
+        let (outside, during) = longest_held(&left, &right);
+        println!("{midi}, drums {has_drums}, chords {has_chords}: outside {outside}, during {during}");
+        assert!(during > 2.0, "a held {midi} counts for only {during} s");
+        assert!(outside < 0.8, "without a held note it counts {outside} s");
+    }
+
+    #[test]
+    fn a_long_sung_note_is_held_and_short_ones_are_not() {
+        held_note_is_found(69.0, false, false);
+    }
+
+    #[test]
+    fn a_deep_voice_is_held_over_drums() {
+        held_note_is_found(52.0, true, false);
+    }
+
+    #[test]
+    fn a_high_voice_is_held_over_drums() {
+        held_note_is_found(69.0, true, false);
+    }
+
+    #[test]
+    fn a_voice_in_the_center_is_held_over_drums_and_an_instrument_at_the_side() {
+        held_note_is_found(67.0, true, true);
+    }
+
+    #[test]
+    fn an_instrument_at_one_side_is_not_a_held_voice() {
+        let mut left = vec![0.0; 9 * SAMPLE_RATE as usize];
+        mix(&mut left, 4.0, &sung(69.0, 3.2, 0.12));
+        let right: Vec<f32> = left.iter().map(|sample| sample * 0.25).collect();
+        let (_, during) = longest_held(&left, &right);
+        assert!(during < 0.4, "{during}");
+    }
+
+    #[test]
+    fn louder_kicks_are_stronger_hits_and_beats() {
+        for (under, close) in [(0.0, 0.12), (1.0, 0.3)] {
+            let levels = [1.0f32, 0.4, 0.7, 0.55];
+            let mut music: Vec<f32> = song(8, false, true).iter().map(|sample| sample * under * 0.5).collect();
+            for number in 0..32 {
+                mix(&mut music, number as f32 * BEAT, &kick().iter().map(|sample| sample * levels[number % 4]).collect::<Vec<_>>());
+            }
+            let mut found = [(0u64, Vec::new()), (0u64, Vec::new())];
+            hear_all(&music, &music, &ListenSettings::default(), |at, sound| {
+                let heard = [(sound.hits[0].count, sound.hits[0].strength), (sound.beat_count, sound.last_beat_strength)];
+                for ((count, strengths), (new_count, strength)) in found.iter_mut().zip(heard) {
+                    let number = (at / BEAT) as usize;
+                    // Late enough that the hit is at its loudest
+                    if (at % BEAT - 0.2).abs() < 0.005 {
+                        if new_count > *count && number >= 8 {
+                            strengths.push((levels[number % 4], strength));
+                        }
+                        *count = new_count;
+                    }
+                }
+            });
+            for (kind, (_, strengths)) in ["bass hit", "beat"].into_iter().zip(&found) {
+                println!("{kind} over {under}: {strengths:?}");
+                assert!(strengths.len() >= 12, "{kind} over {under}: only {} found", strengths.len());
+                let off = strengths.iter().map(|(level, strength)| (level - strength).abs()).sum::<f32>() / strengths.len() as f32;
+                assert!(off < close, "{kind} over {under} is off by {off}: {strengths:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_rule_hears_its_own_range() {
+        let ranged = |sound, lowest, highest| LightRule { sound, range: Some(SoundRange { lowest, highest }), ..LightRule::default() };
+        let rules = [
+            ranged(RuleSound::OwnRange, 40, 120),
+            LightRule::default(),
+            ranged(RuleSound::OwnRange, 6000, 16_000),
+            ranged(RuleSound::OwnHit, 40, 120),
+            ranged(RuleSound::OwnRange, 600, 1500),
+        ];
+        let ranges = RuleRanges::of(&rules);
+        assert_eq!(rules.map(|rule| ranges.place(&rule)), [Some(0), None, Some(1), Some(0), Some(2)], "the same range is measured once");
+        let mut music = vec![0.0; 8 * SAMPLE_RATE as usize];
+        for number in 0..16 {
+            if number % 2 == 0 { mix(&mut music, number as f32 * BEAT, &kick()) } else { mix(&mut music, number as f32 * BEAT, &hi_hat()) }
+        }
+        let heard = hear_all(&music, &music, &with_rules(&rules), |_, sound| sound.rule_ranges);
+        let last = heard.last().unwrap();
+        assert!((7..=9).contains(&last[0].hit.count), "{} kicks", last[0].hit.count);
+        let high_hits = |place: usize| heard.windows(2).enumerate()
+            .filter(|(_, pair)| pair[1][place].hit.count > pair[0][place].hit.count)
+            .filter(|(at, _)| (*at as f32 / 100.0 / BEAT) as usize % 2 == 1).count();
+        assert!(high_hits(0) == 0 && high_hits(1) >= 7, "{} {}", high_hits(0), high_hits(1));
+        assert!(last[3].hit.count == 0 && last[3].level == 0.0, "a place without a range hears nothing");
     }
 
     #[test]

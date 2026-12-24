@@ -2,9 +2,9 @@ import { useId, useState } from 'react';
 import { invoke } from '../invoke';
 import { correctedLightRule, defaultLightRule, LightRule, MAXIMUM_LIGHT_RULES } from './musicChoices';
 import { PatternCard } from './MusicStyleSettings';
-import { RulePreview } from './PatternPreview';
+import { RulePreview, RulesPreview } from './PatternPreview';
 import { RuleColorChoices, RuleForm, WhiteNote } from './RuleForm';
-import { RULE_IDEAS } from './ruleIdeas';
+import { RULE_IDEAS, SONG_RULES } from './ruleIdeas';
 import { movesColors, onlyMovesColors, ruleSentence } from './ruleWords';
 
 const smallButtonClassName = 'px-2.5 py-1 text-xs rounded-lg bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed';
@@ -85,9 +85,11 @@ function RuleRow({ rule, number, isOpen, musicPlays, hasRoom, colorChoices, onTo
 }
 
 /** Ready-made rules to add, or an empty start. */
-function RuleIdeas({ id, colorChoices, onPick, onScratch, onClose }: {
+function RuleIdeas({ id, colorChoices, hasRoomForSong, onSong, onPick, onScratch, onClose }: {
   id: string;
   colorChoices: RuleColorChoices;
+  hasRoomForSong: boolean;
+  onSong: () => void;
   onPick: (rule: LightRule) => void;
   onScratch: () => void;
   onClose: () => void;
@@ -95,6 +97,12 @@ function RuleIdeas({ id, colorChoices, onPick, onScratch, onClose }: {
   return (
     <div id={id} role="group" aria-label="Ideas for a rule" className="space-y-2 rounded-lg border border-zinc-800 p-3">
       <p className="text-xs text-zinc-500">Pick an idea. You can change everything in it afterwards.</p>
+      {hasRoomForSong ? (
+        <div className="flex">
+          <PatternCard name="Colors that follow the song" preview={<RulesPreview rules={SONG_RULES} colors={colorChoices.colors} />} onClick={onSong}
+            description="Three rules at once, in your first three colors: patches that grow with the bass, patches that grow with a held note, and spots on each beat, brighter when it is louder. The strip is dark when quiet and white when loud. Your other rules are turned off, not deleted." />
+        </div>
+      ) : <p className="text-xs text-zinc-500">Colors that follow the song needs room for {SONG_RULES.length} rules. Delete some to use it.</p>}
       <div className="flex flex-wrap gap-1.5">
         {RULE_IDEAS.map(({ name, rule }) => (
           <PatternCard key={name} name={name} description={ruleSentence(rule)} preview={<RulePreview rule={rule} colors={colorChoices.colors} />}
@@ -110,9 +118,11 @@ function RuleIdeas({ id, colorChoices, onPick, onScratch, onClose }: {
 }
 
 /** The user's rules: what a sound does to a part of the strip. */
-export function RuleEditor({ rules, onChange, colorChoices, calming, musicPlays }: {
+export function RuleEditor({ rules, onChange, onSong, colorChoices, calming, musicPlays }: {
   rules: LightRule[];
   onChange: (rules: LightRule[]) => void;
+  /** Plays these rules with the strip dark in quiet moments and white in loud ones. */
+  onSong: (rules: LightRule[]) => void;
   colorChoices: RuleColorChoices;
   /** Whether the flash limiter holds back many frames. */
   calming: boolean;
@@ -157,6 +167,12 @@ export function RuleEditor({ rules, onChange, colorChoices, calming, musicPlays 
       </div>
       {showsIdeas && hasRoom && (
         <RuleIdeas id={ideasId} colorChoices={colorChoices} onClose={() => setShowsIdeas(false)}
+          hasRoomForSong={rules.length + SONG_RULES.length <= MAXIMUM_LIGHT_RULES}
+          onSong={() => {
+            setShowsIdeas(false);
+            setOpenIndex(null);
+            onSong([...SONG_RULES, ...rules.map(rule => correctedLightRule({ ...rule, enabled: false }))]);
+          }}
           onPick={rule => { setShowsIdeas(false); change([...rules, correctedLightRule(rule)], null); }}
           onScratch={() => { setShowsIdeas(false); change([...rules, defaultLightRule()], rules.length); }} />
       )}

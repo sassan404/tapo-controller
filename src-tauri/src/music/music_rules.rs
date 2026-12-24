@@ -2,6 +2,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::beat_clock::FlashShape;
 use super::color_reaction::ColorReaction;
+use super::detect_settings::SoundRange;
 use super::live_music::MusicSettings;
 use super::music_styles::{MusicStyle, TrailSounds, WaveStart, WAVE_FRONT_WIDTH_SEGMENTS};
 
@@ -14,6 +15,11 @@ const LOWEST_TAIL: u8 = 6;
 const HIGHEST_TAIL: u8 = 20;
 const LOWEST_COUNT: u8 = 1;
 const HIGHEST_COUNT: u8 = 6;
+const HIGHEST_SIZE: u8 = 15;
+const LOWEST_GROW_SECONDS: f32 = 1.0;
+const HIGHEST_GROW_SECONDS: f32 = 8.0;
+/// Where a held note is looked for if the rule has no range, which fits voices.
+const VOICE_RANGE: SoundRange = SoundRange { lowest: 300, highest: 3000 };
 const LOWEST_FADE_MILLISECONDS: u16 = 100;
 const HIGHEST_FADE_MILLISECONDS: u16 = 2000;
 
@@ -30,6 +36,9 @@ fn default_count() -> u8 { 4 }
 fn default_fade_milliseconds() -> u16 { 300 }
 fn default_bands() -> u8 { 3 }
 fn default_amount() -> f32 { 0.7 }
+fn default_darkest() -> f32 { 0.1 }
+fn default_size() -> u8 { 1 }
+fn default_grow_seconds() -> f32 { 3.0 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,6 +72,8 @@ pub enum RuleSound {
     Left,
     Right,
     Bands,
+    /// A note that goes on, such as a long sung one. It grows while the note is held.
+    HeldNote,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -79,6 +90,8 @@ pub enum RuleEffect {
     Drift,
     FollowColor,
     Spectrum,
+    /// Soft spots that wander, grow with the sound and mix where they meet.
+    Patches,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -160,6 +173,52 @@ pub struct LightRule {
     /// Set when switching from a Pulse without any chosen timing, to keep its own fade.
     #[serde(default)]
     pub automatic_fade: bool,
+    /// Makes a loud hit brighter than a soft one, from `darkest` to `brightness`.
+    #[serde(default)]
+    pub louder_is_brighter: bool,
+    #[serde(default = "default_darkest")]
+    pub darkest: f32,
+    /// The part of the sound for My range, a hit in it or a held note. `None` uses the one in Detect.
+    #[serde(default, deserialize_with = "deserialize_sound_range")]
+    pub range: Option<SoundRange>,
+    /// How long a held note takes to reach full strength.
+    #[serde(default = "default_grow_seconds")]
+    pub grow_seconds: f32,
+    /// How many lights each spot of Sparkle or Patches covers.
+    #[serde(default = "default_size")]
+    pub size: u8,
+}
+
+/// The different ranges of the rules, each in the place where its sound is measured.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RuleRanges {
+    pub ranges: [Option<SoundRange>; MAXIMUM_LIGHT_RULES],
+    /// The ones in which a held note is looked for.
+    pub held: [bool; MAXIMUM_LIGHT_RULES],
+}
+
+impl RuleRanges {
+    pub fn of(rules: &[LightRule]) -> Self {
+        let mut found = Self::default();
+        for rule in rules {
+            let Some(range) = rule.heard_range() else { continue };
+            let place = found.place_of(range).or_else(|| found.ranges.iter().position(Option::is_none));
+            if let Some(place) = place {
+                found.ranges[place] = Some(range);
+                found.held[place] |= rule.sound == RuleSound::HeldNote;
+            }
+        }
+        found
+    }
+
+    fn place_of(&self, range: SoundRange) -> Option<usize> {
+        self.ranges.iter().position(|known| *known == Some(range))
+    }
+
+    /// Where the sound of this rule is measured, if it has a range of its own.
+    pub fn place(&self, rule: &LightRule) -> Option<usize> {
+        self.place_of(rule.heard_range()?)
+    }
 }
 
 fn default_sound() -> RuleSound { RuleSound::Beat }
@@ -198,8 +257,18 @@ where
         Some("drums") => RuleSound::Drums,
         Some("melody") => RuleSound::Melody,
         Some("bands") => RuleSound::Bands,
+        Some("held_note") => RuleSound::HeldNote,
         _ => RuleSound::Beat,
     })
+}
+
+/// A range that cannot be read counts as none, like every other wrong value of a rule.
+fn deserialize_sound_range<'de, D>(deserializer: D) -> Result<Option<SoundRange>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer).unwrap_or(serde_json::Value::Null);
+    Ok(serde_json::from_value(value).ok())
 }
 
 fn deserialize_rule_effect<'de, D>(deserializer: D) -> Result<RuleEffect, D::Error>
@@ -217,6 +286,7 @@ where
         Some("drift") => RuleEffect::Drift,
         Some("follow_color") => RuleEffect::FollowColor,
         Some("spectrum") => RuleEffect::Spectrum,
+        Some("patches") => RuleEffect::Patches,
         _ => RuleEffect::Flash,
     })
 }
@@ -276,11 +346,34 @@ impl Default for LightRule {
             smoothness: None,
             flash_shape: None,
             automatic_fade: false,
+            louder_is_brighter: false,
+            darkest: default_darkest(),
+            range: None,
+            grow_seconds: default_grow_seconds(),
+            size: default_size(),
         }
     }
 }
 
 impl LightRule {
+    /// The part of the sound that this rule follows, or `None` for all other sounds.
+    pub fn heard_range(&self) -> Option<SoundRange> {
+        match self.sound {
+            RuleSound::OwnRange | RuleSound::OwnHit => self.range,
+            RuleSound::HeldNote => Some(self.range.unwrap_or(VOICE_RANGE)),
+            _ => None,
+        }
+    }
+
+    /// How much of its brightness a hit of this strength gets.
+    pub fn hit_light(&self, strength: f32) -> f32 {
+        if !self.louder_is_brighter || self.brightness <= 0.0 {
+            return 1.0;
+        }
+        let darkest = (self.darkest / self.brightness).clamp(0.0, 1.0);
+        darkest + (1.0 - darkest) * strength.clamp(0.0, 1.0)
+    }
+
     /// Flashes the way Pulse does, so that switching to My rules looks the same. Older rules don't.
     pub fn flashes_like_pulse(&self) -> bool {
         self.smoothness.is_some() || self.flash_shape.is_some() || self.automatic_fade
@@ -319,6 +412,15 @@ impl LightRule {
             smoothness: self.smoothness.map(|smoothness| smoothness.min(100)),
             flash_shape: self.flash_shape.map(FlashShape::corrected),
             automatic_fade: self.automatic_fade,
+            louder_is_brighter: self.louder_is_brighter,
+            darkest: finite(self.darkest, default_darkest()),
+            range: self.range.map(SoundRange::corrected),
+            grow_seconds: if self.grow_seconds.is_finite() {
+                self.grow_seconds.clamp(LOWEST_GROW_SECONDS, HIGHEST_GROW_SECONDS)
+            } else {
+                default_grow_seconds()
+            },
+            size: self.size.clamp(1, HIGHEST_SIZE),
         }
     }
 }
@@ -334,15 +436,16 @@ pub fn effects_for_sound(sound: RuleSound) -> &'static [RuleEffect] {
         RuleSound::Volume | RuleSound::Bass | RuleSound::Middle | RuleSound::High | RuleSound::Tone
         | RuleSound::Note | RuleSound::Drums | RuleSound::Melody | RuleSound::BuildUp | RuleSound::QuietBreak
         | RuleSound::OwnRange | RuleSound::Left | RuleSound::Right => {
-            &[RuleEffect::Fill, RuleEffect::Glow, RuleEffect::Trail, RuleEffect::Drift, RuleEffect::FollowColor]
+            &[RuleEffect::Fill, RuleEffect::Glow, RuleEffect::Trail, RuleEffect::Drift, RuleEffect::FollowColor, RuleEffect::Patches]
         }
         RuleSound::BassNote | RuleSound::Chord => {
-            &[RuleEffect::FollowColor, RuleEffect::Glow, RuleEffect::Fill, RuleEffect::Trail, RuleEffect::Drift]
+            &[RuleEffect::FollowColor, RuleEffect::Glow, RuleEffect::Fill, RuleEffect::Trail, RuleEffect::Drift, RuleEffect::Patches]
         }
         RuleSound::Energy => {
-            &[RuleEffect::Glow, RuleEffect::FollowColor, RuleEffect::Fill, RuleEffect::Trail, RuleEffect::Drift]
+            &[RuleEffect::Glow, RuleEffect::FollowColor, RuleEffect::Fill, RuleEffect::Trail, RuleEffect::Drift, RuleEffect::Patches]
         }
         RuleSound::Bands => &[RuleEffect::Spectrum],
+        RuleSound::HeldNote => &[RuleEffect::Patches, RuleEffect::Glow, RuleEffect::Fill, RuleEffect::Drift],
     }
 }
 

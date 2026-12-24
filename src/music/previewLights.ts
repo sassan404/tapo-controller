@@ -122,8 +122,30 @@ function ruleLevel(sound: RuleSound, seconds: number) {
     case 'note': case 'bass_note': case 'chord': return scattered(Math.floor(seconds / BEAT_SECONDS / 2));
     case 'energy': return wave(0.8);
     case 'high': return wave(3.4);
+    // Held for three seconds, and then a pause
+    case 'held_note': {
+      const since = ((seconds % 4.8) + 4.8) % 4.8;
+      return since < 3 ? since / 3 : Math.exp(-(since - 3) / 0.5);
+    }
     default: return wave(1.8);
   }
+}
+
+/** How loud the hits of the made-up song are, one after the other. */
+const HIT_LEVELS = [1, 0.3, 0.7, 0.45];
+
+/** How bright soft spots are that wander and grow, much like patches_share in music_styles.rs. */
+function patchesAt({ count, size, color }: LightRule, level: number, local: number, length: number, seconds: number) {
+  const shift = typeof color === 'object' ? color.set_color : 5;
+  const halfWidth = Math.max(3, size) * SCALE * (0.5 + level) / 2;
+  const distances = Array.from({ length: count }, (_, spot) => {
+    const turn = spot * 2.4 + shift * 1.9;
+    const wander = 0.15 * Math.sin(seconds * (0.21 + 0.04 * Math.sin(turn)) + turn) + 0.1 * Math.sin(seconds * 0.37 + turn * 1.7);
+    const along = (spot + 0.5) / count + wander + 0.25 * Math.sin(shift * 2.4);
+    const place = Math.abs((((along % 2) + 2) % 2) - 1);
+    return Math.abs(local - (1 - place) * (length - 1));
+  });
+  return Math.max(0, level) ** 0.7 * Math.exp(-((Math.min(...distances) / halfWidth) ** 2));
 }
 
 const REST_LEVEL = 0.12;
@@ -145,6 +167,10 @@ export function previewRule(rule: LightRule, colorCount: number, seconds: number
   const events = latest(seconds - offset * BEAT_SECONDS, every * BEAT_SECONDS, 8);
   const newest = events[0].number;
   const fade = 0.08 + 0.16 * (rule.smoothness ?? 50) / 100;
+  const darkest = Math.min(1, rule.darkest / Math.max(0.01, rule.brightness));
+  const lightOf = (number: number) => rule.louder_is_brighter
+    ? darkest + (1 - darkest) * HIT_LEVELS[((number % HIT_LEVELS.length) + HIT_LEVELS.length) % HIT_LEVELS.length]
+    : 1;
   const speed = rule.speed * SCALE;
   const level = ruleLevel(sound, seconds);
   const ownColor = (position: number) => Math.floor((position * colors) / PREVIEW_LIGHTS);
@@ -158,20 +184,22 @@ export function previewRule(rule: LightRule, colorCount: number, seconds: number
     let color = own;
     let share = 0;
     switch (effect) {
-      case 'flash': share = Math.exp(-events[0].age / fade); break;
-      case 'ripple': share = Math.max(...events.map(({ age }) => Math.exp(-Math.abs(age * speed - along) / (rule.tail * SCALE)))); break;
+      case 'flash': share = lightOf(newest) * Math.exp(-events[0].age / fade); break;
+      case 'ripple': share = Math.max(...events.map(({ number, age }) => lightOf(number) * Math.exp(-Math.abs(age * speed - along) / (rule.tail * SCALE)))); break;
       case 'color_wave': {
         const front = events.find(({ age }) => age * speed >= along);
         if (front) {
           color = ((front.number % colors) + colors) % colors;
-          share = Math.exp(-(front.age - along / speed) / (rule.fade_milliseconds / 1000));
+          share = lightOf(front.number) * Math.exp(-(front.age - along / speed) / (rule.fade_milliseconds / 1000));
         }
         break;
       }
       case 'sparkle':
         share = Math.max(...events.slice(0, 2).map(({ number, age }) => {
-          const isLit = Array.from({ length: rule.count }, (_, spark) => Math.floor(scattered(number * 7 + spark) * length)).includes(local);
-          return isLit ? Math.exp(-age / (2 * fade)) : 0;
+          const reach = (rule.size - 1) * SCALE / 2;
+          const isLit = Array.from({ length: rule.count }, (_, spark) => Math.floor(scattered(number * 7 + spark) * length))
+            .some(center => Math.abs(center - local) <= reach);
+          return isLit ? lightOf(number) * Math.exp(-age / (2 * fade)) : 0;
         }));
         break;
       case 'next_color': color = (((own + newest) % colors) + colors) % colors; break;
@@ -182,6 +210,7 @@ export function previewRule(rule: LightRule, colorCount: number, seconds: number
       }
       case 'fill': share = level * (rule.start === 'center' || rule.start === 'ends' ? length / 2 : length) - along; break;
       case 'glow': share = level; break;
+      case 'patches': share = patchesAt(rule, level, local, length, seconds); break;
       case 'trail': share = ruleLevel(sound, seconds - along / speed); break;
       case 'drift':
         color = ownColor(inArea[(local + length - Math.floor(seconds * 4) % length) % length]);
@@ -199,4 +228,10 @@ export function previewRule(rule: LightRule, colorCount: number, seconds: number
     // Where the rule makes no light, the strip keeps its own dim color
     return { color: shown > 0.05 ? picked : color, level: REST_LEVEL + (1 - REST_LEVEL) * shown };
   });
+}
+
+/** What several rules do together, where the brightest shows. */
+export function previewRules(rules: LightRule[], colorCount: number, seconds: number): PreviewLight[] {
+  const each = rules.map(rule => previewRule(rule, colorCount, seconds));
+  return each[0].map((_, position) => each.map(lights => lights[position]).reduce((best, light) => light.level > best.level ? light : best));
 }

@@ -14,6 +14,8 @@ pub mod flash_limit;
 pub mod frame;
 pub mod frame_writer;
 pub mod light_delay;
+pub mod held_notes;
+pub mod hit_strength;
 pub mod light_touch;
 pub mod loudness_range;
 pub mod live_activity;

@@ -4,6 +4,8 @@ use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 use serde::Serialize;
 
+use super::detect_settings::SoundRange;
+use super::music_rules::MAXIMUM_LIGHT_RULES;
 use super::beat_detection::{BeatDetector, BeatLine, GraphStep, Tempo};
 use super::drum_detection::DrumGrowth;
 use super::note_analysis::median;
@@ -149,6 +151,8 @@ pub struct AnalysisStep {
     /// The level and the growth of the range that the user picked, if any.
     pub own_level: f32,
     pub own_onset: f32,
+    /// The same for the range of each rule.
+    pub rule_ranges: [(f32, f32); MAXIMUM_LIGHT_RULES],
 }
 
 /// Long notes seem to grow and shrink a little. Real hits grow by more of their level.
@@ -171,6 +175,38 @@ impl LevelScale {
     }
 }
 
+/// Measures the sound between two frequencies in Hz.
+struct MeasuredRange {
+    range: Option<(f32, f32)>,
+    scale: LevelScale,
+}
+
+impl MeasuredRange {
+    fn new(step_seconds: f32) -> Self {
+        Self { range: None, scale: LevelScale::new(step_seconds) }
+    }
+
+    fn set(&mut self, range: Option<(f32, f32)>) {
+        if self.range != range {
+            self.range = range;
+            self.scale.peak = 0.0;
+        }
+    }
+
+    /// Its level, and how suddenly it grew.
+    fn measure(&mut self, magnitudes: &[f32], last_magnitudes: &[f32], bin_width: f32, power_scale: f32) -> (f32, f32) {
+        let Some((lowest, highest)) = self.range else { return (0.0, 0.0) };
+        // Deep ranges are narrower than a bin, so those that they touch count too
+        let first = ((lowest / bin_width).round() as usize).clamp(1, magnitudes.len() - 1);
+        let end = ((highest / bin_width).round() as usize + 1).clamp(first + 1, magnitudes.len());
+        let own = &magnitudes[first..end];
+        let level = (own.iter().map(|magnitude| magnitude * magnitude).sum::<f32>() * power_scale).sqrt();
+        let growth: f32 = own.iter().zip(&last_magnitudes[first..end]).map(|(now, last)| (now - last).max(0.0)).sum();
+        let is_hit = growth >= LEAST_OWN_GROWTH * own.iter().sum::<f32>();
+        (self.scale.scale(level), if is_hit { growth } else { 0.0 })
+    }
+}
+
 /// Turns mono sound into levels, beats and the tempo, one step of about 10 milliseconds at a time.
 pub struct SoundAnalyzer {
     sample_rate: f32,
@@ -190,8 +226,8 @@ pub struct SoundAnalyzer {
     melody_magnitudes: Vec<f32>,
     last_drum_magnitudes: Vec<f32>,
     drum_beats: bool,
-    own_range: Option<(f32, f32)>,
-    own_scale: LevelScale,
+    own_range: MeasuredRange,
+    rule_ranges: [MeasuredRange; MAXIMUM_LIGHT_RULES],
     volume_range: RecentRange,
     tone_range: RecentRange,
     last_tone: f32,
@@ -229,8 +265,8 @@ impl SoundAnalyzer {
             melody_magnitudes: vec![0.0; WINDOW_LENGTH / 2],
             last_drum_magnitudes: vec![0.0; WINDOW_LENGTH / 2],
             drum_beats: false,
-            own_range: None,
-            own_scale: LevelScale::new(step_seconds),
+            own_range: MeasuredRange::new(step_seconds),
+            rule_ranges: std::array::from_fn(|_| MeasuredRange::new(step_seconds)),
             volume_range: RecentRange::new(f64::from(step_seconds), RECENT_RANGE_SECONDS),
             tone_range: RecentRange::new(f64::from(step_seconds), RECENT_RANGE_SECONDS),
             last_tone: 0.0,
@@ -261,9 +297,13 @@ impl SoundAnalyzer {
 
     /// Also measures the sound between these frequencies in Hz.
     pub fn set_own_range(&mut self, lowest: f32, highest: f32) {
-        if self.own_range != Some((lowest, highest)) {
-            self.own_range = Some((lowest, highest));
-            self.own_scale.peak = 0.0;
+        self.own_range.set(Some((lowest, highest)));
+    }
+
+    /// Also measures the sound in the range of each rule that has one.
+    pub fn set_rule_ranges(&mut self, ranges: [Option<SoundRange>; MAXIMUM_LIGHT_RULES]) {
+        for (measured, range) in self.rule_ranges.iter_mut().zip(ranges) {
+            measured.set(range.map(|range| (f32::from(range.lowest), f32::from(range.highest))));
         }
     }
 
@@ -408,19 +448,11 @@ impl SoundAnalyzer {
         } else {
             DrumGrowth::between(&self.last_magnitudes, &magnitudes, &self.last_drum_magnitudes, &self.drum_magnitudes, bin_width)
         };
-        let (own_level, own_onset) = match self.own_range {
-            Some((lowest, highest)) if !silent => {
-                // Deep ranges are narrower than a bin, so those that they touch count too
-                let first = ((lowest / bin_width).round() as usize).clamp(1, magnitudes.len() - 1);
-                let end = ((highest / bin_width).round() as usize + 1).clamp(first + 1, magnitudes.len());
-                let own = &magnitudes[first..end];
-                let level = (own.iter().map(|magnitude| magnitude * magnitude).sum::<f32>() * self.power_scale).sqrt();
-                let growth: f32 = own.iter().zip(&self.last_magnitudes[first..end]).map(|(now, last)| (now - last).max(0.0)).sum();
-                let is_hit = growth >= LEAST_OWN_GROWTH * own.iter().sum::<f32>();
-                (self.own_scale.scale(level), if is_hit { growth } else { 0.0 })
-            }
-            _ => (0.0, 0.0),
+        let measure = |measured: &mut MeasuredRange| {
+            if silent { (0.0, 0.0) } else { measured.measure(&magnitudes, &self.last_magnitudes, bin_width, self.power_scale) }
         };
+        let (own_level, own_onset) = measure(&mut self.own_range);
+        let rule_ranges = self.rule_ranges.each_mut().map(measure);
         self.last_drum_magnitudes.copy_from_slice(&self.drum_magnitudes);
         self.last_magnitudes = magnitudes;
 
@@ -465,6 +497,7 @@ impl SoundAnalyzer {
             drum_growth,
             own_level,
             own_onset,
+            rule_ranges,
         }
     }
 

@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { SegmentColor } from '../segmentAnimation';
 import type { LightRule, MusicStyle } from './musicChoices';
 import { DEFAULT_PALETTE_COLORS, paletteSwatchStyle } from './paletteColors';
-import { PREVIEW_LIGHTS, PreviewLight, previewLights, previewRule, PreviewSettings } from './previewLights';
+import { PREVIEW_LIGHTS, PreviewLight, previewLights, previewRule, previewRules, PreviewSettings } from './previewLights';
 
 /** Enough to look smooth, and light work while the app also plays the strip. */
 const FRAME_MILLISECONDS = 50;
@@ -17,6 +17,11 @@ export function PatternPreview({ style, settings, colors }: { style: MusicStyle;
 /** Shows what one rule does alone, in the same way. */
 export function RulePreview({ rule, colors }: { rule: LightRule; colors: SegmentColor[] }) {
   return <MovingStrip colors={colors} lightsAt={(colorCount, seconds) => previewRule(rule, colorCount, seconds)} />;
+}
+
+/** Shows what several rules do together. */
+export function RulesPreview({ rules, colors }: { rules: LightRule[]; colors: SegmentColor[] }) {
+  return <MovingStrip colors={colors} lightsAt={(colorCount, seconds) => previewRules(rules, colorCount, seconds)} />;
 }
 
 function MovingStrip({ colors, lightsAt }: {

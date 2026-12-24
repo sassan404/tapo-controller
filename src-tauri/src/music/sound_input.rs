@@ -177,6 +177,7 @@ fn open_stream(
     let channel_count = usize::from(config.channels.max(1));
     let sample_rate = config.sample_rate;
 
+    let has_center = *source == SoundSource::ThisComputer;
     let failed = Arc::new(AtomicBool::new(false));
     let last_sound_at = Arc::new(Mutex::new(Instant::now()));
     let mut listener = SoundListener::new(sample_rate);
@@ -206,7 +207,7 @@ fn open_stream(
             let (left, right) = (channel(0), channel(1.min(channel_count - 1)));
             let settings = *shared.settings.lock().unwrap();
             let heard = listener.hear(
-                &mono, &Sides { left: &left, right: &right }, &settings, time_of,
+                &mono, &Sides { left: &left, right: &right, has_center }, &settings, time_of,
                 &mut shared.sound.lock().unwrap(), &mut shared.steps.lock().unwrap(),
             );
             if heard {

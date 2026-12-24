@@ -10,6 +10,7 @@ use uuid::Uuid;
 use super::color_reaction::ColorReaction;
 use super::color_sets::{color_set_colors, color_sets, CUSTOM_COLORS, RANDOM_COLORS, STRIP_COLORS};
 use super::live_music::MusicSettings;
+use super::loudness_range::LoudnessRange;
 use super::music_rules::{LightRule, RuleArea, RuleColor, RuleEffect, RuleSound};
 use super::music_styles::MusicStyle;
 use crate::commands::SceneLibraryState;
@@ -184,7 +185,32 @@ fn built_in_rule_looks() -> Vec<SavedMusicLook> {
             ..LightRule::default()
         },
     ];
+    // The same rules as SONG_RULES in ruleIdeas.ts
+    let song = vec![
+        LightRule { sound: RuleSound::Bass, effect: RuleEffect::Patches, color: RuleColor::SetColor(0), count: 3, size: 10, smoothness: Some(0), ..LightRule::default() },
+        LightRule { sound: RuleSound::HeldNote, effect: RuleEffect::Patches, color: RuleColor::SetColor(1), count: 2, size: 12, smoothness: Some(0), ..LightRule::default() },
+        LightRule {
+            sound: RuleSound::Beat,
+            effect: RuleEffect::Sparkle,
+            color: RuleColor::SetColor(2),
+            count: 4,
+            size: 3,
+            smoothness: Some(50),
+            louder_is_brighter: true,
+            ..LightRule::default()
+        },
+    ];
+    let follow_the_song = MusicSettings {
+        colors: CUSTOM_COLORS.to_string(),
+        custom_colors: [30, 0, 120].map(|hue| SegmentColor::Color { hue, saturation: 100, brightness: 100 }).to_vec(),
+        strength: 1.0,
+        white_flash: false,
+        note_tint: false,
+        loudness: Some(LoudnessRange::default()),
+        ..rule_look_settings(song)
+    };
     vec![
+        SavedMusicLook { id: "built_in:follow_the_song".to_string(), name: "Follow the Song".to_string(), settings: follow_the_song },
         SavedMusicLook { id: "built_in:club".to_string(), name: "Club".to_string(), settings: rule_look_settings(club) },
         SavedMusicLook { id: "built_in:concert".to_string(), name: "Concert".to_string(), settings: rule_look_settings(concert) },
     ]
@@ -380,14 +406,18 @@ mod tests {
             .chain(["vivid".to_string(), "neon".to_string()])
             .collect();
         let looks = built_in_looks();
-        assert!(looks.iter().all(|look| keys.contains(&look.settings.colors)));
+        assert!(looks.iter().all(|look| keys.contains(&look.settings.colors) || !look.settings.custom_colors.is_empty()));
         for style in [
             MusicStyle::Pulse, MusicStyle::Level, MusicStyle::Flow, MusicStyle::Spectrum,
             MusicStyle::Wave, MusicStyle::Ripple, MusicStyle::Trail, MusicStyle::Sparkle, MusicStyle::Drums,
         ] {
             assert!(looks.iter().any(|look| look.settings.style == style), "{style:?}");
         }
-        assert_eq!(looks.len(), 13);
+        assert_eq!(looks.len(), 14);
+        let song = &looks.iter().find(|look| look.name == "Follow the Song").unwrap().settings;
+        assert_eq!(song.clone().corrected(), *song, "it plays as it is written");
+        assert_eq!(song.custom_colors.len(), song.rules.as_ref().unwrap().len(), "one color for each rule");
+        assert!(song.loudness.is_some());
         assert_eq!(looks.iter().find(|look| look.name == "Equalizer").unwrap().settings.spectrum_bands, 16);
         for name in ["Club", "Concert"] {
             let look = looks.iter().find(|look| look.name == name).unwrap();
@@ -540,6 +570,7 @@ mod tests {
             smoothness: Some(35),
             flash_shape: Some(FlashShape { rise_milliseconds: 50, hold_milliseconds: 75, fade_milliseconds: 500 }),
             automatic_fade: true,
+            ..LightRule::default()
         };
         let new_settings = MusicSettings {
             color_reaction: ColorReaction::FollowTone,
@@ -653,6 +684,7 @@ mod tests {
             smoothness: None,
             flash_shape: None,
             automatic_fade: false,
+            ..LightRule::default()
         };
         let settings = MusicSettings { rules: Some(vec![invalid; 10]), ..settings("jazz") };
         looks.save("Many", settings).unwrap();

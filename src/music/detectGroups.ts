@@ -51,7 +51,9 @@ export function isGroupUsed(choices: MusicChoices, group: DetectGroup): boolean 
   const { style, color_reaction: reaction, use_rules, note_tint } = choices;
   if (group === 'notes' && note_tint) return true;
   if (use_rules) {
-    return choices.rules.some(rule => rule.enabled && GROUP_SOUNDS[group].includes(rule.sound));
+    return choices.rules.some(rule => rule.enabled && GROUP_SOUNDS[group].includes(rule.sound)
+      // A rule with a range of its own uses only the strength of this one, for its hits
+      && !(rule.sound === 'own_range' && rule.range));
   }
   switch (group) {
     case 'beats': return ['pulse', 'wave', 'ripple'].includes(style) || reaction === 'next_color_on_beat';
@@ -65,7 +67,7 @@ export function isGroupUsed(choices: MusicChoices, group: DetectGroup): boolean 
 export const HOW_TO_USE: Record<DetectGroup, string> = {
   beats: 'Pick Pulse, Wave or Ripple, or a rule for Beat or First beat of a bar in My rules.',
   drums: 'Pick Sparkle or Drums, or add a rule for a drum or a hit in My rules.',
-  range: 'Add a rule for My range or Hit in my range in My rules.',
+  range: 'Add a rule for A range I choose in My rules, and let it use the range As in Detect.',
   notes: 'Let the colors move with the notes, or add a rule for Note in My rules.',
   song: 'Add a rule for Build-up, Break without bass, Drop or Sudden loud moment in My rules.',
 };

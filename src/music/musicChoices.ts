@@ -63,14 +63,14 @@ export const RULE_SOUND_LABELS = {
   volume: 'Volume', bass: 'Bass', middle: 'Middle sounds', high: 'High sounds', tone: 'Low or high sound',
   note: 'Note', drums: 'All drums', melody: 'Voice and melody', bands: 'Equalizer, low to high',
   build_up: 'Build-up', quiet_break: 'Break without bass', bass_note: 'Bass note', chord: 'Chord',
-  own_hit: 'Hit in my range', own_range: 'My range', loud_jump: 'Sudden loud moment', energy: 'Energy of the song',
+  own_hit: 'Hit in a range I choose', own_range: 'A range I choose', held_note: 'Held note', loud_jump: 'Sudden loud moment', energy: 'Energy of the song',
   left: 'Left side of the sound', right: 'Right side of the sound',
 };
 
 export const RULE_EFFECT_LABELS = {
   flash: 'Flash', ripple: 'Send a ring', color_wave: 'Send the next color along', sparkle: 'Sparkle', next_color: 'Switch to the next color',
   fill: 'Turn on more lights', glow: 'Get brighter', trail: 'Send light along', drift: 'Get brighter while the colors drift',
-  follow_color: 'Move the colors', spectrum: 'Equalizer',
+  follow_color: 'Move the colors', spectrum: 'Equalizer', patches: 'Moving patches',
 };
 
 export const WAVE_START_LABELS = { center: 'Center', ends: 'Both ends', start: 'Start', end: 'End' } as const;
@@ -90,9 +90,9 @@ export type RuleColor = 'own' | 'white' | { set_color: number };
 /** The sounds of a rule in the groups of its list. */
 export const RULE_SOUND_GROUPS: Record<string, RuleSound[]> = {
   'Things that happen': ['beat', 'kick', 'snare', 'hi_hat', 'drop', 'loud_jump'],
-  'Things that rise and fall': ['volume', 'bass', 'middle', 'high', 'melody', 'drums', 'bands'],
+  'Things that rise and fall': ['volume', 'bass', 'middle', 'high', 'melody', 'held_note', 'own_range', 'drums', 'bands'],
   'More that happen': ['bar_start', 'bass_hit', 'middle_hit', 'high_hit', 'own_hit'],
-  'More that rise and fall': ['energy', 'build_up', 'quiet_break', 'tone', 'note', 'bass_note', 'chord', 'own_range', 'left', 'right'],
+  'More that rise and fall': ['energy', 'build_up', 'quiet_break', 'tone', 'note', 'bass_note', 'chord', 'left', 'right'],
 };
 
 export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
@@ -113,10 +113,13 @@ export interface MusicKey {
 
 export type TempoSpeed = 'half' | 'as_found' | 'double';
 
-export interface OwnRange {
-  /** In Hz, 20 to 16000. */
+/** In Hz, 20 to 16000. */
+export interface SoundRange {
   lowest: number;
   highest: number;
+}
+
+export interface OwnRange extends SoundRange {
   /** 1.5 to 12, like the hit strength. */
   threshold: number;
 }
@@ -191,25 +194,26 @@ export const RULE_EFFECTS_FOR_SOUND: Record<RuleSound, RuleEffect[]> = {
   snare: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
   hi_hat: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
   drop: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
-  volume: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
-  bass: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
-  middle: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
-  high: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
-  tone: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
-  note: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
-  drums: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
-  melody: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
-  build_up: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
-  quiet_break: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
-  bass_note: ['follow_color', 'glow', 'fill', 'trail', 'drift'],
-  chord: ['follow_color', 'glow', 'fill', 'trail', 'drift'],
+  volume: ['fill', 'glow', 'trail', 'drift', 'follow_color', 'patches'],
+  bass: ['fill', 'glow', 'trail', 'drift', 'follow_color', 'patches'],
+  middle: ['fill', 'glow', 'trail', 'drift', 'follow_color', 'patches'],
+  high: ['fill', 'glow', 'trail', 'drift', 'follow_color', 'patches'],
+  tone: ['fill', 'glow', 'trail', 'drift', 'follow_color', 'patches'],
+  note: ['fill', 'glow', 'trail', 'drift', 'follow_color', 'patches'],
+  drums: ['fill', 'glow', 'trail', 'drift', 'follow_color', 'patches'],
+  melody: ['fill', 'glow', 'trail', 'drift', 'follow_color', 'patches'],
+  build_up: ['fill', 'glow', 'trail', 'drift', 'follow_color', 'patches'],
+  quiet_break: ['fill', 'glow', 'trail', 'drift', 'follow_color', 'patches'],
+  bass_note: ['follow_color', 'glow', 'fill', 'trail', 'drift', 'patches'],
+  chord: ['follow_color', 'glow', 'fill', 'trail', 'drift', 'patches'],
   own_hit: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
   loud_jump: ['flash', 'ripple', 'color_wave', 'sparkle', 'next_color'],
-  own_range: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
-  left: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
-  right: ['fill', 'glow', 'trail', 'drift', 'follow_color'],
-  energy: ['glow', 'follow_color', 'fill', 'trail', 'drift'],
+  own_range: ['fill', 'glow', 'trail', 'drift', 'follow_color', 'patches'],
+  left: ['fill', 'glow', 'trail', 'drift', 'follow_color', 'patches'],
+  right: ['fill', 'glow', 'trail', 'drift', 'follow_color', 'patches'],
+  energy: ['glow', 'follow_color', 'fill', 'trail', 'drift', 'patches'],
   bands: ['spectrum'],
+  held_note: ['patches', 'glow', 'fill', 'drift'],
 };
 
 export interface RuleArea {
@@ -239,6 +243,16 @@ export interface LightRule {
   flash_shape: FlashShape | null;
   /** Set when switching from a Pulse without any chosen timing, to keep its own fade. */
   automatic_fade: boolean;
+  /** Makes a loud hit brighter than a soft one, from darkest to brightness. */
+  louder_is_brighter: boolean;
+  /** 0 to 1. */
+  darkest: number;
+  /** The part of the sound for own_range, own_hit and held_note. Null uses the one in Detect, or voices for held_note. */
+  range: SoundRange | null;
+  /** 1 to 8 seconds until a held note is at full strength. */
+  grow_seconds: number;
+  /** 1 to 15 lights for each spot of sparkle or patches. */
+  size: number;
 }
 
 export function defaultLightRule(): LightRule {
@@ -260,6 +274,11 @@ export function defaultLightRule(): LightRule {
     smoothness: 0,
     flash_shape: null,
     automatic_fade: false,
+    louder_is_brighter: false,
+    darkest: 0.1,
+    range: null,
+    grow_seconds: 3,
+    size: 1,
   };
 }
 
@@ -527,6 +546,12 @@ export function correctedOwnRange(value: unknown): OwnRange {
   };
 }
 
+function correctedSoundRange(value: unknown): SoundRange | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const { lowest, highest } = correctedOwnRange(value);
+  return { lowest, highest };
+}
+
 /** Keeps the key order that JSON text comparisons expect. Older choices get the defaults. */
 export function correctedDetect(value: unknown): DetectSettings {
   const fields = typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
@@ -632,7 +657,25 @@ export function correctedLightRule(value: unknown): LightRule {
     smoothness: correctedSmoothness(fields.smoothness),
     flash_shape: correctedFlashShape(fields.flash_shape),
     automatic_fade: fields.automatic_fade === true,
+    louder_is_brighter: fields.louder_is_brighter === true,
+    darkest: correctedShare(fields.darkest, fallback.darkest),
+    range: correctedSoundRange(fields.range),
+    grow_seconds: correctedRange(fields.grow_seconds, 1, 8, fallback.grow_seconds),
+    size: correctedRange(fields.size, 1, 15, fallback.size),
   };
+}
+
+/** Another effect with spots of a size that suits it, as patches are much larger than sparkles. */
+export function withEffect(rule: LightRule, effect: RuleEffect): LightRule {
+  const spots = effect === rule.effect ? {}
+    : effect === 'patches' ? { count: 3, size: 10 }
+      : rule.effect === 'patches' ? { count: defaultLightRule().count, size: defaultLightRule().size } : {};
+  return correctedLightRule({ ...rule, effect, ...spots });
+}
+
+/** Whether it follows a part of the sound that it can choose. */
+export function hasRange({ sound }: LightRule): boolean {
+  return sound === 'own_range' || sound === 'own_hit' || sound === 'held_note';
 }
 
 /** Each side of the sound fills its half of the strip, from the middle outwards. */

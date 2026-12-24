@@ -146,6 +146,16 @@ Update or delete this file when it no longer matches the code. The code is right
   level from -60 dB (0) to 0 dB (1), unlike every other level, which is compared with the song. The user must be able to set
   the white limit above anything in a song. While it is on, places without light may be fully dark (`goes_dark`).
 - **Nine additions to Detect**, in code and tests with generated sound only:
+- **Louder hits, a range per rule, held notes and moving patches**, also at the user's request. **Tested only with made-up
+  sounds, not with real songs, in the app or on the strip.** All new `LightRule` fields have defaults, so older rules play as before.
+  - `hit_strength.rs`: how far a hit rises above the sound before it, compared with the strongest recent one, which halves
+    every 15 s. It can still grow for 50 ms after the hit. A predicted beat uses the mean of the last four beats until it is heard.
+  - `RuleRanges` (`music_rules.rs`) gives each different range a place. The listener measures its level, hits and held note
+    there, and `HitRange::RuleRange(place)` is its hit. A held note without a range uses 300 to 3000 Hz.
+  - `held_notes.rs` runs only if a rule needs it. For *This computer* it keeps the center of the stereo sound. A centered
+    instrument passes for a voice. In a prototype, a quiet voice among chords was heard for only 0.8 of 3.2 s.
+  - `RuleEffect::Patches` mixes colors where patches of several rules meet; everywhere else the brightest rule wins.
+  - *Colors that follow the song* (`SONG_RULES`) and the built-in look *Follow the Song* have the same three rules.
   - `loudness_changes.rs` finds pauses, sudden loud moments and the energy; `stereo.rs` measures the left and right
     channel, which `sound_input.rs` passes beside the mono sound; `tempo_help.rs` applies half, double and the tapped
     tempo, and leaves out beats that do not fit it. The own range is measured in `SoundAnalyzer::set_own_range`.
@@ -212,6 +222,11 @@ and are **not yet tried with real songs or on the strip**. The values of the rea
 - [ ] Sparkle with fast hi-hats: Smooth fades visibly slower than Sharp
 - [ ] Calm music with Sparkle shows the note about missing high hits, and Level does not
 - [ ] **Light each side** keeps the pattern that played, and turning it off takes the two rules away
+- [ ] *Colors that follow the song*: beats flash green, louder ones brighter; orange follows the bass; red grows with a long sung note
+- [ ] *Held note* with real songs, which go into `local-test-files/`: a clear singer, a quiet singer, and a song without singing
+- [ ] *Louder hits shine brighter* shows a clear difference between soft and loud beats
+- [ ] Two rules with different ranges follow different instruments
+- [ ] Patches move slowly and without jumps, and orange and red mix where they meet
 - [ ] My rules: every sentence matches what the strip does, also for the rarer sounds
 - [ ] **Dark when quiet, white when loud**: a quiet part is dark, and the loudest part turns white without flicker
 - [ ] A **White above** higher than the song never shows white, and **This is the loudest** sets it to a loud moment

@@ -1,4 +1,5 @@
-import type { LightRule, RuleArea, RuleEffect, RuleSound } from './musicChoices';
+import { frequencyLabel } from './detectGroups';
+import type { LightRule, RuleArea, RuleEffect, RuleSound, SoundRange } from './musicChoices';
 
 /** The parts of the strip that a rule can light, and how a sentence calls them. */
 export const RULE_PLACES: { label: string; words: string; area: RuleArea }[] = [
@@ -32,7 +33,7 @@ export const RULE_SOUND_HELP: Record<RuleSound, string> = {
   bass_hit: 'Any sudden deep sound, such as a bass string or a kick drum.',
   middle_hit: 'Any sudden sound between deep and high, such as a clap, a guitar or a snare.',
   high_hit: 'Any sudden high sound, such as a cymbal or a hi-hat.',
-  own_hit: 'Any sudden sound in the part that you picked as My range, under Detect.',
+  own_hit: 'Any sudden sound in a part of the sound, from low to high, that you choose below.',
   volume: 'How loud everything is together.',
   bass: 'How loud the deep sounds are.',
   middle: 'How loud the sounds between deep and high are, such as voices and guitars.',
@@ -40,7 +41,8 @@ export const RULE_SOUND_HELP: Record<RuleSound, string> = {
   drums: 'How loud the short, hard sounds are.',
   melody: 'How loud the held notes are, such as singing or strings.',
   bands: 'All sounds at once, side by side from deep to high.',
-  own_range: 'How loud the part is that you picked as My range, under Detect.',
+  own_range: 'How loud a part of the sound is, from low to high, that you choose below.',
+  held_note: 'Grows while one note goes on, such as a long sung "aaa", and fades after it. It listens to the center of the sound, where the singer usually is. A long note of an instrument there counts too.',
   left: 'How loud the left side is. It needs stereo sound from this computer.',
   right: 'How loud the right side is. It needs stereo sound from this computer.',
   tone: 'Whether the music sounds deep and dark, or high and bright.',
@@ -65,6 +67,7 @@ export const RULE_EFFECT_HELP: Record<RuleEffect, string> = {
   drift: 'All its lights get brighter and dimmer together, while your colors slowly move along.',
   follow_color: 'The sound moves your colors towards the first or the last one. It only moves colors, so another rule has to make the light.',
   spectrum: 'Each place shows one part of the sound, deep at one end and high at the other, as bright as it is loud.',
+  patches: 'Soft spots wander slowly along the strip. They grow and get brighter with the sound, and their colors mix where they meet those of another rule.',
 };
 
 const EVERY_BEATS = { 1: 'On each beat', 2: 'On every second beat', 4: 'On every fourth beat' } as const;
@@ -82,7 +85,7 @@ const LEVELS: Partial<Record<RuleSound, string>> = {
   drums: 'The louder the drums', melody: 'The louder the voice and melody', own_range: 'The louder my range',
   left: 'The louder the left side of the sound', right: 'The louder the right side of the sound',
   tone: 'The higher the sound', bass_note: 'The stronger the bass note', chord: 'The clearer the chord',
-  build_up: 'The stronger the build-up', quiet_break: 'The clearer the break without bass', energy: 'The livelier the music',
+  build_up: 'The stronger the build-up', quiet_break: 'The clearer the break without bass', energy: 'The livelier the music', held_note: 'The longer a note is held',
 };
 
 /** How it starts when the sound only moves from one place to another. */
@@ -100,22 +103,26 @@ function momentEffect({ effect, count }: LightRule, place: string): string {
   }
 }
 
-function levelEffect(effect: RuleEffect, place: string): string {
+const patchWords = (count: number) => count === 1 ? 'a moving patch' : `${count} moving patches`;
+
+function levelEffect({ effect, count }: LightRule, place: string): string {
   switch (effect) {
     case 'fill': return `the more lights turn on across ${place}`;
     case 'trail': return `the brighter the light that travels along ${place}`;
     case 'drift': return `the brighter ${place}, while its colors drift`;
     case 'follow_color': return `the further the colors move on ${place}`;
+    case 'patches': return `the larger and brighter ${patchWords(count)} on ${place}`;
     default: return `the brighter ${place}`;
   }
 }
 
-function changeEffect(effect: RuleEffect, place: string): string {
+function changeEffect({ effect, count }: LightRule, place: string): string {
   switch (effect) {
     case 'fill': return `turn on more or fewer lights across ${place}`;
     case 'trail': return `send a brighter or dimmer light along ${place}`;
     case 'drift': return `make ${place} brighter or dimmer, while its colors drift`;
     case 'follow_color': return `move through the colors on ${place}`;
+    case 'patches': return `make ${patchWords(count)} larger or smaller on ${place}`;
     default: return `make ${place} brighter or dimmer`;
   }
 }
@@ -130,15 +137,25 @@ export function movesColors(rule: LightRule): boolean {
   return onlyMovesColors(rule) || rule.effect === 'color_wave' || rule.effect === 'drift';
 }
 
+/** Whether its sound has louder and softer hits, and it makes a light that can show them. */
+export function hitsHaveStrength(rule: LightRule): boolean {
+  const { sound } = rule;
+  return !onlyMovesColors(rule) && (sound === 'beat' || (sound in MOMENTS && sound !== 'drop' && sound !== 'loud_jump'));
+}
+
+const rangeWords = ({ lowest, highest }: SoundRange) => `${frequencyLabel(lowest)} to ${frequencyLabel(highest)}`;
+
 /** What a rule does, in one sentence. */
 export function ruleSentence(rule: LightRule): string {
-  const { sound, effect, color } = rule;
+  const { sound, effect, color, range } = rule;
+  const louder = hitsHaveStrength(rule) && rule.louder_is_brighter ? ', brighter when it is louder' : '';
   const place = placeWords(rule.area);
   const inColor = onlyMovesColors(rule) || color === 'own' ? '' : color === 'white' ? ', in white' : `, in color ${color.set_color + 1}`;
   if (sound === 'bands') return `Show an equalizer, low to high sounds, on ${place}${inColor}.`;
-  const moment = sound === 'beat' ? EVERY_BEATS[rule.every_beats] : MOMENTS[sound];
-  if (moment) return `${moment}, ${momentEffect(rule, place)}${inColor}.`;
+  const moment = sound === 'beat' ? EVERY_BEATS[rule.every_beats] : sound === 'own_hit' && range ? `On each hit from ${rangeWords(range)}` : MOMENTS[sound];
+  if (moment) return `${moment}, ${momentEffect(rule, place)}${inColor}${louder}.`;
   const change = CHANGES[sound];
-  if (change && (effect === 'follow_color' || !LEVELS[sound])) return `${change}, ${changeEffect(effect, place)}${inColor}.`;
-  return `${LEVELS[sound]}, ${levelEffect(effect, place)}${inColor}.`;
+  if (change && (effect === 'follow_color' || !LEVELS[sound])) return `${change}, ${changeEffect(rule, place)}${inColor}.`;
+  const level = sound === 'own_range' && range ? `The louder the sounds from ${rangeWords(range)}` : LEVELS[sound];
+  return `${level}, ${levelEffect(rule, place)}${inColor}.`;
 }

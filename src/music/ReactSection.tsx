@@ -148,6 +148,7 @@ export function ReactSection({ choices, colors, hasOneColor, musicPlays, calming
         {needed && <MissingSound key={style} style={style} needed={needed} />}
         {usesRules ? (
           <RuleEditor rules={choices.rules} onChange={rules => onChange({ rules })}
+            onSong={rules => onChange({ rules, use_loudness: true, strength: 100 })}
             calming={calming} musicPlays={musicPlays}
             colorChoices={{
               colors, countHint: colors.length === 0 && chosenCombination(choices).source === RANDOM_COLORS ? 4 : undefined,

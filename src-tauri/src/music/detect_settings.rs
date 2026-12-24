@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::beat_detection::{BeatLine, HIGHEST_THRESHOLD, LOWEST_THRESHOLD};
+use super::music_rules::RuleRanges;
 use super::note_analysis::{DetectedKey, NOTE_CLARITY};
 
 pub const DEFAULT_HIT_THRESHOLD: f32 = 3.0;
@@ -80,6 +81,20 @@ impl OwnRange {
             highest: highest.clamp(least_highest, HIGHEST_FREQUENCY),
             threshold: corrected_hit_threshold(self.threshold),
         }
+    }
+}
+
+/// A part of the sound that one rule follows, in Hz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SoundRange {
+    pub lowest: u16,
+    pub highest: u16,
+}
+
+impl SoundRange {
+    pub fn corrected(self) -> Self {
+        let OwnRange { lowest, highest, .. } = OwnRange { lowest: self.lowest, highest: self.highest, ..OwnRange::default() }.corrected();
+        Self { lowest, highest }
     }
 }
 
@@ -193,11 +208,12 @@ pub struct ListenSettings {
     pub hit_threshold: f32,
     pub drum_beats: bool,
     pub detect: DetectSettings,
+    pub rule_ranges: RuleRanges,
 }
 
 impl Default for ListenSettings {
     fn default() -> Self {
-        Self { beat_line: None, hit_threshold: DEFAULT_HIT_THRESHOLD, drum_beats: false, detect: DetectSettings::default() }
+        Self { beat_line: None, hit_threshold: DEFAULT_HIT_THRESHOLD, drum_beats: false, detect: DetectSettings::default(), rule_ranges: RuleRanges::default() }
     }
 }
 

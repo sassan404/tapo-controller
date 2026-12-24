@@ -1,13 +1,15 @@
 import { useId, useState } from 'react';
+import { Hint } from '../components/Hint';
 import type { SegmentColor } from '../segmentAnimation';
 import { segmentStyle } from '../segmentStyle';
 import {
-  correctedLightRule, LightRule, RULE_EFFECT_LABELS, RULE_EFFECTS_FOR_SOUND, RULE_SOUND_GROUPS, RULE_SOUND_LABELS,
-  RuleColor, RuleEffect, RuleSound, SpectrumBands, WAVE_START_LABELS, WaveStart,
+  correctedLightRule, hasRange, LightRule, RULE_EFFECT_LABELS, RULE_EFFECTS_FOR_SOUND, RULE_SOUND_GROUPS, RULE_SOUND_LABELS,
+  RuleColor, RuleEffect, RuleSound, SoundRange, SpectrumBands, WAVE_START_LABELS, WaveStart, withEffect,
 } from './musicChoices';
 import { HINTS } from './musicHints';
 import { BeatCountChoice, Choice, labelClassName, RowLabel, rowClassName, Slider, SmoothnessSlider } from './MusicStyleSettings';
-import { isSamePlace, onlyMovesColors, RULE_EFFECT_HELP, RULE_PLACES, RULE_SOUND_HELP } from './ruleWords';
+import { RangeSliders, SOUND_RANGES } from './OwnRangePicker';
+import { hitsHaveStrength, isSamePlace, onlyMovesColors, RULE_EFFECT_HELP, RULE_PLACES, RULE_SOUND_HELP } from './ruleWords';
 
 const selectClassName = 'px-2 py-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-sm text-zinc-200';
 
@@ -33,6 +35,35 @@ export function WhiteNote({ onAllowWhite }: { onAllowWhite: () => void }) {
   );
 }
 
+/** Which part of the sound a rule follows. */
+function RangeChoice({ id, rule, onChange }: { id: string; rule: LightRule; onChange: (range: SoundRange | null) => void }) {
+  const [wantsSliders, setWantsSliders] = useState(false);
+  const { range, sound } = rule;
+  // A held note without a range is looked for where voices are
+  const shown = range ?? (sound === 'held_note' ? SOUND_RANGES.Voices : null);
+  // Nobody sings as deep as the bass or as high as the cymbals
+  const choices = Object.entries(SOUND_RANGES).filter(([label]) => sound !== 'held_note' || label === 'Voices');
+  const known = choices.find(([, ends]) => shown?.lowest === ends.lowest && shown.highest === ends.highest)?.[0];
+  const isCustom = wantsSliders || (shown !== null && !known);
+  return (
+    <div className={rowClassName}>
+      <RowLabel id={`${id}-range`} label="Part of the sound" hint={HINTS.ruleRange} />
+      <div className="flex-1 space-y-3">
+        <div role="group" aria-labelledby={`${id}-range`} className="flex flex-wrap gap-1">
+          {choices.map(([label, ends]) => (
+            <Choice key={label} label={label} pressed={!isCustom && known === label} onClick={() => { setWantsSliders(false); onChange({ ...ends }); }} />
+          ))}
+          {sound !== 'held_note' && (
+            <Choice label="As in Detect" pressed={!isCustom && shown === null} onClick={() => { setWantsSliders(false); onChange(null); }} />
+          )}
+          <Choice label="Another part" pressed={isCustom} onClick={() => { setWantsSliders(true); onChange(shown ?? { ...SOUND_RANGES.Voices }); }} />
+        </div>
+        {isCustom && shown && <div className="flex flex-wrap gap-4"><RangeSliders range={shown} onChange={onChange} /></div>}
+      </div>
+    </div>
+  );
+}
+
 /** Everything that can be changed in one rule: the sound, what it does, where, and the details of that. */
 export function RuleForm({ rule, colorChoices, onChange }: {
   rule: LightRule;
@@ -47,6 +78,7 @@ export function RuleForm({ rule, colorChoices, onChange }: {
   const effects = RULE_EFFECTS_FOR_SOUND[sound];
   const isCustom = wantsCustom || !RULE_PLACES.some(place => isSamePlace(place.area, area));
   const usesColor = !onlyMovesColors(rule);
+  const louder = hitsHaveStrength(rule) && rule.louder_is_brighter;
   const usesSpeed = effect === 'ripple' || effect === 'color_wave' || effect === 'trail';
   const usesSmoothness = effect === 'flash' || effect === 'sparkle' || effect === 'next_color';
   const colorCount = Math.max(colors.length, countHint ?? 0, typeof color === 'object' ? color.set_color + 1 : 0);
@@ -61,7 +93,7 @@ export function RuleForm({ rule, colorChoices, onChange }: {
             onChange={event => {
               const picked = event.target.value as RuleSound;
               const fitting = RULE_EFFECTS_FOR_SOUND[picked];
-              update({ sound: picked, effect: fitting.includes(effect) ? effect : fitting[0] });
+              onChange(withEffect({ ...rule, sound: picked }, fitting.includes(effect) ? effect : fitting[0]));
             }}>
             {Object.entries(RULE_SOUND_GROUPS).map(([group, sounds]) => (
               <optgroup key={group} label={group}>
@@ -73,6 +105,8 @@ export function RuleForm({ rule, colorChoices, onChange }: {
         </div>
       </div>
 
+      {hasRange(rule) && <RangeChoice key={sound} id={id} rule={rule} onChange={range => update({ range })} />}
+
       <div className={rowClassName}>
         {effects.length > 1
           ? <label htmlFor={`${id}-effect`} className={labelClassName}>What it does</label>
@@ -80,7 +114,7 @@ export function RuleForm({ rule, colorChoices, onChange }: {
         <div className="space-y-1">
           {effects.length > 1 && (
             <select id={`${id}-effect`} aria-describedby={`${id}-effect-help`} value={effect} className={selectClassName}
-              onChange={event => update({ effect: event.target.value as RuleEffect })}>
+              onChange={event => onChange(withEffect(rule, event.target.value as RuleEffect))}>
               {effects.map(listed => <option key={listed} value={listed}>{RULE_EFFECT_LABELS[listed]}</option>)}
             </select>
           )}
@@ -157,9 +191,23 @@ export function RuleForm({ rule, colorChoices, onChange }: {
         </div>
       )}
 
+      {hitsHaveStrength(rule) && (
+        <div className="flex items-center gap-1.5">
+          <label className="flex items-center gap-2 text-sm text-zinc-300">
+            <input type="checkbox" checked={louder} onChange={event => update({ louder_is_brighter: event.target.checked })} />
+            Louder hits shine brighter
+          </label>
+          <Hint about="Louder hits shine brighter" hint={HINTS.louderIsBrighter} />
+        </div>
+      )}
+
       <div className="flex flex-wrap gap-4">
+        {louder && (
+          <Slider label="Softest hit" hint={HINTS.softestHit} value={Math.round(Math.min(rule.darkest, rule.brightness) * 100)}
+            onChange={darkest => update({ darkest: darkest / 100, brightness: Math.max(rule.brightness, darkest / 100) })} />
+        )}
         {usesColor && (
-          <Slider label="Brightness" hint={HINTS.ruleBrightness} value={Math.round(rule.brightness * 100)} onChange={brightness => update({ brightness: brightness / 100 })} />
+          <Slider label={louder ? 'Loudest hit' : 'Brightness'} hint={HINTS.ruleBrightness} value={Math.round(rule.brightness * 100)} onChange={brightness => update({ brightness: brightness / 100 })} />
         )}
         {usesSpeed && (
           <Slider label="Speed" hint={HINTS.speed} value={rule.speed} lowest={10} highest={45} step={1} format={value => `${value} segments/s`} onChange={speed => update({ speed })} />
@@ -169,6 +217,16 @@ export function RuleForm({ rule, colorChoices, onChange }: {
         )}
         {effect === 'sparkle' && (
           <Slider label="Lights each time" hint={HINTS.sparkleCount} value={rule.count} lowest={1} highest={6} step={1} format={value => `${value}`} onChange={count => update({ count })} />
+        )}
+        {effect === 'patches' && (
+          <Slider label="Patches" hint={HINTS.patchCount} value={rule.count} lowest={1} highest={6} step={1} format={value => `${value}`} onChange={count => update({ count })} />
+        )}
+        {(effect === 'sparkle' || effect === 'patches') && (
+          <Slider label="Size" hint={HINTS.spotSize} value={rule.size} lowest={effect === 'patches' ? 3 : 1} highest={15} step={1}
+            format={value => value === 1 ? '1 light' : `${value} lights`} onChange={size => update({ size })} />
+        )}
+        {sound === 'held_note' && (
+          <Slider label="Grows for" hint={HINTS.growSeconds} value={rule.grow_seconds} lowest={1} highest={8} step={1} format={value => `${value} s`} onChange={grow_seconds => update({ grow_seconds })} />
         )}
         {effect === 'color_wave' && (
           <Slider label="Glow behind it" hint={HINTS.ruleLength} value={rule.fade_milliseconds} lowest={100} highest={2000} step={50}

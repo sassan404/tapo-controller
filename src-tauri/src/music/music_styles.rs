@@ -4,10 +4,12 @@ use tokio::time::Instant;
 
 use super::beat_clock::{automatic_flash_level, fade_level_limited, shaped_flash_level, smooth_flash_level};
 use super::color_reaction::{color_change_progress, follow as follow_colors, next_on_beat, next_on_beat_transition};
-use super::music_rules::{LightRule, RuleArea, RuleColor, RuleEffect, RuleSound};
+use super::held_notes::HeldNote;
+use super::music_rules::{LightRule, RuleArea, RuleColor, RuleEffect, RuleRanges, RuleSound, MAXIMUM_LIGHT_RULES};
 use super::note_analysis::{circle_of_fifths_target, note_light};
 use super::bass_and_chords::Chord;
 use super::sound_analysis::SoundLevels;
+use crate::live_scenes::color_mixing::mix;
 use crate::segments::SegmentState;
 
 /// How bright the calm version of the colors is in silence, as a share of their brightness.
@@ -95,6 +97,8 @@ where
 pub struct StylePulse {
     pub started_at: Instant,
     pub pulse_count: u64,
+    /// From 0 to 1, how strong the beat is.
+    pub strength: f32,
 }
 
 /// What was hit. The styles only use the first three.
@@ -110,19 +114,34 @@ pub enum HitRange {
     Drop,
     OwnRange,
     LoudJump,
+    /// A hit in the range of a rule, at its place in `RuleRanges`.
+    RuleRange(u8),
 }
 
 impl HitRange {
-    pub const ALL: [Self; 10] = [
+    const SHARED: [Self; 10] = [
         Self::Bass, Self::Middle, Self::High, Self::Kick, Self::Snare, Self::HiHat, Self::BarStart, Self::Drop,
         Self::OwnRange, Self::LoudJump,
     ];
 
-    /// Its place in `ALL` and in every list with one value for each.
-    pub fn index(self) -> usize {
-        self as usize
+    /// The one at this place in every list with one value for each.
+    pub fn at(index: usize) -> Self {
+        Self::SHARED.get(index).copied().unwrap_or_else(|| Self::RuleRange((index - Self::SHARED.len()) as u8))
     }
 
+    pub fn index(self) -> usize {
+        match self {
+            Self::RuleRange(place) => Self::SHARED.len() + usize::from(place),
+            shared => Self::SHARED.iter().position(|&listed| listed == shared).unwrap_or_default(),
+        }
+    }
+
+    pub fn of_rule(rule: &LightRule, ranges: &RuleRanges) -> Option<Self> {
+        let own = ranges.place(rule).filter(|_| rule.sound == RuleSound::OwnHit).map(|place| Self::RuleRange(place as u8));
+        own.or_else(|| Self::of_sound(rule.sound))
+    }
+
+    /// What a rule without a range of its own follows.
     pub fn of_sound(sound: RuleSound) -> Option<Self> {
         match sound {
             RuleSound::BassHit => Some(Self::Bass),
@@ -140,15 +159,19 @@ impl HitRange {
     }
 }
 
-pub const HIT_RANGE_COUNT: usize = HitRange::ALL.len();
+pub const HIT_RANGE_COUNT: usize = HitRange::SHARED.len() + MAXIMUM_LIGHT_RULES;
 /// The sounds with a level that can travel along the strip.
-pub const TRAIL_COUNT: usize = 16;
+pub const TRAIL_COUNT: usize = SHARED_TRAILS + MAXIMUM_LIGHT_RULES;
+/// After these come the ranges of the rules.
+const SHARED_TRAILS: usize = 16;
 
 #[derive(Debug, Clone, Copy)]
 pub struct StyleHit {
     pub started_at: Instant,
     pub range: HitRange,
     pub seed: u64,
+    /// From 0 to 1, compared with the strongest recent one.
+    pub strength: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -218,8 +241,14 @@ pub struct StyleMoment<'moment> {
     pub own_range: f32,
     pub energy: f32,
     pub sides: [f32; 2],
+    /// The ranges of the rules, with the level and the held note in each.
+    pub rule_ranges: RuleRanges,
+    pub range_levels: [f32; MAXIMUM_LIGHT_RULES],
+    pub held_notes: [HeldNote; MAXIMUM_LIGHT_RULES],
+    /// The time that patches have wandered.
+    pub wandered_seconds: f32,
     /// Recent trail samples for volume, bass, middle, high, tone, note, drums, melody, build-up,
-    /// break, bass note, chord, own range, energy, left and right.
+    /// break, bass note, chord, own range, energy, left, right and the ranges of the rules.
     pub sound_trails: [&'moment [TrailSample]; TRAIL_COUNT],
 }
 
@@ -270,7 +299,7 @@ pub fn render(style: MusicStyle, moment: &StyleMoment) -> Vec<SegmentState> {
                 }
                 MusicStyle::Ripple => {
                     let along = distance_from_start(position, segment_count, moment.wave_start);
-                    let share = ripple_share(along, &ripple_launches, moment.at, moment.wave_speed, moment.ripple_tail);
+                    let share = ripple_share(along, ripple_launches.iter().map(|&at| (at, 1.0)), moment.at, moment.wave_speed, moment.ripple_tail);
                     (moment.palette[position], share)
                 }
                 MusicStyle::Trail => {
@@ -353,7 +382,7 @@ pub fn render_rules(rules: &[LightRule], moment: &StyleMoment) -> Vec<SegmentSta
                 }
             }
             RuleEffect::FollowColor => {
-                let Some(target) = color_place(rule.sound, moment) else { continue };
+                let Some(target) = color_place(rule, moment) else { continue };
                 let amount = rule.amount.clamp(0.0, 1.0) * moment.presence.clamp(0.0, 1.0);
                 if amount <= 0.0 {
                     continue;
@@ -384,6 +413,8 @@ pub fn render_rules(rules: &[LightRule], moment: &StyleMoment) -> Vec<SegmentSta
         .map(|position| {
             let mut brightest = 0.0f32;
             let mut best_color = colors[position];
+            let mut patches: Vec<(SegmentState, f32)> = Vec::new();
+            let mut patch_wins = false;
             for (rule, frame) in rules.iter().zip(&frames) {
                 if !rule.enabled || !is_light_effect(rule.effect) {
                     continue;
@@ -391,9 +422,9 @@ pub fn render_rules(rules: &[LightRule], moment: &StyleMoment) -> Vec<SegmentSta
                 let Some(area_position) = frame.lookup[position] else { continue };
                 let raw = light_rule_share(rule, frame, moment, area_position.local, area_position.length);
                 let intensity = (raw * rule.brightness).clamp(0.0, 1.0);
-                if intensity > brightest {
-                    brightest = intensity;
-                    best_color = match rule.color {
+                let is_patch = rule.effect == RuleEffect::Patches;
+                if intensity > brightest || (is_patch && intensity > 0.0) {
+                    let color = match rule.color {
                         RuleColor::Own => {
                             let is_white = !rule.flashes_like_pulse() || raw >= WHITE_FLASH_FROM;
                             if moment.white_flash && is_white && rule.effect == RuleEffect::Flash && rule.sound == RuleSound::Beat {
@@ -413,7 +444,16 @@ pub fn render_rules(rules: &[LightRule], moment: &StyleMoment) -> Vec<SegmentSta
                             .copied()
                             .unwrap_or(colors[position]),
                     };
+                    if is_patch {
+                        patches.push((color, intensity * intensity));
+                    }
+                    if intensity > brightest {
+                        (brightest, best_color, patch_wins) = (intensity, color, is_patch);
+                    }
                 }
+            }
+            if patch_wins && patches.len() > 1 {
+                best_color = mix(&patches);
             }
             finish_segment(moment.palette[position], best_color, brightest, moment, lowest)
         })
@@ -505,7 +545,8 @@ struct RuleFrame {
     lookup: Vec<Option<AreaPosition>>,
     events: Vec<RuleEvent>,
     wave_launches: Vec<WaveLaunch>,
-    ripple_launches: Vec<Instant>,
+    /// With the share of its light that each ring gets.
+    ripple_launches: Vec<(Instant, f32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -513,6 +554,8 @@ struct RuleEvent {
     started_at: Instant,
     seed: u64,
     color_index: u64,
+    /// The share of its light that this hit gets.
+    light: f32,
 }
 
 impl RuleFrame {
@@ -521,7 +564,7 @@ impl RuleFrame {
         let lookup = area_lookup(segment_count, &copies);
         let events = rule_events(rule, moment);
         let wave_launches = events.iter()
-            .map(|event| WaveLaunch { started_at: event.started_at, color_index: event.color_index })
+            .map(|event| WaveLaunch { started_at: event.started_at, color_index: event.color_index, light: event.light })
             .collect();
         let ripple_launches = if rule.effect == RuleEffect::Ripple {
             ripple_launches_from_events(&events, moment.at)
@@ -542,16 +585,18 @@ fn rule_events(rule: &LightRule, moment: &StyleMoment) -> Vec<RuleEvent> {
                     started_at: pulse.started_at,
                     seed: pulse.pulse_count,
                     color_index: (pulse.pulse_count / every).saturating_sub(1),
+                    light: rule.hit_light(pulse.strength),
                 })
                 .collect()
         }
-        _ => match HitRange::of_sound(rule.sound) {
+        _ => match HitRange::of_rule(rule, &moment.rule_ranges) {
             Some(range) => moment.hits.iter()
                 .filter(|hit| hit.range == range)
                 .map(|hit| RuleEvent {
                     started_at: hit.started_at,
                     seed: hit.seed,
                     color_index: hit.seed.saturating_sub(1),
+                    light: rule.hit_light(hit.strength),
                 })
                 .collect(),
             None => Vec::new(),
@@ -589,12 +634,54 @@ fn sound_level(sound: RuleSound, moment: &StyleMoment) -> f32 {
 }
 
 /// Where in the palette a sound moves the colors, or `None` while it leaves them alone.
-fn color_place(sound: RuleSound, moment: &StyleMoment) -> Option<f32> {
-    match sound {
+fn color_place(rule: &LightRule, moment: &StyleMoment) -> Option<f32> {
+    match rule.sound {
         RuleSound::BassNote => moment.bass_note.map(circle_of_fifths_target),
         RuleSound::Chord => moment.chord.map(Chord::place),
-        _ => Some(sound_level(sound, moment)),
+        _ => Some(rule_level(rule, moment)),
     }
+}
+
+/// How strong the sound of a rule is, in its own range if it has one.
+fn rule_level(rule: &LightRule, moment: &StyleMoment) -> f32 {
+    match (moment.rule_ranges.place(rule), rule.sound) {
+        (Some(place), RuleSound::HeldNote) => moment.held_notes[place].level(rule.grow_seconds),
+        (Some(place), _) => moment.range_levels[place],
+        (None, sound) => sound_level(sound, moment),
+    }
+}
+
+/// How bright a place is that several wandering spots may cover. They grow with the sound.
+fn patches_share(rule: &LightRule, level: f32, local: usize, length: usize, seconds: f32) -> f32 {
+    if level <= 0.0 {
+        return 0.0;
+    }
+    let half_width = f32::from(rule.size.max(3)) * (0.5 + level) / 2.0;
+    // Rules in other colors wander elsewhere
+    let color = match rule.color {
+        RuleColor::SetColor(index) => index as f32,
+        _ => 5.0,
+    };
+    let count = f32::from(rule.count);
+    let nearest = (0..rule.count).map(f32::from).map(|spot| {
+        let turn = spot * 2.4 + color * 1.9;
+        let wander = 0.15 * (seconds * (0.21 + 0.04 * (turn.sin())) + turn).sin() + 0.1 * (seconds * 0.37 + turn * 1.7).sin();
+        let along = (spot + 0.5) / count + wander + 0.25 * (color * 2.4).sin();
+        // Turns around at the ends
+        let place = (along.rem_euclid(2.0) - 1.0).abs();
+        let center = (1.0 - place) * length.saturating_sub(1) as f32;
+        (local as f32 - center).abs()
+    }).fold(f32::MAX, f32::min);
+    let near = nearest / half_width;
+    level.clamp(0.0, 1.0).powf(0.7) * (-near * near).exp()
+}
+
+/// How much of a sparkle reaches a place, which is all of it over the size of the sparkle.
+fn sparkle_share(event: &RuleEvent, rule: &LightRule, local: usize, length: usize) -> f32 {
+    let half_size = f32::from(rule.size.max(1) - 1) / 2.0;
+    sparkle_positions(event.seed, length, rule.count).into_iter()
+        .map(|center| (1.0 - (local.abs_diff(center) as f32 - half_size)).clamp(0.0, 1.0))
+        .fold(0.0, f32::max)
 }
 
 /// The note that gives a rule the color of its light.
@@ -630,7 +717,7 @@ fn smooth_hit_level(smoothness: u8, age: Duration, interval: Option<Duration>) -
 fn rule_interval(rule: &LightRule, moment: &StyleMoment) -> Option<Duration> {
     match rule.sound {
         RuleSound::Beat => moment.pulse_interval.map(|interval| interval * u32::from(rule.every_beats.max(1))),
-        _ => HitRange::of_sound(rule.sound).and_then(|range| moment.hit_intervals[range.index()]),
+        _ => HitRange::of_rule(rule, &moment.rule_ranges).and_then(|range| moment.hit_intervals[range.index()]),
     }
 }
 
@@ -658,13 +745,13 @@ fn light_rule_share(rule: &LightRule, frame: &RuleFrame, moment: &StyleMoment, l
                 .filter(|event| event.started_at <= moment.at)
                 .map(|event| {
                     let age = moment.at.saturating_duration_since(event.started_at);
-                    rule_flash_level(rule, age, interval, moment)
+                    event.light * rule_flash_level(rule, age, interval, moment)
                 })
                 .fold(0.0f32, f32::max)
         }
         RuleEffect::Ripple => {
             let along = distance_from_start(local, length, rule.start);
-            ripple_share(along, &frame.ripple_launches, moment.at, rule.speed, rule.tail)
+            ripple_share(along, frame.ripple_launches.iter().copied(), moment.at, rule.speed, rule.tail)
         }
         RuleEffect::ColorWave => {
             if frame.wave_launches.is_empty() {
@@ -680,21 +767,25 @@ fn light_rule_share(rule: &LightRule, frame: &RuleFrame, moment: &StyleMoment, l
             let interval = if rule.sound == RuleSound::Beat { between } else { sparkle_interval(rule.smoothness, between) };
             frame.events.iter()
                 .filter(|event| event.started_at <= moment.at)
-                .filter(|event| sparkle_positions(event.seed, length, rule.count).contains(&local))
                 .map(|event| {
+                    let share = sparkle_share(event, rule, local, length);
+                    if share <= 0.0 {
+                        return 0.0;
+                    }
                     let age = moment.at.saturating_duration_since(event.started_at);
-                    rule_flash_level(rule, age, interval, moment)
+                    share * event.light * rule_flash_level(rule, age, interval, moment)
                 })
                 .fold(0.0f32, f32::max)
         }
-        RuleEffect::Fill => fill_share(sound_level(rule.sound, moment), local, length, rule.start),
-        RuleEffect::Glow => sound_level(rule.sound, moment),
+        RuleEffect::Fill => fill_share(rule_level(rule, moment), local, length, rule.start),
+        RuleEffect::Glow => rule_level(rule, moment),
+        RuleEffect::Patches => patches_share(rule, rule_level(rule, moment), local, length, moment.wandered_seconds),
         RuleEffect::Trail => {
             let along = distance_from_start(local, length, rule.start);
-            let samples = trail_samples_for(rule.sound, moment);
+            let samples = trail_samples_for(rule, moment);
             trail_share(along, samples, moment.at, rule.speed)
         }
-        RuleEffect::Drift => 0.5 + 0.5 * sound_level(rule.sound, moment),
+        RuleEffect::Drift => 0.5 + 0.5 * rule_level(rule, moment),
         RuleEffect::Spectrum => {
             let along = local as f32 / (length.max(2) - 1) as f32;
             spectrum_level(moment.spectrum, rule.bands, along, moment.levels)
@@ -703,8 +794,11 @@ fn light_rule_share(rule: &LightRule, frame: &RuleFrame, moment: &StyleMoment, l
     }
 }
 
-fn trail_samples_for<'a>(sound: RuleSound, moment: &'a StyleMoment<'_>) -> &'a [TrailSample] {
-    let index = match sound {
+fn trail_samples_for<'a>(rule: &LightRule, moment: &'a StyleMoment<'_>) -> &'a [TrailSample] {
+    if let Some(place) = moment.rule_ranges.place(rule) {
+        return moment.sound_trails[SHARED_TRAILS + place];
+    }
+    let index = match rule.sound {
         RuleSound::Volume => 0,
         RuleSound::Bass => 1,
         RuleSound::Middle => 2,
@@ -741,7 +835,7 @@ fn next_color_steps(rule: &LightRule, moment: &StyleMoment) -> u64 {
             };
             count / every
         }
-        _ => match HitRange::of_sound(rule.sound) {
+        _ => match HitRange::of_rule(rule, &moment.rule_ranges) {
             Some(range) => {
                 let count = moment.hit_counts[range.index()];
                 if count > 0 {
@@ -765,7 +859,7 @@ fn next_color_progress(rule: &LightRule, moment: &StyleMoment, steps: u64) -> Op
         RuleSound::Beat => moment.pulses.iter().rev()
             .find(|pulse| pulse.pulse_count == steps * every)
             .map(|pulse| pulse.started_at),
-        _ => HitRange::of_sound(rule.sound).and_then(|range| {
+        _ => HitRange::of_rule(rule, &moment.rule_ranges).and_then(|range| {
             moment.hits.iter().rev().find(|hit| hit.range == range).map(|hit| hit.started_at)
         }),
     };
@@ -835,12 +929,14 @@ fn drift_colors(colors: &mut [SegmentState], drift: f32) {
     }
 }
 
-fn ripple_launches_from_events(events: &[RuleEvent], moment: Instant) -> Vec<Instant> {
+fn ripple_launches_from_events(events: &[RuleEvent], moment: Instant) -> Vec<(Instant, f32)> {
     let mut starts: Vec<Instant> = events.iter()
         .map(|event| event.started_at)
         .filter(|&started_at| started_at <= moment)
         .collect();
-    ripple_launches_from_starts(&mut starts)
+    ripple_launches_from_starts(&mut starts).into_iter()
+        .map(|started_at| (started_at, events.iter().find(|event| event.started_at == started_at).map_or(1.0, |event| event.light)))
+        .collect()
 }
 
 fn ripple_launches(pulses: &[StylePulse], moment: Instant) -> Vec<Instant> {
@@ -862,14 +958,14 @@ fn ripple_launches_from_starts(starts: &mut Vec<Instant>) -> Vec<Instant> {
     launches
 }
 
-fn ripple_share(along: f32, launches: &[Instant], at: Instant, speed: u8, tail: u8) -> f32 {
+fn ripple_share(along: f32, launches: impl Iterator<Item = (Instant, f32)>, at: Instant, speed: u8, tail: u8) -> f32 {
     let travel = f32::from(speed.max(1));
     let tail = f32::from(tail.max(1));
-    launches.iter()
-        .map(|&started_at| {
+    launches
+        .map(|(started_at, light)| {
             let distance = at.saturating_duration_since(started_at).as_secs_f32() * travel;
             let difference = (distance - along).abs();
-            if difference <= tail * 3.0 { (-difference / tail).exp() } else { 0.0 }
+            if difference <= tail * 3.0 { light * (-difference / tail).exp() } else { 0.0 }
         })
         .fold(0.0f32, f32::max)
 }
@@ -909,6 +1005,7 @@ fn trail_level(samples: &[TrailSample], target: Instant) -> f32 {
 struct WaveLaunch {
     started_at: Instant,
     color_index: u64,
+    light: f32,
 }
 
 fn wave_launches_from_pulses(pulses: &[StylePulse], beats_per_color: u8) -> Vec<WaveLaunch> {
@@ -918,6 +1015,7 @@ fn wave_launches_from_pulses(pulses: &[StylePulse], beats_per_color: u8) -> Vec<
         .map(|pulse| WaveLaunch {
             started_at: pulse.started_at,
             color_index: (pulse.pulse_count / every).saturating_sub(1),
+            light: 1.0,
         })
         .collect()
 }
@@ -948,7 +1046,7 @@ fn wave_front_from_launches(launches: &[WaveLaunch], along: f32, speed: f32, at:
         .map(|launch| {
             let front = at.saturating_duration_since(launch.started_at).as_secs_f32() * speed;
             let behind_front = front - along;
-            if behind_front >= 0.0 { (-behind_front / width).exp() } else { 0.0 }
+            if behind_front >= 0.0 { launch.light * (-behind_front / width).exp() } else { 0.0 }
         })
         .fold(0.0f32, f32::max)
 }
@@ -1051,6 +1149,10 @@ mod tests {
             own_range: 0.0,
             energy: 0.0,
             sides: [0.0; 2],
+            rule_ranges: RuleRanges::default(),
+            range_levels: [0.0; MAXIMUM_LIGHT_RULES],
+            held_notes: [HeldNote::default(); MAXIMUM_LIGHT_RULES],
+            wandered_seconds: 0.0,
             sound_trails: [&[]; TRAIL_COUNT],
         }
     }
@@ -1134,8 +1236,8 @@ mod tests {
             .collect::<Vec<_>>();
         let start = Instant::now();
         let pulses = [
-            StylePulse { started_at: start, pulse_count: 1 },
-            StylePulse { started_at: start + Duration::from_secs(1), pulse_count: 2 },
+            StylePulse { started_at: start, pulse_count: 1, strength: 1.0 },
+            StylePulse { started_at: start + Duration::from_secs(1), pulse_count: 2, strength: 1.0 },
         ];
         let origins = [
             (WaveStart::Center, [24, 25]),
@@ -1171,7 +1273,7 @@ mod tests {
         let start = Instant::now();
         let pulses: Vec<_> = (1..=4).map(|pulse_count| StylePulse {
             started_at: start + Duration::from_secs(pulse_count),
-            pulse_count,
+            strength: 1.0, pulse_count,
         }).collect();
         for (beats_per_color, expected_hue) in [(1, 0), (2, 120), (4, 0)] {
             let mut wave = moment(&palette, SoundLevels::default(), 0.0);
@@ -1189,8 +1291,8 @@ mod tests {
         let palette = rainbow();
         let start = Instant::now();
         let pulses = [
-            StylePulse { started_at: start, pulse_count: 1 },
-            StylePulse { started_at: start + Duration::from_millis(500), pulse_count: 2 },
+            StylePulse { started_at: start, pulse_count: 1, strength: 1.0 },
+            StylePulse { started_at: start + Duration::from_millis(500), pulse_count: 2, strength: 1.0 },
         ];
         let mut ripple = moment(&palette, SoundLevels::default(), 0.0);
         ripple.wave_start = WaveStart::Start;
@@ -1208,7 +1310,7 @@ mod tests {
     fn a_fast_ripple_has_no_dark_gaps_between_frames() {
         let palette = rainbow();
         let start = Instant::now();
-        let pulses = [StylePulse { started_at: start, pulse_count: 1 }];
+        let pulses = [StylePulse { started_at: start, pulse_count: 1, strength: 1.0 }];
         for wave_speed in [10, 25, 45] {
             for milliseconds in (0..=650).step_by(130) {
                 let mut ripple = moment(&palette, SoundLevels::default(), 0.0);
@@ -1246,7 +1348,7 @@ mod tests {
     fn sparkles_have_repeatable_positions_and_fade_after_a_high_hit() {
         let palette = rainbow();
         let start = Instant::now();
-        let hit = [StyleHit { started_at: start, range: HitRange::High, seed: 42 }];
+        let hit = [StyleHit { started_at: start, range: HitRange::High, seed: 42, strength: 1.0 }];
         let positions = sparkle_positions(42, palette.len(), 4);
         assert_eq!(positions, sparkle_positions(42, palette.len(), 4));
         assert_eq!(positions.len(), 4);
@@ -1272,9 +1374,9 @@ mod tests {
         let start = Instant::now();
         let mut drums = moment(&palette, SoundLevels::default(), 0.0);
         drums.at = start;
-        let bass_hit = [StyleHit { started_at: start, range: HitRange::Bass, seed: 1 }];
-        let middle_hit = [StyleHit { started_at: start, range: HitRange::Middle, seed: 1 }];
-        let high_hit = [StyleHit { started_at: start, range: HitRange::High, seed: 1 }];
+        let bass_hit = [StyleHit { started_at: start, range: HitRange::Bass, seed: 1, strength: 1.0 }];
+        let middle_hit = [StyleHit { started_at: start, range: HitRange::Middle, seed: 1, strength: 1.0 }];
+        let high_hit = [StyleHit { started_at: start, range: HitRange::High, seed: 1, strength: 1.0 }];
         for (range, hit) in [
             (HitRange::Bass, &bass_hit),
             (HitRange::Middle, &middle_hit),
@@ -1326,8 +1428,8 @@ mod tests {
         let mut palette = rainbow();
         palette[0] = [0, 0, 0, 0];
         let start = Instant::now();
-        let pulses = [StylePulse { started_at: start, pulse_count: 1 }];
-        let hits = [StyleHit { started_at: start, range: HitRange::High, seed: 1 }];
+        let pulses = [StylePulse { started_at: start, pulse_count: 1, strength: 1.0 }];
+        let hits = [StyleHit { started_at: start, range: HitRange::High, seed: 1, strength: 1.0 }];
         for style in STYLES {
             let mut active = moment(&palette, SoundLevels { volume: 1.0, bass: 1.0, middle: 1.0, high: 1.0 }, 1.0);
             active.at = start + Duration::from_millis(10);
@@ -1506,13 +1608,13 @@ mod tests {
         palette[7] = [0, 0, 0, 0];
         let start = Instant::now();
         let pulses = [
-            StylePulse { started_at: start, pulse_count: 1 },
-            StylePulse { started_at: start + Duration::from_millis(500), pulse_count: 2 },
+            StylePulse { started_at: start, pulse_count: 1, strength: 1.0 },
+            StylePulse { started_at: start + Duration::from_millis(500), pulse_count: 2, strength: 1.0 },
         ];
         let hits = [
-            StyleHit { started_at: start, range: HitRange::Bass, seed: 3 },
-            StyleHit { started_at: start + Duration::from_millis(100), range: HitRange::Middle, seed: 4 },
-            StyleHit { started_at: start + Duration::from_millis(200), range: HitRange::High, seed: 5 },
+            StyleHit { started_at: start, range: HitRange::Bass, seed: 3, strength: 1.0 },
+            StyleHit { started_at: start + Duration::from_millis(100), range: HitRange::Middle, seed: 4, strength: 1.0 },
+            StyleHit { started_at: start + Duration::from_millis(200), range: HitRange::High, seed: 5, strength: 1.0 },
         ];
         let trail = [
             TrailSample { at: start, level: 0.0 },
@@ -1573,7 +1675,7 @@ mod tests {
         assert!(brightness(&empty).iter().all(|&level| level == 15), "an empty area must not light anything");
 
         let start = Instant::now();
-        let pulses = [StylePulse { started_at: start, pulse_count: 1 }];
+        let pulses = [StylePulse { started_at: start, pulse_count: 1, strength: 1.0 }];
         let mut ripple_moment = moment(&palette, SoundLevels::default(), 0.0);
         ripple_moment.at = start;
         ripple_moment.pulses = &pulses;
@@ -1597,7 +1699,7 @@ mod tests {
     fn a_later_color_rule_wins_where_areas_overlap_and_the_brightest_rule_shows_its_color() {
         let palette = [vec![[0, 100, 100, 0]; 20], vec![[120, 100, 100, 0]; 15], vec![[240, 100, 100, 0]; 15]].concat();
         let start = Instant::now();
-        let pulses = [StylePulse { started_at: start, pulse_count: 1 }];
+        let pulses = [StylePulse { started_at: start, pulse_count: 1, strength: 1.0 }];
         let mut base = moment(&palette, SoundLevels::default(), 0.0);
         base.at = start;
         base.pulses = &pulses;
@@ -1656,6 +1758,69 @@ mod tests {
     }
 
     #[test]
+    fn a_louder_hit_is_brighter_between_the_two_limits_only_if_the_rule_wants_that() {
+        let palette = vec![[0, 100, 100, 0]; 50];
+        let start = Instant::now();
+        for effect in [RuleEffect::Flash, RuleEffect::Sparkle, RuleEffect::Ripple, RuleEffect::ColorWave] {
+            let light = |louder_is_brighter, strength| {
+                let rules = [LightRule { louder_is_brighter, darkest: 0.2, brightness: 0.8, start: WaveStart::Start, ..rule(RuleSound::Kick, effect) }];
+                let hits = [StyleHit { started_at: start, range: HitRange::Kick, seed: 1, strength }];
+                let mut shown = moment(&palette, SoundLevels::default(), 0.0);
+                (shown.at, shown.hits) = (start, &hits);
+                *brightness(&render_rules(&rules, &shown)).iter().max().unwrap()
+            };
+            assert_eq!(light(false, 0.0), light(false, 1.0), "{effect:?}");
+            assert_eq!(light(true, 1.0), light(false, 1.0), "{effect:?}");
+            let levels = [0.0, 0.5, 1.0].map(|strength| light(true, strength));
+            // At rest 15, and the rest is shared out from 20% to 80%
+            assert_eq!(levels, [32, 58, 83], "{effect:?}");
+        }
+    }
+
+    #[test]
+    fn larger_sparkles_cover_more_lights_and_a_size_of_one_is_as_before() {
+        let palette = vec![[0, 100, 100, 0]; 50];
+        let start = Instant::now();
+        let hits = [StyleHit { started_at: start, range: HitRange::High, seed: 9, strength: 1.0 }];
+        let lit = |size| {
+            let mut shown = moment(&palette, SoundLevels::default(), 0.0);
+            (shown.at, shown.hits) = (start, &hits);
+            let frame = brightness(&render_rules(&[LightRule { size, count: 2, ..rule(RuleSound::HighHit, RuleEffect::Sparkle) }], &shown));
+            (0..50).filter(|&position| frame[position] == 100).collect::<Vec<usize>>()
+        };
+        let mut single = sparkle_positions(9, 50, 2);
+        single.sort_unstable();
+        assert_eq!(lit(1), single);
+        assert!(lit(5).len() > 5 && single.iter().all(|position| lit(5).contains(position)), "{:?}", lit(5));
+    }
+
+    #[test]
+    fn patches_grow_with_the_sound_wander_slowly_and_mix_where_they_meet() {
+        let palette: Vec<SegmentState> = (0..50).map(|position| if position < 25 { [0, 100, 100, 0] } else { [120, 100, 100, 0] }).collect();
+        let patches = |color| LightRule { color: RuleColor::SetColor(color), count: 2, size: 10, ..rule(RuleSound::Volume, RuleEffect::Patches) };
+        let frame = |rules: &[LightRule], volume, seconds| {
+            let mut shown = moment(&palette, SoundLevels { volume, ..Default::default() }, 0.0);
+            shown.wandered_seconds = seconds;
+            render_rules(rules, &shown)
+        };
+        let light = |volume| brightness(&frame(&[patches(0)], volume, 0.0)).iter().map(|light| u32::from(*light)).sum::<u32>();
+        assert!(light(0.0) == 50 * 15 && light(0.3) < light(0.6) && light(0.6) < light(1.0));
+        let mut mixed = 0;
+        let mut last = frame(&[patches(0), patches(1)], 1.0, 0.0);
+        let mut places = std::collections::HashSet::new();
+        for step in 1..600 {
+            let now = frame(&[patches(0), patches(1)], 1.0, step as f32 * 0.1);
+            let largest = brightness(&now).iter().zip(brightness(&last)).map(|(now, last)| now.abs_diff(last)).max().unwrap();
+            assert!(largest < 20, "a light jumps by {largest}");
+            mixed += now.iter().filter(|color| (15..105).contains(&color[0])).count();
+            places.insert(brightness(&now).iter().enumerate().max_by_key(|(_, light)| **light).unwrap().0);
+            last = now;
+        }
+        assert!(mixed > 100, "red and green never meet");
+        assert!(places.len() > 10, "they stay at {places:?}");
+    }
+
+    #[test]
     fn each_sound_reaches_only_its_rules_every_beats_counts_per_rule_and_ripples_keep_their_gap() {
         let palette = vec![[0, 100, 100, 0]; 50];
         let areas = |index: usize| RuleArea { from_percent: index as f32 * 10.0, to_percent: (index + 1) as f32 * 10.0, mirrored: false };
@@ -1699,11 +1864,11 @@ mod tests {
             .map(|(index, (sound, effect))| LightRule { area: areas(index), color: RuleColor::White, ..rule(sound, effect) })
             .collect();
         let start = Instant::now();
-        let pulses = [StylePulse { started_at: start, pulse_count: 1 }];
+        let pulses = [StylePulse { started_at: start, pulse_count: 1, strength: 1.0 }];
         let hits = [
-            StyleHit { started_at: start, range: HitRange::Bass, seed: 1 },
-            StyleHit { started_at: start, range: HitRange::Middle, seed: 2 },
-            StyleHit { started_at: start, range: HitRange::High, seed: 3 },
+            StyleHit { started_at: start, range: HitRange::Bass, seed: 1, strength: 1.0 },
+            StyleHit { started_at: start, range: HitRange::Middle, seed: 2, strength: 1.0 },
+            StyleHit { started_at: start, range: HitRange::High, seed: 3, strength: 1.0 },
         ];
         let mut active = base;
         active.at = start;
@@ -1727,8 +1892,8 @@ mod tests {
             LightRule { area: RuleArea { from_percent: 20.0, to_percent: 40.0, mirrored: false }, every_beats: 2, color: RuleColor::White, fade_milliseconds: 1000, ..rule(RuleSound::Beat, RuleEffect::Flash) },
             LightRule { area: RuleArea { from_percent: 40.0, to_percent: 60.0, mirrored: false }, every_beats: 4, color: RuleColor::White, fade_milliseconds: 1000, ..rule(RuleSound::Beat, RuleEffect::Flash) },
         ];
-        let one = [StylePulse { started_at: start, pulse_count: 1 }];
-        let two = [StylePulse { started_at: start, pulse_count: 1 }, StylePulse { started_at: start + Duration::from_millis(500), pulse_count: 2 }];
+        let one = [StylePulse { started_at: start, pulse_count: 1, strength: 1.0 }];
+        let two = [StylePulse { started_at: start, pulse_count: 1, strength: 1.0 }, StylePulse { started_at: start + Duration::from_millis(500), pulse_count: 2, strength: 1.0 }];
         let mut beat = base;
         beat.at = start + Duration::from_millis(100);
         beat.pulses = &one;
@@ -1744,10 +1909,10 @@ mod tests {
         ripple.speed = 10;
         let mut ripple_moment = base;
         ripple_moment.at = start + Duration::from_millis(500);
-        let first_only = [StylePulse { started_at: start, pulse_count: 1 }];
+        let first_only = [StylePulse { started_at: start, pulse_count: 1, strength: 1.0 }];
         ripple_moment.pulses = &first_only;
         let without_second = render_rules(&[ripple], &ripple_moment);
-        let both = [StylePulse { started_at: start, pulse_count: 1 }, StylePulse { started_at: start + Duration::from_millis(500), pulse_count: 2 }];
+        let both = [StylePulse { started_at: start, pulse_count: 1, strength: 1.0 }, StylePulse { started_at: start + Duration::from_millis(500), pulse_count: 2, strength: 1.0 }];
         ripple_moment.pulses = &both;
         let with_second = render_rules(&[ripple], &ripple_moment);
         assert_eq!(with_second, without_second, "a ripple launched sooner than 1.2 seconds");
@@ -1758,8 +1923,8 @@ mod tests {
         let palette = [vec![[0, 100, 100, 0]; 25], vec![[240, 100, 100, 0]; 25]].concat();
         let start = Instant::now();
         let pulses = [
-            StylePulse { started_at: start, pulse_count: 1 },
-            StylePulse { started_at: start + Duration::from_millis(500), pulse_count: 2 },
+            StylePulse { started_at: start, pulse_count: 1, strength: 1.0 },
+            StylePulse { started_at: start + Duration::from_millis(500), pulse_count: 2, strength: 1.0 },
         ];
         let wave_rule = LightRule {
             sound: RuleSound::Beat,
@@ -1799,6 +1964,7 @@ mod tests {
             smoothness: Some(150),
             flash_shape: None,
             automatic_fade: false,
+            ..LightRule::default()
         }.corrected();
         assert_eq!(invalid.effect, RuleEffect::Flash, "an effect that does not fit the sound is replaced");
         assert_eq!((invalid.area.from_percent, invalid.area.to_percent), (10.0, 90.0));
@@ -1862,17 +2028,18 @@ mod tests {
                     smoothness: None,
                     flash_shape: None,
                     automatic_fade: false,
+                    ..LightRule::default()
                 }.corrected()
             }).collect();
             let start = Instant::now();
             let pulses = [
-                StylePulse { started_at: start, pulse_count: 1 },
-                StylePulse { started_at: start + Duration::from_millis(300), pulse_count: 2 },
+                StylePulse { started_at: start, pulse_count: 1, strength: 1.0 },
+                StylePulse { started_at: start + Duration::from_millis(300), pulse_count: 2, strength: 1.0 },
             ];
             let hits = [
-                StyleHit { started_at: start, range: HitRange::Bass, seed: 1 },
-                StyleHit { started_at: start + Duration::from_millis(200), range: HitRange::Middle, seed: 2 },
-                StyleHit { started_at: start + Duration::from_millis(400), range: HitRange::High, seed: 3 },
+                StyleHit { started_at: start, range: HitRange::Bass, seed: 1, strength: 1.0 },
+                StyleHit { started_at: start + Duration::from_millis(200), range: HitRange::Middle, seed: 2, strength: 1.0 },
+                StyleHit { started_at: start + Duration::from_millis(400), range: HitRange::High, seed: 3, strength: 1.0 },
             ];
             let samples = [TrailSample { at: start, level: 0.8 }];
             let trails = [samples.as_slice(); TRAIL_COUNT];
@@ -1907,8 +2074,8 @@ mod tests {
     fn smoothness_slows_sparkle_drums_and_rule_flashes_without_changing_old_timing() {
         let palette = vec![[0, 100, 100, 0]; 50];
         let start = Instant::now();
-        let high_hit = [StyleHit { started_at: start, range: HitRange::High, seed: 1 }];
-        let bass_hit = [StyleHit { started_at: start, range: HitRange::Bass, seed: 1 }];
+        let high_hit = [StyleHit { started_at: start, range: HitRange::High, seed: 1, strength: 1.0 }];
+        let bass_hit = [StyleHit { started_at: start, range: HitRange::Bass, seed: 1, strength: 1.0 }];
         let brightest = |style: MusicStyle, smoothness: Option<u8>, hits: &[StyleHit]| {
             let mut frame_moment = moment(&palette, SoundLevels::default(), 0.0);
             frame_moment.at = start + Duration::from_millis(200);
@@ -1922,7 +2089,7 @@ mod tests {
         assert!(brightest(MusicStyle::Drums, Some(100), &bass_hit) > brightest(MusicStyle::Drums, Some(0), &bass_hit));
 
         let rule_at = |smoothness: Option<u8>| {
-            let pulses = [StylePulse { started_at: start, pulse_count: 1 }];
+            let pulses = [StylePulse { started_at: start, pulse_count: 1, strength: 1.0 }];
             let mut frame_moment = moment(&palette, SoundLevels::default(), 0.0);
             frame_moment.at = start + Duration::from_millis(200);
             frame_moment.strength = 1.0;
@@ -1945,7 +2112,7 @@ mod tests {
             .map(|position| if position < 25 { [0, 100, 100, 0] } else { [240, 100, 100, 0] })
             .collect();
         let start = Instant::now();
-        let pulses = [StylePulse { started_at: start, pulse_count: 1 }];
+        let pulses = [StylePulse { started_at: start, pulse_count: 1, strength: 1.0 }];
         let make_rule = |smoothness: Option<u8>| vec![LightRule {
             sound: RuleSound::Beat,
             effect: RuleEffect::NextColor,
