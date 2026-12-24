@@ -63,11 +63,11 @@ export function isGroupUsed(choices: MusicChoices, group: DetectGroup): boolean 
 
 /** Says how to use a group that changes nothing now. */
 export const HOW_TO_USE: Record<DetectGroup, string> = {
-  beats: 'Pick Pulse, Wave or Ripple, or a rule for Beat or Bar start.',
+  beats: 'Pick Pulse, Wave or Ripple, or a rule for Beat or First beat of a bar in My rules.',
   drums: 'Pick Sparkle or Drums, or add a rule for a drum or a hit in My rules.',
-  range: 'Add a rule for My range or My range hit in My rules.',
+  range: 'Add a rule for My range or Hit in my range in My rules.',
   notes: 'Let the colors move with the notes, or add a rule for Note in My rules.',
-  song: 'Add a rule for Build-up, Break, Drop or Sudden loud moment in My rules.',
+  song: 'Add a rule for Build-up, Break without bass, Drop or Sudden loud moment in My rules.',
 };
 
 export const frequencyLabel = (frequency: number) => frequency < 1000 ? `${frequency} Hz` : `${(frequency / 1000).toFixed(1)} kHz`;

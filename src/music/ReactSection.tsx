@@ -96,11 +96,12 @@ function ColorChange({ choices, onChange }: { choices: MusicChoices; onChange: (
 }
 
 /** How the lights and colors change with what the app detects. */
-export function ReactSection({ choices, colors, hasOneColor, calming, rulesMessage, rulesError, onChange, onStyle, onMyRules, onLightSides }: {
+export function ReactSection({ choices, colors, hasOneColor, musicPlays, calming, rulesMessage, rulesError, onChange, onStyle, onMyRules, onLightSides }: {
   choices: MusicChoices;
   /** The colors a rule can pick, or empty while they are unknown. */
   colors: SegmentColor[];
   hasOneColor: boolean;
+  musicPlays: boolean;
   /** Whether the flash limiter holds back many frames. */
   calming: boolean;
   rulesMessage: string;
@@ -146,8 +147,11 @@ export function ReactSection({ choices, colors, hasOneColor, calming, rulesMessa
         {needed && <MissingSound key={style} style={style} needed={needed} />}
         {usesRules ? (
           <RuleEditor rules={choices.rules} onChange={rules => onChange({ rules })}
-            colorChoices={colors} colorCountHint={colors.length === 0 && chosenCombination(choices).source === RANDOM_COLORS ? 4 : undefined} calming={calming}
-            allowsWhite={choices.white_flash} onAllowWhite={() => onChange({ white_flash: true })} />
+            calming={calming} musicPlays={musicPlays}
+            colorChoices={{
+              colors, countHint: colors.length === 0 && chosenCombination(choices).source === RANDOM_COLORS ? 4 : undefined,
+              allowsWhite: choices.white_flash, onAllowWhite: () => onChange({ white_flash: true }),
+            }} />
         ) : (
           <MusicStyleSettings choices={choices} onChange={onChange} />
         )}

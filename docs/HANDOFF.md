@@ -134,6 +134,11 @@ Update or delete this file when it no longer matches the code. The code is right
   - `kept_by_style` keeps the start, the speed and the beats per color of each style. Use `withStyle` to change the
     style. A new style needs an entry in `STYLE_GROUPS`, `STYLE_GOOD_FOR`, `STYLE_FIELDS` and maybe `NEEDED_SOUNDS`.
   - **Light each side** turns the pattern into My rules first, but never replaces rules that the user has.
+- **My rules in plain sentences**, as "When Bands → Spectrum" confused the user. Interface only; the saved rules and what
+  they do are unchanged. **Not yet tried in the app**. `ruleWords.ts` has the sentences and explanations, `RuleForm.tsx`
+  the open rule, `RuleEditor.tsx` the list. A new rule sound needs a label and a group in `musicChoices.ts`, and a line
+  in `RULE_SOUND_HELP` and in `MOMENTS`, `LEVELS` or `CHANGES`. Older notes here use the earlier names, such as *Bar start*
+  (now **First beat of a bar**) and *Follow color* (**Move the colors**). Up and Down swap only rules that move colors.
 - **Nine additions to Detect**, in code and tests with generated sound only:
   - `loudness_changes.rs` finds pauses, sudden loud moments and the energy; `stereo.rs` measures the left and right
     channel, which `sound_input.rs` passes beside the mono sound; `tempo_help.rs` applies half, double and the tapped
@@ -201,6 +206,7 @@ and are **not yet tried with real songs or on the strip**. The values of the rea
 - [ ] Sparkle with fast hi-hats: Smooth fades visibly slower than Sharp
 - [ ] Calm music with Sparkle shows the note about missing high hits, and Level does not
 - [ ] **Light each side** keeps the pattern that played, and turning it off takes the two rules away
+- [ ] My rules: every sentence matches what the strip does, also for the rarer sounds
 - [ ] Virtual strip: **Use a virtual strip** works from the Devices list and without signing in, and is still there after a restart
 - [ ] **Large view** opens, stays in front, follows Paint, Gallery, Music and Play, and closes without stopping the music
 - [ ] Removing the virtual strip or logging out closes the window and, without an account, shows the sign-in screen

@@ -141,7 +141,7 @@ export function MusicTab({ ip, savedScenes, savedScenesKnown, scenes }: {
       <DetectSection choices={choices} onChange={choose} />
       <ColorsSection choices={choices} colorSets={colorSets} playingColors={playingColors} musicPlays={musicPlays}
         onChange={choose} onNewRandom={() => choose({}, 'update_music', true)} />
-      <ReactSection choices={choices} colors={litColors} hasOneColor={litColors.length === 1}
+      <ReactSection choices={choices} colors={litColors} hasOneColor={litColors.length === 1} musicPlays={musicPlays}
         calming={live.held_back_share > 0.1} rulesMessage={rulesMessage} rulesError={rulesError}
         onChange={choose} onStyle={style => { setRulesMessage(''); choose({ ...withStyle(choices, style), use_rules: false }); }}
         onMyRules={() => chooseMyRules()} onLightSides={() => chooseMyRules(true)} />

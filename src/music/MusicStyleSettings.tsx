@@ -1,6 +1,6 @@
 import { ReactNode, useId } from 'react';
 import { Hint, HintText } from '../components/Hint';
-import type { MusicChoices, SpectrumBands } from './musicChoices';
+import { MusicChoices, SpectrumBands, WAVE_START_LABELS } from './musicChoices';
 import { HINTS } from './musicHints';
 
 export const rowClassName = 'flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-3';
@@ -106,13 +106,6 @@ export function SmoothnessSlider({ value, onChange }: { value: number | null; on
   );
 }
 
-const STARTS = {
-  center: 'Center',
-  ends: 'Both ends',
-  start: 'Start',
-  end: 'End',
-} as const;
-
 /** The controls used only by the selected music style. Hit strength is with the detection, in DetectSection. */
 export function MusicStyleSettings({ choices, onChange }: {
   choices: MusicChoices;
@@ -122,7 +115,7 @@ export function MusicStyleSettings({ choices, onChange }: {
     <div className={rowClassName}>
       <RowLabel id="wave-start" label="Start from" hint={HINTS.startFrom} />
       <div role="group" aria-labelledby="wave-start" className="flex flex-wrap gap-1">
-        {Object.entries(STARTS).map(([start, label]) => (
+        {Object.entries(WAVE_START_LABELS).map(([start, label]) => (
           <Choice key={start} label={label} pressed={choices.wave_start === start}
             onClick={() => onChange({ wave_start: start as MusicChoices['wave_start'] })} />
         ))}

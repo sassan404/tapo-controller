@@ -35,14 +35,14 @@ export const HINTS = {
     },
   },
   barHelp: {
-    text: 'Helps the app count the beats of each bar, for Bar start in My rules. It needs a steady tempo.',
+    text: 'Helps the app count the beats of each bar, for First beat of a bar in My rules. It needs a steady tempo.',
     options: {
       '3 beats': 'for a waltz.',
       '4 beats': 'for most music.',
       'This is beat 1': 'press it on the first beat of a bar when the count starts in the wrong place. It holds until the tempo is lost, such as at the end of the song.',
     },
   },
-  ownRange: { text: 'Your own part of the sound, from low to high, such as only the deep bass. My rules can use how loud it is (My range) or each hit in it (My range hit). Low strength: soft hits count too. High: only the strongest. Loud drums reach a little into other ranges, so raise the strength if they set it off. Very narrow deep ranges sound alike to the app.' },
+  ownRange: { text: 'Your own part of the sound, from low to high, such as only the deep bass. My rules can use how loud it is (My range) or each hit in it (Hit in my range). Low strength: soft hits count too. High: only the strongest. Loud drums reach a little into other ranges, so raise the strength if they set it off. Very narrow deep ranges sound alike to the app.' },
   pauses: { text: 'Turns the lights off when the music goes silent, and on again at the first sound. This sets how long the silence has to be. Short: also brief stops inside a song. Long: only when the music has really stopped.' },
   loudJump: { text: 'How large a jump in volume counts as a sudden loud moment, compared with the 2 seconds before. Low: only from quiet to loud. High: smaller jumps too. Energy is something else: how lively the last seconds are compared with the last minutes, for slow changes.' },
   sides: { text: 'How loud the left and the right side of the sound are. Many songs are nearly the same on both sides, so it shows best with stereo effects, games and films. The left side lights the half where the strip begins. If yours is mounted the other way round, swap the areas in My rules.' },
@@ -128,12 +128,23 @@ export const HINTS = {
   trembleSpeed: { text: 'How often the shiver repeats each second. Low: a slow wave. High: a nervous flutter. It does nothing while Tremble is off.' },
 
   // Settings of single styles
+  ruleEvery: { text: 'How many beats pass before the rule does it again. With 4 beats it is much calmer than with 1.' },
+  ruleColor: {
+    text: 'The color of the light that this rule makes.',
+    options: {
+      'As on the strip': 'each place keeps its own color, also while the colors move.',
+      White: 'only white, which needs White flash on beats.',
+      'Color 1, 2 and so on': 'only this one of your colors.',
+    },
+  },
+  ruleBrightness: { text: 'How bright the rule gets at most. Where rules light the same place, the brightest shows, so a lower one stays behind the others.' },
+  ruleLength: { text: 'How long the light stays after the color has passed. Low: a short stripe. High: a long glow.' },
   startFrom: { text: 'Where the movement begins. From the center it runs to both ends, and from both ends it meets in the middle.' },
   speed: { text: 'How many of the small light segments the movement passes each second. Low: slow and easy to follow. High: quick bursts.' },
   waveEvery: { text: 'How many beats pass before the next color sets off along the strip.' },
   tail: { text: 'How long the glow behind the ring is. Low: a short, sharp ring. High: a long, soft one.' },
   trailSound: { text: 'Which sound travels along the strip. Volume follows everything, and the others follow only the deep, middle or high sounds.' },
-  sparkleCount: { text: 'How many places light up on each high hit, such as a cymbal.' },
+  sparkleCount: { text: 'How many places light up on each hit, such as a cymbal.' },
   bands: { text: 'Into how many parts the sound is split along the strip, from deep to high. 3: bass, middle and high in broad areas. 16: fine detail, like an equalizer.' },
 
   // Sound meter

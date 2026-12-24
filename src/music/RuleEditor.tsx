@@ -1,335 +1,141 @@
 import { useState } from 'react';
 import { invoke } from '../invoke';
-import type { SegmentColor } from '../segmentAnimation';
-import { segmentStyle } from '../segmentStyle';
-import {
-  correctedLightRule, defaultLightRule, LightRule, MAXIMUM_LIGHT_RULES,
-  RULE_EFFECT_LABELS, RULE_EFFECTS_FOR_SOUND, RULE_SOUND_GROUPS, RULE_SOUND_LABELS, RuleArea, RuleColor, RuleEffect, RuleSound,
-  SpectrumBands,
-} from './musicChoices';
-import { Choice, labelClassName, rowClassName, Slider, SmoothnessSlider } from './MusicStyleSettings';
+import { correctedLightRule, defaultLightRule, LightRule, MAXIMUM_LIGHT_RULES } from './musicChoices';
+import { RuleColorChoices, RuleForm, WhiteNote } from './RuleForm';
+import { movesColors, onlyMovesColors, ruleSentence } from './ruleWords';
 
-const STARTS = {
-  center: 'Center',
-  ends: 'Both ends',
-  start: 'Start',
-  end: 'End',
-} as const;
+const smallButtonClassName = 'px-2.5 py-1 text-xs rounded-lg bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed';
 
-const AREA_PRESETS: { key: string; label: string; area: RuleArea }[] = [
-  { key: 'whole', label: 'Whole', area: { from_percent: 0, to_percent: 100, mirrored: false } },
-  { key: 'middle', label: 'Middle', area: { from_percent: 33, to_percent: 67, mirrored: false } },
-  { key: 'ends', label: 'Ends', area: { from_percent: 0, to_percent: 20, mirrored: true } },
-  { key: 'first_half', label: 'First half', area: { from_percent: 0, to_percent: 50, mirrored: false } },
-  { key: 'second_half', label: 'Second half', area: { from_percent: 50, to_percent: 100, mirrored: false } },
-];
-
-function areaMatches(area: RuleArea, preset: RuleArea): boolean {
-  return area.from_percent === preset.from_percent
-    && area.to_percent === preset.to_percent
-    && area.mirrored === preset.mirrored;
+/** The nearest rule before or after this one that moves colors too, as only their order changes anything. */
+function colorNeighbour(rules: LightRule[], index: number, direction: -1 | 1): number | null {
+  if (!movesColors(rules[index])) return null;
+  for (let other = index + direction; other >= 0 && other < rules.length; other += direction) {
+    if (movesColors(rules[other])) return other;
+  }
+  return null;
 }
 
-function effectUsesStart(effect: RuleEffect): boolean {
-  return effect === 'ripple' || effect === 'color_wave' || effect === 'fill' || effect === 'trail';
-}
-
-function effectUsesSpeed(effect: RuleEffect): boolean {
-  return effect === 'ripple' || effect === 'color_wave' || effect === 'trail';
-}
-
-function effectUsesColor(effect: RuleEffect): boolean {
-  return effect !== 'next_color' && effect !== 'follow_color';
-}
-
-function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTest, colorChoices, colorCountHint, allowsWhite, onAllowWhite }: {
+/** One rule as a sentence, which opens to change it. */
+function RuleRow({ rule, number, isOpen, musicPlays, hasRoom, colorChoices, onToggle, onChange, onEarlier, onLater, onCopy, onDelete, onTest }: {
   rule: LightRule;
-  index: number;
-  total: number;
+  number: number;
+  isOpen: boolean;
+  musicPlays: boolean;
+  /** Whether there may be one more rule. */
+  hasRoom: boolean;
+  colorChoices: RuleColorChoices;
+  onToggle: () => void;
   onChange: (rule: LightRule) => void;
-  onMove: (direction: -1 | 1) => void;
+  /** Null where the order changes nothing. */
+  onEarlier: (() => void) | null;
+  onLater: (() => void) | null;
   onCopy: () => void;
   onDelete: () => void;
   onTest: () => void;
-  /** The different lit colors, in the order in which the app counts them. */
-  colorChoices: SegmentColor[];
-  colorCountHint?: number;
-  /** Whether the color White is shown, as with White flash on beats. */
-  allowsWhite: boolean;
-  /** Turns White flash on beats on. */
-  onAllowWhite: () => void;
 }) {
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [customOpen, setCustomOpen] = useState(() => !AREA_PRESETS.some(preset => areaMatches(rule.area, preset.area)));
-  const update = (changed: Partial<LightRule>) => onChange(correctedLightRule({ ...rule, ...changed }));
-  const number = index + 1;
-  const soundEffects = RULE_EFFECTS_FOR_SOUND[rule.sound];
-  const usesColor = effectUsesColor(rule.effect);
-  const usesEveryBeats = rule.sound === 'beat';
-  const usesStart = effectUsesStart(rule.effect);
-  const usesSpeed = effectUsesSpeed(rule.effect);
-  const usesTail = rule.effect === 'ripple';
-  const usesCount = rule.effect === 'sparkle';
-  const usesFade = rule.effect === 'color_wave';
-  const usesSmoothness = rule.effect === 'flash' || rule.effect === 'sparkle' || rule.effect === 'next_color';
-  const usesBands = rule.effect === 'spectrum';
-  const usesAmount = rule.effect === 'follow_color';
-  const hasSettings = usesColor || usesEveryBeats || usesStart || usesSpeed || usesTail || usesCount
-    || usesFade || usesSmoothness || usesBands || usesAmount;
-  const whiteNote = (
-    <p role="note" className="text-xs text-zinc-500">
-      White needs White flash on beats, as only your chosen colors show otherwise.{' '}
-      <button type="button" onClick={onAllowWhite} className="text-violet-400 underline hover:text-violet-300">
-        Turn White flash on beats on
-      </button>
-    </p>
-  );
-  const colorOptionCount = Math.max(colorChoices.length, colorCountHint ?? 0, typeof rule.color === 'object' ? rule.color.set_color + 1 : 0);
-  const setColor = (color: RuleColor) => update({ color });
-
+  const { allowsWhite, onAllowWhite } = colorChoices;
+  const testNote = !rule.enabled ? 'Turn the rule on to test it.' : !musicPlays ? 'Start the music to test it.' : undefined;
   return (
-    <li className="rounded-lg bg-zinc-950/50 p-3 space-y-2">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="text-zinc-400">When</span>
-        <select aria-label={`Sound of rule ${number}`} value={rule.sound}
-          onChange={event => {
-            const sound = event.target.value as RuleSound;
-            const fitting = RULE_EFFECTS_FOR_SOUND[sound];
-            const effect = fitting.includes(rule.effect) ? rule.effect : fitting[0];
-            update({ sound, effect });
-          }}
-          className="px-2 py-1 bg-zinc-900 border border-zinc-800 rounded-lg text-zinc-200">
-          {Object.entries(RULE_SOUND_GROUPS).map(([group, sounds]) => (
-            <optgroup key={group} label={group}>
-              {sounds.map(sound => <option key={sound} value={sound}>{RULE_SOUND_LABELS[sound]}</option>)}
-            </optgroup>
-          ))}
-        </select>
-        <span aria-hidden="true" className="text-zinc-500">→</span>
-        <select aria-label={`Effect of rule ${number}`} value={rule.effect}
-          onChange={event => update({ effect: event.target.value as RuleEffect })}
-          className="px-2 py-1 bg-zinc-900 border border-zinc-800 rounded-lg text-zinc-200">
-          {soundEffects.map(effect => <option key={effect} value={effect}>{RULE_EFFECT_LABELS[effect]}</option>)}
-        </select>
-        <span className="text-zinc-400">on</span>
-        <div role="group" aria-label={`Area of rule ${number}`} className="flex flex-wrap gap-1">
-          {AREA_PRESETS.map(preset => (
-            <Choice key={preset.key} label={preset.label}
-              pressed={!customOpen && areaMatches(rule.area, preset.area)}
-              onClick={() => { setCustomOpen(false); update({ area: { ...preset.area } }); }} />
-          ))}
-          <Choice label="Custom" pressed={customOpen} onClick={() => setCustomOpen(true)} />
+    <li className="rounded-lg bg-zinc-950/50 p-3 space-y-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <p className={`min-w-[200px] flex-1 text-sm ${rule.enabled ? 'text-zinc-200' : 'text-zinc-500'}`}>{ruleSentence(rule)}</p>
+        <div className="flex flex-wrap gap-1.5">
+          <button type="button" aria-pressed={rule.enabled} aria-label={`Rule ${number} is ${rule.enabled ? 'on' : 'off'}`}
+            onClick={() => onChange(correctedLightRule({ ...rule, enabled: !rule.enabled }))}
+            className={`px-2.5 py-1 text-xs rounded-lg ${rule.enabled ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-400'}`}>
+            {rule.enabled ? 'On' : 'Off'}
+          </button>
+          <button type="button" aria-label={`Test rule ${number}`} title={testNote} disabled={testNote !== undefined} onClick={onTest} className={smallButtonClassName}>
+            Test
+          </button>
+          <button type="button" aria-label={`${isOpen ? 'Close' : 'Edit'} rule ${number}`} aria-expanded={isOpen} onClick={onToggle} className={smallButtonClassName}>
+            {isOpen ? 'Done' : 'Edit'}
+          </button>
         </div>
       </div>
 
-      {customOpen && (
-        <div className="space-y-2">
-          <div className="flex flex-wrap gap-4">
-            <Slider label="From" value={Math.round(rule.area.from_percent)} onChange={from_percent => update({ area: { ...rule.area, from_percent } })} />
-            <Slider label="To" value={Math.round(rule.area.to_percent)} onChange={to_percent => update({ area: { ...rule.area, to_percent } })} />
+      {!isOpen && rule.color === 'white' && !onlyMovesColors(rule) && !allowsWhite && <WhiteNote onAllowWhite={onAllowWhite} />}
+      {isOpen && (
+        <>
+          <RuleForm rule={rule} colorChoices={colorChoices} onChange={onChange} />
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            {(onEarlier || onLater) && (
+              <>
+                <span className="mr-auto text-xs text-zinc-500">Several rules move the colors. Where they meet, the lower one wins.</span>
+                <button type="button" aria-label={`Move rule ${number} up`} disabled={!onEarlier} onClick={onEarlier ?? undefined} className={smallButtonClassName}>Up</button>
+                <button type="button" aria-label={`Move rule ${number} down`} disabled={!onLater} onClick={onLater ?? undefined} className={smallButtonClassName}>Down</button>
+              </>
+            )}
+            <button type="button" aria-label={`Copy rule ${number}`} disabled={!hasRoom} onClick={onCopy} className={smallButtonClassName}>Copy</button>
+            <button type="button" aria-label={`Delete rule ${number}`} onClick={onDelete}
+              className="px-2.5 py-1 text-xs rounded-lg bg-zinc-800 text-red-300 hover:bg-zinc-700">
+              Delete
+            </button>
           </div>
-          <label className="flex items-center gap-2 text-sm text-zinc-300">
-            <input type="checkbox" checked={rule.area.mirrored}
-              onChange={event => update({ area: { ...rule.area, mirrored: event.target.checked } })} />
-            Mirrored
-          </label>
-        </div>
-      )}
-
-      <div className="flex flex-wrap gap-1.5">
-        <button type="button" aria-pressed={rule.enabled} aria-label={`Turn rule ${number} ${rule.enabled ? 'off' : 'on'}`}
-          onClick={() => update({ enabled: !rule.enabled })}
-          className={`px-2 py-1 text-xs rounded-lg ${rule.enabled ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-400'}`}>
-          {rule.enabled ? 'On' : 'Off'}
-        </button>
-        <button type="button" aria-label={`Test rule ${number}`} onClick={onTest}
-          className="px-2 py-1 text-xs rounded-lg bg-zinc-800 text-zinc-300 hover:bg-zinc-700">
-          Test
-        </button>
-        <button type="button" aria-label={`Move rule ${number} up`} disabled={index === 0} onClick={() => onMove(-1)}
-          className="px-2 py-1 text-xs rounded-lg bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700 disabled:opacity-40">
-          Up
-        </button>
-        <button type="button" aria-label={`Move rule ${number} down`} disabled={index === total - 1} onClick={() => onMove(1)}
-          className="px-2 py-1 text-xs rounded-lg bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700 disabled:opacity-40">
-          Down
-        </button>
-        <button type="button" aria-label={`Copy rule ${number}`} disabled={total >= MAXIMUM_LIGHT_RULES} onClick={onCopy}
-          className="px-2 py-1 text-xs rounded-lg bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700 disabled:opacity-40">
-          Copy
-        </button>
-        <button type="button" aria-label={`Delete rule ${number}`} onClick={onDelete}
-          className="px-2 py-1 text-xs rounded-lg bg-zinc-800 text-red-300 hover:bg-zinc-700">
-          Delete
-        </button>
-        <button type="button" aria-label={`Settings for rule ${number}`} aria-expanded={settingsOpen}
-          onClick={() => setSettingsOpen(open => !open)}
-          className="px-2 py-1 text-xs rounded-lg bg-zinc-800 text-zinc-300 hover:bg-zinc-700">
-          Settings
-        </button>
-      </div>
-
-      {!settingsOpen && usesColor && rule.color === 'white' && !allowsWhite && whiteNote}
-
-      {settingsOpen && (
-        <div className="space-y-3 border-t border-zinc-800 pt-3">
-          {usesColor && (
-            <div className={rowClassName}>
-              <span className={labelClassName}>Color</span>
-              <div role="group" aria-label={`Color of rule ${number}`} className="flex flex-wrap gap-1">
-                <Choice label="Own" pressed={rule.color === 'own'} onClick={() => setColor('own')} />
-                <Choice label="White" pressed={rule.color === 'white'} disabled={!allowsWhite}
-                  onClick={() => setColor('white')} />
-                {Array.from({ length: colorOptionCount }, (_, colorIndex) => (
-                  <Choice key={colorIndex} label={`Color ${colorIndex + 1}`}
-                    pressed={typeof rule.color === 'object' && rule.color.set_color === colorIndex}
-                    onClick={() => setColor({ set_color: colorIndex })}>
-                    {colorChoices[colorIndex] && (
-                      <span aria-hidden="true" className="inline-block w-3 h-3 rounded-full"
-                        style={segmentStyle(colorChoices[colorIndex], 1)} />
-                    )}
-                  </Choice>
-                ))}
-              </div>
-            </div>
-          )}
-          {usesColor && !allowsWhite && whiteNote}
-
-          <div className="flex flex-wrap gap-4">
-            {usesColor && (
-              <Slider label="Brightness" value={Math.round(rule.brightness * 100)}
-                onChange={brightness => update({ brightness: brightness / 100 })} />
-            )}
-            {usesSpeed && (
-              <Slider label="Speed" value={rule.speed} lowest={10} highest={45} step={1}
-                format={value => `${value} segments/s`} onChange={speed => update({ speed })} />
-            )}
-            {usesTail && (
-              <Slider label="Tail" value={rule.tail} lowest={6} highest={20} step={1}
-                format={value => `${value} segments`} onChange={tail => update({ tail })} />
-            )}
-            {usesCount && (
-              <Slider label="Count" value={rule.count} lowest={1} highest={6} step={1}
-                format={value => `${value}`} onChange={count => update({ count })} />
-            )}
-            {usesFade && (
-              <Slider label="Fade" value={rule.fade_milliseconds} lowest={100} highest={2000} step={50}
-                format={value => `${value} ms`} onChange={fade_milliseconds => update({ fade_milliseconds })} />
-            )}
-            {usesSmoothness && (
-              <SmoothnessSlider value={rule.smoothness}
-                onChange={smoothness => update({ smoothness, flash_shape: null, automatic_fade: false })} />
-            )}
-            {usesAmount && (
-              <Slider label="Amount" value={Math.round(rule.amount * 100)}
-                onChange={amount => update({ amount: amount / 100 })} />
-            )}
-          </div>
-
-          {usesEveryBeats && (
-            <div className={rowClassName}>
-              <span className={labelClassName}>Every</span>
-              <div role="group" aria-label={`Beats for rule ${number}`} className="flex flex-wrap gap-1">
-                {([1, 2, 4] as const).map(beats => (
-                  <Choice key={beats} label={`${beats} ${beats === 1 ? 'beat' : 'beats'}`}
-                    pressed={rule.every_beats === beats} onClick={() => update({ every_beats: beats })} />
-                ))}
-              </div>
-            </div>
-          )}
-
-          {usesStart && (
-            <div className={rowClassName}>
-              <span className={labelClassName}>Start from</span>
-              <div role="group" aria-label={`Start of rule ${number}`} className="flex flex-wrap gap-1">
-                {(Object.keys(STARTS) as (keyof typeof STARTS)[]).map(start => (
-                  <Choice key={start} label={STARTS[start]} pressed={rule.start === start}
-                    onClick={() => update({ start })} />
-                ))}
-              </div>
-            </div>
-          )}
-
-          {usesBands && (
-            <div className={rowClassName}>
-              <span className={labelClassName}>Bands</span>
-              <div role="group" aria-label={`Bands for rule ${number}`} className="flex flex-wrap gap-1">
-                {([3, 8, 16] as SpectrumBands[]).map(bands => (
-                  <Choice key={bands} label={`${bands}`} pressed={rule.bands === bands}
-                    onClick={() => update({ bands })} />
-                ))}
-              </div>
-            </div>
-          )}
-
-          {!hasSettings && <p className="text-xs text-zinc-500">This effect has no extra settings.</p>}
-        </div>
+        </>
       )}
     </li>
   );
 }
 
-/** The user's rules: when a sound plays, show an effect on part of the strip. */
-export function RuleEditor({ rules, onChange, colorChoices, colorCountHint, calming, allowsWhite, onAllowWhite }: {
+/** The user's rules: what a sound does to a part of the strip. */
+export function RuleEditor({ rules, onChange, colorChoices, calming, musicPlays }: {
   rules: LightRule[];
   onChange: (rules: LightRule[]) => void;
-  colorChoices: SegmentColor[];
-  /** For Random colors, which are chosen only when the music starts. */
-  colorCountHint?: number;
+  colorChoices: RuleColorChoices;
+  /** Whether the flash limiter holds back many frames. */
   calming: boolean;
-  /** Whether the color White is shown, as with White flash on beats. */
-  allowsWhite: boolean;
-  /** Turns White flash on beats on. */
-  onAllowWhite: () => void;
+  musicPlays: boolean;
 }) {
+  const [openIndex, setOpenIndex] = useState<number | null>(null);
   const [testError, setTestError] = useState('');
-  const atLimit = rules.length >= MAXIMUM_LIGHT_RULES;
+  const hasRoom = rules.length < MAXIMUM_LIGHT_RULES;
+  const active = rules.filter(rule => rule.enabled);
 
   const testRule = (index: number) => {
     setTestError('');
     invoke('test_light_rule', { index }).catch(error => setTestError(String(error)));
   };
 
-  const move = (index: number, direction: -1 | 1) => {
-    const target = index + direction;
-    if (target < 0 || target >= rules.length) return;
-    const reordered = [...rules];
-    [reordered[index], reordered[target]] = [reordered[target], reordered[index]];
-    onChange(reordered);
+  /** Shows the rule that was changed open, wherever it is now. */
+  const change = (changed: LightRule[], open: number | null) => {
+    onChange(changed);
+    setOpenIndex(open);
   };
 
-  const copy = (index: number) => {
-    if (atLimit) return;
-    const original = rules[index];
-    const copyRule = correctedLightRule({
-      ...original,
-      area: { ...original.area },
-      color: typeof original.color === 'object' ? { ...original.color } : original.color,
-    });
-    onChange([...rules.slice(0, index + 1), copyRule, ...rules.slice(index + 1)]);
-  };
+  const swapWith = (index: number, other: number | null) => (other === null ? null : () => {
+    const reordered = [...rules];
+    [reordered[index], reordered[other]] = [reordered[other], reordered[index]];
+    change(reordered, other);
+  });
 
   return (
     <div className="space-y-3">
-      <div className="flex justify-end">
-        <button type="button" disabled={atLimit} onClick={() => onChange([...rules, defaultLightRule()])}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <p className="min-w-[200px] flex-1 text-xs text-zinc-500">
+          Each rule says what a sound does to the lights. All rules play together, and where they light the same place, the brightest shows.
+          {!musicPlays && rules.length > 0 && ' Start the music to test a rule.'}
+        </p>
+        <button type="button" disabled={!hasRoom} onClick={() => change([...rules, defaultLightRule()], rules.length)}
           className="px-3 py-1.5 text-xs rounded-lg bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700 disabled:opacity-40">
           Add rule
         </button>
       </div>
-      {atLimit && <p className="text-xs text-zinc-500">You can have at most 8 rules.</p>}
-      {rules.length === 0 && <p className="text-xs text-zinc-500">No rules yet. Add one to choose which sound lights which part of the strip.</p>}
+      {!hasRoom && <p className="text-xs text-zinc-500">You can have at most {MAXIMUM_LIGHT_RULES} rules.</p>}
+      {rules.length === 0 && <p className="text-xs text-zinc-500">No rules yet, so the lights stay dim. Add one to start.</p>}
+      {active.length > 0 && active.every(onlyMovesColors) && (
+        <p role="status" className="text-xs text-amber-400">Your rules only move the colors, so the lights stay dim. Add one that makes light, such as a flash on the beat.</p>
+      )}
       <ul className="space-y-2">
         {rules.map((rule, index) => (
-          <RuleRow key={index} rule={rule} index={index} total={rules.length}
+          <RuleRow key={index} rule={rule} number={index + 1} isOpen={openIndex === index} musicPlays={musicPlays} hasRoom={hasRoom}
             colorChoices={colorChoices}
-            colorCountHint={colorCountHint}
-            allowsWhite={allowsWhite}
-            onAllowWhite={onAllowWhite}
+            onToggle={() => setOpenIndex(openIndex === index ? null : index)}
             onChange={updated => onChange(rules.map((item, position) => position === index ? updated : item))}
-            onMove={direction => move(index, direction)}
-            onCopy={() => copy(index)}
-            onDelete={() => onChange(rules.filter((_, position) => position !== index))}
+            onEarlier={swapWith(index, colorNeighbour(rules, index, -1))}
+            onLater={swapWith(index, colorNeighbour(rules, index, 1))}
+            onCopy={() => change([...rules.slice(0, index + 1), correctedLightRule(rule), ...rules.slice(index + 1)], index + 1)}
+            onDelete={() => change(rules.filter((_, position) => position !== index), null)}
             onTest={() => testRule(index)} />
         ))}
       </ul>

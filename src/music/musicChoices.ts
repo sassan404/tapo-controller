@@ -56,27 +56,31 @@ export const COLOR_CHANGES: { label: string; reactions: ColorReaction[] }[] = [
 
 export const BEAT_SOUND_LABELS = { all: 'All', bass: 'Bass', middle: 'Middle', high: 'High' };
 
+/** What ruleWords.ts explains and turns into sentences. */
 export const RULE_SOUND_LABELS = {
-  beat: 'Beat', bar_start: 'Bar start', bass_hit: 'Bass hit', middle_hit: 'Middle hit', high_hit: 'High hit',
-  kick: 'Kick', snare: 'Snare', hi_hat: 'Hi-hat', drop: 'Drop',
-  volume: 'Volume', bass: 'Bass', middle: 'Middle', high: 'High', tone: 'Tone',
-  note: 'Note', drums: 'Drums', melody: 'Melody', bands: 'Bands',
-  build_up: 'Build-up', quiet_break: 'Break', bass_note: 'Bass note', chord: 'Chord',
-  own_hit: 'My range hit', own_range: 'My range', loud_jump: 'Sudden loud moment', energy: 'Energy',
-  left: 'Left side', right: 'Right side',
+  beat: 'Beat', bar_start: 'First beat of a bar', bass_hit: 'Bass hit', middle_hit: 'Middle hit', high_hit: 'High hit',
+  kick: 'Kick drum', snare: 'Snare drum', hi_hat: 'Hi-hat', drop: 'Drop',
+  volume: 'Volume', bass: 'Bass', middle: 'Middle sounds', high: 'High sounds', tone: 'Low or high sound',
+  note: 'Note', drums: 'All drums', melody: 'Voice and melody', bands: 'Equalizer, low to high',
+  build_up: 'Build-up', quiet_break: 'Break without bass', bass_note: 'Bass note', chord: 'Chord',
+  own_hit: 'Hit in my range', own_range: 'My range', loud_jump: 'Sudden loud moment', energy: 'Energy of the song',
+  left: 'Left side of the sound', right: 'Right side of the sound',
 };
 
 export const RULE_EFFECT_LABELS = {
-  flash: 'Flash', ripple: 'Ripple', color_wave: 'Color wave', sparkle: 'Sparkle', next_color: 'Next color',
-  fill: 'Fill', glow: 'Glow', trail: 'Trail', drift: 'Drift', follow_color: 'Follow color', spectrum: 'Spectrum',
+  flash: 'Flash', ripple: 'Send a ring', color_wave: 'Send the next color along', sparkle: 'Sparkle', next_color: 'Switch to the next color',
+  fill: 'Turn on more lights', glow: 'Get brighter', trail: 'Send light along', drift: 'Get brighter while the colors drift',
+  follow_color: 'Move the colors', spectrum: 'Equalizer',
 };
+
+export const WAVE_START_LABELS = { center: 'Center', ends: 'Both ends', start: 'Start', end: 'End' } as const;
 
 export type MusicStyle = keyof typeof STYLE_LABELS;
 export type ColorReaction = typeof COLOR_REACTIONS[number];
 export type BeatSounds = keyof typeof BEAT_SOUND_LABELS;
 export type BeatsPerColor = 1 | 2 | 4;
 export type BeatsPerFlash = 1 | 2 | 4;
-export type WaveStart = 'center' | 'ends' | 'start' | 'end';
+export type WaveStart = keyof typeof WAVE_START_LABELS;
 export type TrailSounds = 'volume' | 'bass' | 'middle' | 'high';
 export type SpectrumBands = 3 | 8 | 16;
 export type RuleSound = keyof typeof RULE_SOUND_LABELS;
@@ -85,12 +89,10 @@ export type RuleColor = 'own' | 'white' | { set_color: number };
 
 /** The sounds of a rule in the groups of its list. */
 export const RULE_SOUND_GROUPS: Record<string, RuleSound[]> = {
-  Beats: ['beat', 'bar_start'],
-  Drums: ['kick', 'snare', 'hi_hat', 'drums'],
-  Hits: ['bass_hit', 'middle_hit', 'high_hit', 'own_hit'],
-  Loudness: ['volume', 'bass', 'middle', 'high', 'own_range', 'left', 'right', 'bands'],
-  'Notes and tone': ['note', 'bass_note', 'chord', 'melody', 'tone'],
-  'Parts of a song': ['build_up', 'quiet_break', 'drop', 'loud_jump', 'energy'],
+  'Things that happen': ['beat', 'kick', 'snare', 'hi_hat', 'drop', 'loud_jump'],
+  'Things that rise and fall': ['volume', 'bass', 'middle', 'high', 'melody', 'drums', 'bands'],
+  'More that happen': ['bar_start', 'bass_hit', 'middle_hit', 'high_hit', 'own_hit'],
+  'More that rise and fall': ['energy', 'build_up', 'quiet_break', 'tone', 'note', 'bass_note', 'chord', 'own_range', 'left', 'right'],
 };
 
 export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
