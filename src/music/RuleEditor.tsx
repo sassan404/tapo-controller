@@ -1,7 +1,10 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { invoke } from '../invoke';
 import { correctedLightRule, defaultLightRule, LightRule, MAXIMUM_LIGHT_RULES } from './musicChoices';
+import { PatternCard } from './MusicStyleSettings';
+import { RulePreview } from './PatternPreview';
 import { RuleColorChoices, RuleForm, WhiteNote } from './RuleForm';
+import { RULE_IDEAS } from './ruleIdeas';
 import { movesColors, onlyMovesColors, ruleSentence } from './ruleWords';
 
 const smallButtonClassName = 'px-2.5 py-1 text-xs rounded-lg bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed';
@@ -38,7 +41,10 @@ function RuleRow({ rule, number, isOpen, musicPlays, hasRoom, colorChoices, onTo
   return (
     <li className="rounded-lg bg-zinc-950/50 p-3 space-y-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <p className={`min-w-[200px] flex-1 text-sm ${rule.enabled ? 'text-zinc-200' : 'text-zinc-500'}`}>{ruleSentence(rule)}</p>
+        <div className={`min-w-[200px] flex-1 space-y-1.5 ${rule.enabled ? '' : 'opacity-50'}`}>
+          <p className="text-sm text-zinc-200">{ruleSentence(rule)}</p>
+          <RulePreview rule={rule} colors={colorChoices.colors} />
+        </div>
         <div className="flex flex-wrap gap-1.5">
           <button type="button" aria-pressed={rule.enabled} aria-label={`Rule ${number} is ${rule.enabled ? 'on' : 'off'}`}
             onClick={() => onChange(correctedLightRule({ ...rule, enabled: !rule.enabled }))}
@@ -78,6 +84,31 @@ function RuleRow({ rule, number, isOpen, musicPlays, hasRoom, colorChoices, onTo
   );
 }
 
+/** Ready-made rules to add, or an empty start. */
+function RuleIdeas({ id, colorChoices, onPick, onScratch, onClose }: {
+  id: string;
+  colorChoices: RuleColorChoices;
+  onPick: (rule: LightRule) => void;
+  onScratch: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div id={id} role="group" aria-label="Ideas for a rule" className="space-y-2 rounded-lg border border-zinc-800 p-3">
+      <p className="text-xs text-zinc-500">Pick an idea. You can change everything in it afterwards.</p>
+      <div className="flex flex-wrap gap-1.5">
+        {RULE_IDEAS.map(({ name, rule }) => (
+          <PatternCard key={name} name={name} description={ruleSentence(rule)} preview={<RulePreview rule={rule} colors={colorChoices.colors} />}
+            onClick={() => onPick(rule)} />
+        ))}
+      </div>
+      <div className="flex flex-wrap justify-end gap-1.5">
+        <button type="button" onClick={onScratch} className={smallButtonClassName}>Start from scratch</button>
+        <button type="button" onClick={onClose} className={smallButtonClassName}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 /** The user's rules: what a sound does to a part of the strip. */
 export function RuleEditor({ rules, onChange, colorChoices, calming, musicPlays }: {
   rules: LightRule[];
@@ -88,6 +119,8 @@ export function RuleEditor({ rules, onChange, colorChoices, calming, musicPlays 
   musicPlays: boolean;
 }) {
   const [openIndex, setOpenIndex] = useState<number | null>(null);
+  const [showsIdeas, setShowsIdeas] = useState(false);
+  const ideasId = useId();
   const [testError, setTestError] = useState('');
   const hasRoom = rules.length < MAXIMUM_LIGHT_RULES;
   const active = rules.filter(rule => rule.enabled);
@@ -116,11 +149,17 @@ export function RuleEditor({ rules, onChange, colorChoices, calming, musicPlays 
           Each rule says what a sound does to the lights. All rules play together, and where they light the same place, the brightest shows.
           {!musicPlays && rules.length > 0 && ' Start the music to test a rule.'}
         </p>
-        <button type="button" disabled={!hasRoom} onClick={() => change([...rules, defaultLightRule()], rules.length)}
+        <button type="button" disabled={!hasRoom} aria-expanded={showsIdeas && hasRoom} aria-controls={showsIdeas && hasRoom ? ideasId : undefined}
+          onClick={() => setShowsIdeas(shown => !shown)}
           className="px-3 py-1.5 text-xs rounded-lg bg-zinc-800 text-zinc-300 enabled:hover:bg-zinc-700 disabled:opacity-40">
           Add rule
         </button>
       </div>
+      {showsIdeas && hasRoom && (
+        <RuleIdeas id={ideasId} colorChoices={colorChoices} onClose={() => setShowsIdeas(false)}
+          onPick={rule => { setShowsIdeas(false); change([...rules, correctedLightRule(rule)], null); }}
+          onScratch={() => { setShowsIdeas(false); change([...rules, defaultLightRule()], rules.length); }} />
+      )}
       {!hasRoom && <p className="text-xs text-zinc-500">You can have at most {MAXIMUM_LIGHT_RULES} rules.</p>}
       {rules.length === 0 && <p className="text-xs text-zinc-500">No rules yet, so the lights stay dim. Add one to start.</p>}
       {active.length > 0 && active.every(onlyMovesColors) && (

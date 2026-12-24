@@ -197,13 +197,14 @@ export function PatternCard({ name, description, goodFor, preview, pressed, onCl
   /** The music that it suits. */
   goodFor?: string;
   preview?: ReactNode;
-  pressed: boolean;
+  /** Left out for a card that adds something instead of choosing it. */
+  pressed?: boolean;
   onClick: () => void;
 }) {
   return (
     <button type="button" aria-pressed={pressed} onClick={onClick}
       className={`flex min-w-[130px] flex-1 flex-col items-start rounded-lg px-3 py-2 text-left transition-colors ${pressed ? 'bg-violet-600 text-white' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'}`}>
-      {preview}
+      {preview && <span className="mb-1.5 block w-full">{preview}</span>}
       <span className="text-xs font-medium">{name}</span>
       <span className={`mt-1 text-[10px] leading-tight ${pressed ? 'text-violet-100' : 'text-zinc-400'}`}>
         {description}{goodFor && ` Good for ${goodFor}.`}

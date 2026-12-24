@@ -139,6 +139,8 @@ Update or delete this file when it no longer matches the code. The code is right
   the open rule, `RuleEditor.tsx` the list. A new rule sound needs a label and a group in `musicChoices.ts`, and a line
   in `RULE_SOUND_HELP` and in `MOMENTS`, `LEVELS` or `CHANGES`. Older notes here use the earlier names, such as *Bar start*
   (now **First beat of a bar**) and *Follow color* (**Move the colors**). Up and Down swap only rules that move colors.
+  `ruleIdeas.ts` has what **Add rule** offers. `previewRule` in `previewLights.ts` draws one rule alone, with the same limits
+  as the pattern cards, so change it when an effect changes.
 - **Nine additions to Detect**, in code and tests with generated sound only:
   - `loudness_changes.rs` finds pauses, sudden loud moments and the energy; `stereo.rs` measures the left and right
     channel, which `sound_input.rs` passes beside the mono sound; `tempo_help.rs` applies half, double and the tapped
@@ -207,6 +209,7 @@ and are **not yet tried with real songs or on the strip**. The values of the rea
 - [ ] Calm music with Sparkle shows the note about missing high hits, and Level does not
 - [ ] **Light each side** keeps the pattern that played, and turning it off takes the two rules away
 - [ ] My rules: every sentence matches what the strip does, also for the rarer sounds
+- [ ] **Add rule**: each idea works with a real song, and its preview looks like the strip
 - [ ] Virtual strip: **Use a virtual strip** works from the Devices list and without signing in, and is still there after a restart
 - [ ] **Large view** opens, stays in front, follows Paint, Gallery, Music and Play, and closes without stopping the music
 - [ ] Removing the virtual strip or logging out closes the window and, without an account, shows the sign-in screen
