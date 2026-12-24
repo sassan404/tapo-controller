@@ -20,7 +20,7 @@ function Swatches({ colors }: { colors: SegmentColor[] }) {
   );
 }
 
-/** A dropdown of color presets, with the preset's colors shown beside each name. */
+/** A dropdown of ready-made colors, shown beside each name. */
 export function PresetSelect({ sets, value, onChange }: {
   sets: PresetColorSet[];
   value: string;
@@ -52,12 +52,12 @@ export function PresetSelect({ sets, value, onChange }: {
         className="flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-200 hover:border-zinc-700">
         <span className="flex min-w-0 items-center gap-2">
           {selected && <Swatches colors={selected.colors} />}
-          <span className="truncate">{selected ? selected.name : 'Choose a preset'}</span>
+          <span className="truncate">{selected ? selected.name : 'Choose colors'}</span>
         </span>
         <ChevronDown size={14} aria-hidden="true" className={`shrink-0 text-zinc-500 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
       {open && (
-        <ul role="listbox" aria-label="Presets"
+        <ul role="listbox" aria-label="Ready-made colors"
           className="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-lg border border-zinc-700 bg-zinc-900 py-1 shadow-xl">
           {sets.map(set => (
             <li key={set.key} role="option" aria-selected={set.key === value}>
