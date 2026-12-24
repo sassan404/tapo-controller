@@ -3,7 +3,7 @@ import { invoke } from '../invoke';
 import type { SegmentColor } from '../segmentAnimation';
 import { segmentStyle } from '../segmentStyle';
 import {
-  correctedLightRule, defaultLightRule, LightRule, MAXIMUM_LIGHT_RULES, MAXIMUM_RULE_COLORS,
+  correctedLightRule, defaultLightRule, LightRule, MAXIMUM_LIGHT_RULES,
   RULE_EFFECT_LABELS, RULE_EFFECTS_FOR_SOUND, RULE_SOUND_GROUPS, RULE_SOUND_LABELS, RuleArea, RuleColor, RuleEffect, RuleSound,
   SpectrumBands,
 } from './musicChoices';
@@ -51,6 +51,7 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
   onCopy: () => void;
   onDelete: () => void;
   onTest: () => void;
+  /** The different lit colors, in the order in which the app counts them. */
   colorChoices: SegmentColor[];
   colorCountHint?: number;
   /** Whether the color White is shown, as with White flash on beats. */
@@ -83,10 +84,7 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
       </button>
     </p>
   );
-  const uniqueColors = colorChoices
-    .filter((color, position, all) => all.findIndex(other => JSON.stringify(other) === JSON.stringify(color)) === position)
-    .slice(0, MAXIMUM_RULE_COLORS);
-  const colorOptionCount = Math.max(uniqueColors.length, colorCountHint ?? 0, typeof rule.color === 'object' ? rule.color.set_color + 1 : 0);
+  const colorOptionCount = Math.max(colorChoices.length, colorCountHint ?? 0, typeof rule.color === 'object' ? rule.color.set_color + 1 : 0);
   const setColor = (color: RuleColor) => update({ color });
 
   return (
@@ -186,9 +184,9 @@ function RuleRow({ rule, index, total, onChange, onMove, onCopy, onDelete, onTes
                   <Choice key={colorIndex} label={`Color ${colorIndex + 1}`}
                     pressed={typeof rule.color === 'object' && rule.color.set_color === colorIndex}
                     onClick={() => setColor({ set_color: colorIndex })}>
-                    {uniqueColors[colorIndex] && (
+                    {colorChoices[colorIndex] && (
                       <span aria-hidden="true" className="inline-block w-3 h-3 rounded-full"
-                        style={segmentStyle(uniqueColors[colorIndex], 1)} />
+                        style={segmentStyle(colorChoices[colorIndex], 1)} />
                     )}
                   </Choice>
                 ))}

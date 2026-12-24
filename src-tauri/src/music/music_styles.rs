@@ -938,7 +938,7 @@ fn wave_front_from_launches(launches: &[WaveLaunch], along: f32, speed: f32, at:
         .fold(0.0f32, f32::max)
 }
 
-fn distinct_lit_colors(palette: &[SegmentState]) -> Vec<SegmentState> {
+pub fn distinct_lit_colors(palette: &[SegmentState]) -> Vec<SegmentState> {
     let mut colors = Vec::new();
     for &color in palette.iter().filter(|color| color[2] > 0) {
         if !colors.contains(&color) {

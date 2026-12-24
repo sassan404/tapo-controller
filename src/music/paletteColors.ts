@@ -54,9 +54,33 @@ export function hsvToPaletteColor({ h, s, v }: HsvColor): SegmentColor {
   };
 }
 
+/** The look of a color on the screen. Dark ones stay recognizable, and black is almost black. */
 export function paletteSwatchStyle(color: SegmentColor) {
-  if ('color_temp' in color) {
-    return { backgroundColor: `hsl(30, 100%, ${65 + ((color.color_temp - 2500) / 4000) * 33}%)` };
-  }
-  return { backgroundColor: `hsl(${color.hue}, ${color.saturation}%, ${Math.max(15, color.brightness / 2)}%)` };
+  const light = color.brightness === 0 ? 0.08 : 0.3 + (color.brightness / 100) * 0.7;
+  const [hue, saturation] = 'color_temp' in color
+    ? [30, 2 * (0.35 - ((color.color_temp - 2500) / 4000) * 0.33)]
+    : [color.hue, color.saturation / 100];
+  // From hue, saturation and value to what CSS takes
+  const lightness = light * (1 - saturation / 2);
+  const cssSaturation = lightness === 0 || lightness === 1 ? 0 : (light - lightness) / Math.min(lightness, 1 - lightness);
+  return { backgroundColor: `hsl(${hue}, ${Math.round(cssSaturation * 100)}%, ${Math.round(lightness * 100)}%)` };
+}
+
+/** The different lit colors in their order, at most 8, as distinct_lit_colors in music_styles.rs finds them. */
+export function distinctLitColors(colors: SegmentColor[]): SegmentColor[] {
+  const texts = colors.map(color => JSON.stringify(color));
+  const distinct = colors.filter((color, index) => color.brightness > 0 && texts.indexOf(texts[index]) === index);
+  if (distinct.length <= MAXIMUM_PALETTE_COLORS) return distinct;
+  return Array.from({ length: MAXIMUM_PALETTE_COLORS }, (_, number) => (
+    distinct[Math.floor((number * (distinct.length - 1)) / (MAXIMUM_PALETTE_COLORS - 1))]
+  ));
+}
+
+/** The list with the item one place earlier or later. */
+export function withMoved<Item>(items: Item[], index: number, direction: -1 | 1): Item[] {
+  const target = index + direction;
+  if (index < 0 || target < 0 || target >= items.length) return items;
+  const moved = [...items];
+  [moved[index], moved[target]] = [moved[target], moved[index]];
+  return moved;
 }

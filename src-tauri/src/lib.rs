@@ -306,6 +306,7 @@ pub fn run() {
             music::music_commands::microphones,
             music::music_commands::start_music,
             music::music_commands::update_music,
+            music::music_commands::playing_music_colors,
             music::music_commands::change_music_look,
             music::music_commands::change_music_source,
             music::music_commands::rules_from_style,

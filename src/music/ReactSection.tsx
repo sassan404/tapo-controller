@@ -64,7 +64,7 @@ export function ReactSection({ choices, colors, hasOneColor, calming, rulesMessa
 
       {usesRules ? (
         <RuleEditor rules={choices.rules} onChange={rules => onChange({ rules })}
-          colorChoices={colors} colorCountHint={chosenCombination(choices).source === RANDOM_COLORS ? 4 : undefined} calming={calming}
+          colorChoices={colors} colorCountHint={colors.length === 0 && chosenCombination(choices).source === RANDOM_COLORS ? 4 : undefined} calming={calming}
           allowsWhite={choices.white_flash} onAllowWhite={() => onChange({ white_flash: true })} />
       ) : (
         <MusicStyleSettings choices={choices} onChange={onChange} />

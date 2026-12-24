@@ -19,7 +19,7 @@ Update or delete this file when it no longer matches the code. The code is right
    npm run build:frontend
    ```
 
-   All four checks pass with no warnings, and there are 478 Rust tests. There are no frontend tests.
+   All four checks pass with no warnings, and there are 479 Rust tests. There are no frontend tests.
    A lower test count only follows removed tests.
 
 ## State
@@ -97,8 +97,13 @@ Update or delete this file when it no longer matches the code. The code is right
   what the backend gets as `colors`). `music/colorCombinations.ts` has the list, `CombinationPicker.tsx` shows it. They are
   in localStorage (`music-choices`), and older choices are converted when they load. Each has an `id` that stays, for a
   later switch to refer to. The backend still gets only the chosen one, so switching while music plays will need the
-  whole list there and in the looks. Looks, **Use with music** and **Surprise me** add a combination instead of changing
-  one. Show and Play keep their own palettes.
+  whole list there and in the looks. Looks, **Use with music** and **Surprise me** show one
+  temporary combination (`is_temporary`, always the last) instead of changing one; a switch should leave it out. Show and
+  Play keep their own palettes, with the same `ColorPaletteEditor` (whites, order, undo).
+- **Colors that only the app knows** (Random, on the strip): `playing_music_colors` tells them, for the cards, the keys,
+  the rules and **Keep these colors**. `distinctLitColors` in `paletteColors.ts` must count like `distinct_lit_colors`.
+- **Every music change has all settings**, and a look waits for the strip first. `ChangeCount` in `music_commands.rs`
+  drops one that comes after a newer change. Use `update_music` with `freshRandom` for new random colors.
 - **Only my colors is always on** in Music, and its button is gone. The interface always sends `strict_colors: true`, also
   for old looks, and reads the rule color `note_light` as `own`. The backend can still mix colors, which nothing uses now.
 - **Explanations behind a ?** in Music, the sound meter and the sliders shared with Play: `components/Hint.tsx` shows
@@ -238,6 +243,9 @@ These other behaviors are not confirmed:
 
 - [ ] Music **My colors** and **Random** while listening, with a slow and a fast song
 - [ ] Music combinations: the old colors are the first one; New, rename, Duplicate and Delete; each with My colors or Ready-made; clicking another one while music plays changes the strip, and all are still there after a restart
+- [ ] A look or **Surprise me** shows a temporary combination, the next one replaces it, and **Keep** keeps it
+- [ ] **Keep these colors** with Random keeps exactly what the strip shows; **Copy to edit** with Disco
+- [ ] Color editor in Music, Play and Show: the three whites on the strip, the arrows and **Undo**
 - [ ] Music **Ready-made**, beside My colors, shows its list with Random first, starts and is remembered; **New random colors** changes them while music plays (and Show preset dropdown)
 - [ ] Music: Notes as light and Follow mood stay strictly within the selected colors
 - [ ] Music extras each on by itself (White flash on beats, Tint beats to the note)

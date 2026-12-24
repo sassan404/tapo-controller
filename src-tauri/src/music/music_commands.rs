@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ use super::detect_settings::ListenSettings;
 use super::color_sets::{all_color_sets, palette_with, ColorSet, RANDOM_COLORS};
 use super::light_delay::{ClickFlashes, LightDelays, MAXIMUM_LIGHT_DELAY_MILLISECONDS};
 use super::live_music::{MusicChoices, MusicSettings, MusicSource};
+use super::music_styles::distinct_lit_colors;
 use super::music_rules::{rules_from_style as convert_rules_from_style, RulesFromStyle};
 use super::note_analysis::DetectedKey;
 use super::live_output::{LiveOutputReport, OutputLabel};
@@ -24,6 +25,7 @@ use super::sound_listener::GRAPH_COUNT;
 use crate::commands::{SceneLibraryState, StorageState};
 use crate::device::{DeviceManager, RawSegmentData};
 use crate::look_history::LookHistory;
+use crate::segments::SegmentColor;
 
 const SOUND_EVENT_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -33,7 +35,22 @@ static REPORTING_INPUTS: AtomicUsize = AtomicUsize::new(0);
 /// The music that plays, which can be changed while it runs. It ends when the strip stops it, and
 /// with it the listening.
 #[derive(Default)]
-pub struct CurrentMusic(Mutex<Option<PlayingMusic>>);
+pub struct CurrentMusic(Mutex<Option<PlayingMusic>>, ChangeCount);
+
+/// Counts the changes from the interface, as a look waits for the strip before it applies. Every
+/// change has all settings, so an older one that comes late must not replace a newer one.
+#[derive(Default)]
+struct ChangeCount(AtomicU64);
+
+impl ChangeCount {
+    fn next(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn is_newest(&self, change: u64) -> bool {
+        self.0.load(Ordering::SeqCst) == change
+    }
+}
 
 struct PlayingMusic {
     ip: String,
@@ -232,10 +249,27 @@ pub async fn start_music(
 }
 
 /// Changes the style, colors or sliders of the music that plays. Not async, so that the many
-/// changes of a slider keep their order.
+/// changes of a slider keep their order. `fresh_random` picks new colors for Random.
 #[tauri::command]
-pub fn update_music(settings: MusicSettings, current: State<'_, CurrentMusic>, library: State<'_, SceneLibraryState>) -> Result<(), String> {
-    change_playing_music(settings, &current, &library, false)
+pub fn update_music(
+    settings: MusicSettings,
+    fresh_random: Option<bool>,
+    current: State<'_, CurrentMusic>,
+    library: State<'_, SceneLibraryState>,
+) -> Result<(), String> {
+    let change = current.1.next();
+    change_playing_music(settings, &current, &library, fresh_random.unwrap_or(false), change)
+}
+
+/// The different lit colors that the music on this strip plays with, at most 8 in their order. It
+/// tells what Random picked. Empty without music.
+#[tauri::command]
+pub fn playing_music_colors(ip: String, current: State<'_, CurrentMusic>) -> Vec<SegmentColor> {
+    current.choices_on(&ip).map_or_else(Vec::new, |choices| {
+        distinct_lit_colors(&choices.lock().unwrap().palette).into_iter()
+            .map(|[hue, saturation, brightness, _]| SegmentColor::Color { hue, saturation, brightness })
+            .collect()
+    })
 }
 
 /// Gives the music that plays another look or a surprise, which is a step to go back over.
@@ -247,21 +281,27 @@ pub async fn change_music_look(
     devices: State<'_, DeviceManager>,
     history: State<'_, LookHistory>,
 ) -> Result<(), String> {
+    let change = current.1.next();
     let before = match playing_ip(&current) {
         Some(ip) => crate::look_history::read_look_of(&devices, &ip).await.map(|look| (ip, look)),
         None => None,
     };
-    change_playing_music(settings, &current, &library, true)?;
+    change_playing_music(settings, &current, &library, true, change)?;
     if let Some((ip, look)) = before {
         history.remember(&ip, look);
     }
     Ok(())
 }
 
-fn change_playing_music(settings: MusicSettings, current: &CurrentMusic, library: &SceneLibraryState, fresh_random: bool) -> Result<(), String> {
+fn change_playing_music(
+    settings: MusicSettings, current: &CurrentMusic, library: &SceneLibraryState, fresh_random: bool, change: u64,
+) -> Result<(), String> {
     let settings = settings.corrected();
     let Some((choices, earlier_lights, segment_count)) = playing_choices(current) else { return Ok(()) };
     let mut choices = choices.lock().unwrap();
+    if !current.1.is_newest(change) {
+        return Ok(());
+    }
     let colors_changed = settings.colors != choices.settings.colors || settings.custom_colors != choices.settings.custom_colors;
     let new_random = settings.colors == RANDOM_COLORS && (fresh_random || settings.colors != choices.settings.colors);
     if colors_changed || new_random {
@@ -414,10 +454,47 @@ mod tests {
             choices: Arc::downgrade(&choices),
             earlier_lights: strip_data(true, 0, Value::Null, Value::Null),
             segment_count: 50,
-        })));
+        })), ChangeCount::default());
         assert!(request_test_light_rule(&current, 1).is_err(), "an unknown rule must fail");
         request_test_light_rule(&current, 0).unwrap();
         assert_eq!(choices.lock().unwrap().test_light_rule, Some(0));
+    }
+
+    #[test]
+    fn a_look_that_comes_late_does_not_replace_a_newer_choice() {
+        let folder = crate::saved_scenes::tests::TestFolder::new();
+        let library = SceneLibraryState(folder.library());
+        let choices = Arc::new(Mutex::new(MusicChoices {
+            settings: rule_settings(),
+            palette: vec![[0, 100, 100, 0]; 50],
+            input: Arc::new(SoundInput::start_for_test()),
+            test_light_rule: None,
+            notes: Default::default(),
+        }));
+        let current = CurrentMusic(Mutex::new(Some(PlayingMusic {
+            ip: "127.0.0.1".to_string(),
+            choices: Arc::downgrade(&choices),
+            earlier_lights: strip_data(true, 0, Value::Null, Value::Null),
+            segment_count: 50,
+        })), ChangeCount::default());
+        let with_colors = |colors: &str| MusicSettings { colors: colors.to_string(), ..rule_settings() };
+
+        // The look waits for the strip while the user chooses Neon
+        let look = current.1.next();
+        let click = current.1.next();
+        change_playing_music(with_colors("neon"), &current, &library, false, click).unwrap();
+        let neon = choices.lock().unwrap().palette.clone();
+        change_playing_music(with_colors(RANDOM_COLORS), &current, &library, true, look).unwrap();
+        assert_eq!(choices.lock().unwrap().settings.colors, "neon");
+        assert_eq!(choices.lock().unwrap().palette, neon);
+
+        // Random keeps its colors with other changes, until new ones are wanted
+        change_playing_music(with_colors(RANDOM_COLORS), &current, &library, false, current.1.next()).unwrap();
+        let random = choices.lock().unwrap().palette.clone();
+        change_playing_music(with_colors(RANDOM_COLORS), &current, &library, false, current.1.next()).unwrap();
+        assert_eq!(choices.lock().unwrap().palette, random);
+        change_playing_music(with_colors(RANDOM_COLORS), &current, &library, true, current.1.next()).unwrap();
+        assert_ne!(choices.lock().unwrap().palette, random);
     }
 
     #[test]

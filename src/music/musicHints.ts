@@ -89,10 +89,10 @@ export const HINTS = {
 
   // Colors
   colors: {
-    text: 'Which colors the music plays with. Only these show. Keep several combinations and click one to play it, also while music plays. Each uses your own colors or ready-made ones.',
+    text: 'Which colors the music plays with. Only these show. Keep several combinations and click one to play it, also while music plays. Each uses your own colors or ready-made ones. The arrows change their order. A temporary one comes from a look, a scene or a surprise, and the next takes its place unless you keep it.',
     options: {
-      'My colors': 'the ones you pick, up to 8.',
-      'Ready-made': 'colors from a list. Random lets the app pick colors that suit each other. The others are the colors of a scene, or of what was on the strip.',
+      'My colors': 'the ones you pick, up to 8. Their order is their order along the strip.',
+      'Ready-made': 'colors from a list. Random lets the app pick colors that suit each other. The others are the colors of a scene, or of what was on the strip. A copy of them can be edited.',
     },
   },
 
