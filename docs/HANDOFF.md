@@ -141,6 +141,10 @@ Update or delete this file when it no longer matches the code. The code is right
   (now **First beat of a bar**) and *Follow color* (**Move the colors**). Up and Down swap only rules that move colors.
   `ruleIdeas.ts` has what **Add rule** offers. `previewRule` in `previewLights.ts` draws one rule alone, with the same limits
   as the pattern cards, so change it when an effect changes.
+- **Dark when quiet, white when loud** (`loudness_range.rs`, `LoudnessLimits.tsx`), at the user's request. **Not yet tried in
+  the app**. `MusicSettings::loudness` is `None` for older looks, which then play as before. `LiveSound::loudness` is a fixed
+  level from -60 dB (0) to 0 dB (1), unlike every other level, which is compared with the song. The user must be able to set
+  the white limit above anything in a song. While it is on, places without light may be fully dark (`goes_dark`).
 - **Nine additions to Detect**, in code and tests with generated sound only:
   - `loudness_changes.rs` finds pauses, sudden loud moments and the energy; `stereo.rs` measures the left and right
     channel, which `sound_input.rs` passes beside the mono sound; `tempo_help.rs` applies half, double and the tapped
@@ -209,6 +213,8 @@ and are **not yet tried with real songs or on the strip**. The values of the rea
 - [ ] Calm music with Sparkle shows the note about missing high hits, and Level does not
 - [ ] **Light each side** keeps the pattern that played, and turning it off takes the two rules away
 - [ ] My rules: every sentence matches what the strip does, also for the rarer sounds
+- [ ] **Dark when quiet, white when loud**: a quiet part is dark, and the loudest part turns white without flicker
+- [ ] A **White above** higher than the song never shows white, and **This is the loudest** sets it to a loud moment
 - [ ] **Add rule**: each idea works with a real song, and its preview looks like the strip
 - [ ] Virtual strip: **Use a virtual strip** works from the Devices list and without signing in, and is still there after a restart
 - [ ] **Large view** opens, stays in front, follows Paint, Gallery, Music and Play, and closes without stopping the music

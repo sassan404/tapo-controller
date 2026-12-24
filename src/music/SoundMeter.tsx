@@ -40,6 +40,8 @@ interface SoundEvent {
   /** 0 calm to 1 lively. */
   energy: number;
   sides: [number, number];
+  /** 0 to 1, and not compared with the song. */
+  loudness: number;
   problem: string;
 }
 

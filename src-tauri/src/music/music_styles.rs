@@ -190,6 +190,8 @@ pub struct StyleMoment<'moment> {
     pub presence: f32,
     /// From 0 (gentle) to 1 (strong).
     pub strength: f32,
+    /// Whether places without light may be fully dark, instead of dim.
+    pub goes_dark: bool,
     /// Flash beat flashes white.
     pub white_flash: bool,
     /// Keep all colors within the selected palette.
@@ -224,7 +226,7 @@ pub struct StyleMoment<'moment> {
 /// Returns the color of every segment.
 pub fn render(style: MusicStyle, moment: &StyleMoment) -> Vec<SegmentState> {
     let segment_count = moment.palette.len();
-    let lowest = lowest_level(moment.strength);
+    let lowest = lowest_level(moment);
     let wave_colors = if style == MusicStyle::Wave { distinct_lit_colors(moment.palette) } else { Vec::new() };
     let wave_launches = if style == MusicStyle::Wave {
         wave_launches_from_pulses(moment.pulses, moment.beats_per_color)
@@ -306,7 +308,7 @@ pub fn render(style: MusicStyle, moment: &StyleMoment) -> Vec<SegmentState> {
 /// Returns the color of every segment when the rules replace the style.
 pub fn render_rules(rules: &[LightRule], moment: &StyleMoment) -> Vec<SegmentState> {
     let segment_count = moment.palette.len();
-    let lowest = lowest_level(moment.strength);
+    let lowest = lowest_level(moment);
     let frames: Vec<RuleFrame> = rules.iter()
         .map(|rule| RuleFrame::new(rule, moment, segment_count))
         .collect();
@@ -418,8 +420,12 @@ pub fn render_rules(rules: &[LightRule], moment: &StyleMoment) -> Vec<SegmentSta
         .collect()
 }
 
-fn lowest_level(strength: f32) -> f32 {
-    1.0 - 0.85 * strength.clamp(0.0, 1.0)
+fn calm_brightness(moment: &StyleMoment) -> f32 {
+    if moment.goes_dark { 0.0 } else { CALM_BRIGHTNESS }
+}
+
+fn lowest_level(moment: &StyleMoment) -> f32 {
+    1.0 - (1.0 - calm_brightness(moment)) * moment.strength.clamp(0.0, 1.0)
 }
 
 fn between(lowest: f32, share: f32) -> f32 {
@@ -429,12 +435,14 @@ fn between(lowest: f32, share: f32) -> f32 {
 
 fn finish_segment(original: SegmentState, color: SegmentState, raw_share: f32, moment: &StyleMoment, lowest: f32) -> SegmentState {
     let share = between(lowest, raw_share);
-    let share = CALM_BRIGHTNESS + (share - CALM_BRIGHTNESS) * moment.presence.clamp(0.0, 1.0);
+    let calm = calm_brightness(moment);
+    let share = calm + (share - calm) * moment.presence.clamp(0.0, 1.0);
     let [hue, saturation, brightness, _] = color;
     // A lit color stays at 1 or more, as 0 means off
+    let least = if moment.goes_dark { 0 } else { 1 };
     let scaled = (f32::from(brightness) * share).round() as u16;
     let is_dark = original[2] == 0;
-    [hue, saturation, if is_dark || brightness == 0 { 0 } else { scaled.max(1) }, 0]
+    [hue, saturation, if is_dark || brightness == 0 { 0 } else { scaled.max(least) }, 0]
 }
 
 #[derive(Clone, Copy)]
@@ -1025,6 +1033,7 @@ mod tests {
             pulse,
             presence: 1.0,
             strength: 1.0,
+            goes_dark: false,
             white_flash: false,
             strict_colors: false,
             drift: 0.0,

@@ -263,6 +263,27 @@ export function defaultLightRule(): LightRule {
   };
 }
 
+/** Where the lights are dark and where they are white, both from 0 (silence) to 1 (as loud as it gets). */
+export interface LoudnessRange {
+  dark_below: number;
+  /** At 1 they never turn white. */
+  white_above: number;
+}
+
+export const DEFAULT_LOUDNESS: LoudnessRange = { dark_below: 0.4, white_above: 0.85 };
+/** Leaves room for the colors. */
+export const SMALLEST_LOUDNESS_GAP = 0.1;
+
+/** Puts the limits in order, as loudness_range.rs does. */
+export function correctedLoudness(value: unknown): LoudnessRange {
+  const fields = typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
+  const limit = (number: unknown, lowest: number, highest: number, fallback: number) => (
+    Math.round(Math.min(highest, Math.max(lowest, typeof number === 'number' && Number.isFinite(number) ? number : fallback)) * 100) / 100
+  );
+  const dark_below = limit(fields.dark_below, 0, 1 - SMALLEST_LOUDNESS_GAP, DEFAULT_LOUDNESS.dark_below);
+  return { dark_below, white_above: limit(fields.white_above, dark_below + SMALLEST_LOUDNESS_GAP, 1, DEFAULT_LOUDNESS.white_above) };
+}
+
 export interface BeatLine {
   /** 1.5 to 12, in steps of 0.1. */
   threshold: number;
@@ -329,6 +350,9 @@ export interface MusicChoices {
   white_flash: boolean;
   note_tint: boolean;
   touch: LightTouch;
+  loudness: LoudnessRange;
+  /** The limits above are kept while this is off. */
+  use_loudness: boolean;
   rules: LightRule[];
   /** Remembered while a style plays, so that My rules can come back later. */
   use_rules: boolean;
@@ -363,6 +387,7 @@ export interface MusicSettings {
   note_tint: boolean;
   strict_colors: boolean;
   touch: LightTouch;
+  loudness: LoudnessRange | null;
   rules: LightRule[] | null;
 }
 
@@ -387,7 +412,7 @@ const DEFAULT_CHOICES: MusicChoices = {
   beat_line: null, flash_shape: null, smoothness: 0, beats_per_flash: 1,
   wave_start: 'center', wave_speed: 25, ripple_tail: 12, trail_sounds: 'volume',
   sparkle_count: 4, hit_threshold: 3.0, spectrum_bands: 16, detect: DEFAULT_DETECT,
-  drum_beats: false, white_flash: false, note_tint: false, touch: DEFAULT_TOUCH, rules: [], use_rules: false,
+  drum_beats: false, white_flash: false, note_tint: false, touch: DEFAULT_TOUCH, loudness: DEFAULT_LOUDNESS, use_loudness: false, rules: [], use_rules: false,
   kept_by_style: correctedKept(null, { beats_per_color: 1, wave_start: 'center', wave_speed: 25 }),
 };
 
@@ -699,6 +724,8 @@ export function loadChoices(): MusicChoices {
       white_flash: merged.white_flash === true,
       note_tint: merged.note_tint === true,
       touch: correctedTouch(merged.touch),
+      loudness: correctedLoudness(merged.loudness),
+      use_loudness: merged.use_loudness === true,
       rules: correctedRules(merged.rules),
       use_rules: merged.use_rules === true,
       kept_by_style: correctedKept(stored.kept_by_style, merged),
@@ -719,7 +746,7 @@ export function soundSource({ sourceKind, microphoneId }: MusicChoices): SoundSo
 export function musicSettings({
   style, combinations, combination_id, sensitivity, strength, color_reaction, beats_per_color, color_amount,
   beat_line, flash_shape, smoothness, beats_per_flash, wave_start, wave_speed, ripple_tail, trail_sounds,
-  sparkle_count, hit_threshold, spectrum_bands, detect, drum_beats, white_flash, note_tint, touch, rules, use_rules,
+  sparkle_count, hit_threshold, spectrum_bands, detect, drum_beats, white_flash, note_tint, touch, loudness, use_loudness, rules, use_rules,
 }: MusicChoices): MusicSettings {
   const chosen = chosenCombination({ combinations, combination_id });
   return {
@@ -749,6 +776,7 @@ export function musicSettings({
     // Older looks could mix in other colors
     strict_colors: true,
     touch: correctedTouch(touch),
+    loudness: use_loudness ? correctedLoudness(loudness) : null,
     rules: use_rules ? correctedRules(rules) : null,
   };
 }
@@ -789,6 +817,8 @@ export function withLook(choices: MusicChoices, { name, settings }: MusicLook): 
     white_flash: settings.white_flash === true,
     note_tint: settings.note_tint === true,
     touch: correctedTouch(settings.touch),
+    loudness: settings.loudness ? correctedLoudness(settings.loudness) : choices.loudness,
+    use_loudness: Boolean(settings.loudness),
     rules: use_rules ? lookRules : choices.rules,
     use_rules,
   };

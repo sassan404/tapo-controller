@@ -100,6 +100,7 @@ pub(super) fn built_in_looks() -> Vec<SavedMusicLook> {
                 note_tint: true,
                 strict_colors: false,
                 touch: Default::default(),
+                loudness: None,
                 rules: None,
             },
         })
@@ -135,6 +136,7 @@ fn rule_look_settings(rules: Vec<LightRule>) -> MusicSettings {
         note_tint: true,
         strict_colors: false,
         touch: Default::default(),
+        loudness: None,
         rules: Some(rules),
     }
 }
@@ -359,6 +361,7 @@ mod tests {
             note_tint: false,
             strict_colors: false,
             touch: Default::default(),
+            loudness: None,
             rules: None,
         }
     }

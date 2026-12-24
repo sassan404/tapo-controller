@@ -8,6 +8,7 @@ use super::beat_detection::{GraphStep, HitDetector, Tempo};
 use super::detect_settings::{DetectSettings, ListenSettings};
 use super::drum_detection::DrumDetector;
 use super::loudness_changes::LoudnessWatcher;
+use super::loudness_range::fixed_loudness;
 use super::note_analysis::{strongest_allowed_note, ChromaAnalyzer, ChromaStep, DetectedKey, KeyTracker, CHROMA_STEP_LENGTH, NOTE_CLARITY};
 use super::section_detection::SectionDetector;
 use super::sound_analysis::{smooth_level, SoundAnalyzer, SoundLevels, SpectrumAnalyzer, STEP_LENGTH, WINDOW_LENGTH};
@@ -73,6 +74,8 @@ pub struct LiveSound {
     pub energy: f32,
     /// How loud the left and the right channel are, from 0 to 1.
     pub sides: [f32; 2],
+    /// From 0 to 1 and not compared with the song, as `fixed_loudness` measures.
+    pub loudness: f32,
     /// Why nothing can be heard, if so.
     pub problem: String,
 }
@@ -125,6 +128,7 @@ impl Default for LiveSound {
             loud_jump: SoundHit::default(),
             energy: 0.0,
             sides: [0.0; 2],
+            loudness: 0.0,
             problem: String::new(),
         }
     }
@@ -278,6 +282,8 @@ impl SoundListener {
             sound.drums = smooth_level(sound.drums, step.drums, step_seconds);
             sound.melody = smooth_level(sound.melody, step.melody, step_seconds);
             sound.silent = step.silent;
+            let fixed = if step.silent { 0.0 } else { fixed_loudness(step.loudness.volume) };
+            sound.loudness = smooth_level(sound.loudness, fixed, step_seconds);
             step.tempo = tempo_helper.tempo(step.tempo, step.silent, f64::from(step_seconds), &settings.detect);
             sound.tempo = step.tempo;
             // Every sound above a line that the user set counts
@@ -529,6 +535,23 @@ mod tests {
         let expected: Vec<f32> = expected.filter(|&time| time > from - 0.04).collect();
         assert!(times.len() == expected.len() && times.iter().zip(&expected).all(|(time, expected)| (time - expected).abs() < 0.04),
             "{name}: {times:?} instead of {expected:?}");
+    }
+
+    #[test]
+    fn the_same_song_played_quieter_has_less_loudness_but_the_same_volume() {
+        let at_volume = |volume: f32| {
+            let music: Vec<f32> = song(4, true, true).iter().map(|sample| sample * volume).collect();
+            let (mut listener, mut sound, mut steps) = (SoundListener::new(SAMPLE_RATE), LiveSound::default(), SoundStepBuffer::default());
+            let mut loudest = (0.0f32, 0.0f32);
+            for part in music.chunks(480) {
+                listener.hear(part, &Sides { left: part, right: part }, &ListenSettings::default(), |_| Instant::now(), &mut sound, &mut steps);
+                loudest = (loudest.0.max(sound.loudness), loudest.1.max(sound.levels.volume));
+            }
+            loudest
+        };
+        let (loud, quiet) = (at_volume(1.0), at_volume(0.1));
+        assert!((loud.0 - quiet.0 - 1.0 / 3.0).abs() < 0.03, "a tenth is 20 of the 60 decibels less: {loud:?} {quiet:?}");
+        assert!((loud.1 - quiet.1).abs() < 0.05, "{loud:?} {quiet:?}");
     }
 
     #[test]

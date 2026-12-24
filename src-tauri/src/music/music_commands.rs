@@ -101,6 +101,7 @@ struct SoundEvent {
     energy: f32,
     /// Left and right.
     sides: [f32; 2],
+    loudness: f32,
     problem: String,
     /// Every analysis step since the last event, with one graph for each kind of sound.
     steps: Vec<[GraphStep; GRAPH_COUNT]>,
@@ -163,6 +164,7 @@ fn report_sound(app: AppHandle, input: Weak<SoundInput>) {
                 loud_jump_count: sound.loud_jump.count,
                 energy: sound.energy,
                 sides: sound.sides,
+                loudness: sound.loudness,
                 problem: sound.problem,
                 steps,
                 step_milliseconds,
@@ -433,6 +435,7 @@ mod tests {
             note_tint: false,
             strict_colors: false,
             touch: Default::default(),
+            loudness: None,
             rules: Some(vec![LightRule::default()]),
         }
     }

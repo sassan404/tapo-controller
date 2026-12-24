@@ -14,6 +14,7 @@ import { isChosen } from './detectPresets';
 import { ResetButton } from './FineTuneGroup';
 import { HINTS } from './musicHints';
 import { PatternPreview } from './PatternPreview';
+import { LoudnessLimits } from './LoudnessLimits';
 import { ReactFineTune } from './ReactFineTune';
 import { RuleEditor } from './RuleEditor';
 import { HeardMoment, useNotHeard } from './SoundMeter';
@@ -182,6 +183,10 @@ export function ReactSection({ choices, colors, hasOneColor, musicPlays, calming
             : <ColorChange choices={choices} onChange={onChange} />}
         </Step>
       )}
+
+      <Step title="Quiet and loud">
+        <LoudnessLimits choices={choices} onChange={onChange} />
+      </Step>
 
       <ReactFineTune choices={choices} onChange={onChange} onLightSides={onLightSides} />
     </MusicSection>

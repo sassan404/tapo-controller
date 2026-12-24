@@ -15,6 +15,7 @@ use super::color_sets::{corrected_custom_colors, CUSTOM_COLORS, RANDOM_COLORS};
 use super::note_analysis::circle_of_fifths_target;
 use super::bass_and_chords::Chord;
 use super::detect_settings::{corrected_hit_threshold, DetectSettings, ListenSettings, DEFAULT_BEAT_SENSITIVITY, DEFAULT_HIT_THRESHOLD};
+use super::loudness_range::LoudnessRange;
 use super::light_touch::{vibrate, ColorEcho, LightNotes, LightTouch};
 use super::frame::{keep_short_flashes, Frame};
 use super::frame_writer::FrameSource;
@@ -33,6 +34,10 @@ const WAKING_SECONDS: f32 = 0.3;
 /// How fast the lights go out when the music stops.
 const PAUSE_FADE_SECONDS: f32 = 0.15;
 const SETTLING_SECONDS: f32 = 2.0;
+/// How fast the lights follow a louder and a quieter moment while they go dark and white with the
+/// loudness. Slow enough not to flicker with every drum.
+const LOUDER_SECONDS: f32 = 0.12;
+const QUIETER_SECONDS: f32 = 0.4;
 /// How many times louder than the background noise music has to be, at the lowest and highest
 /// sensitivity.
 const LEAST_SENSITIVE_RATIO: f32 = 4.0;
@@ -127,6 +132,9 @@ pub struct MusicSettings {
     /// The echo of earlier colors, and vibration.
     #[serde(default)]
     pub touch: LightTouch,
+    /// `Some` makes the lights go dark in quiet moments and white in loud ones.
+    #[serde(default)]
+    pub loudness: Option<LoudnessRange>,
     /// `Some` makes the rules replace the style.
     #[serde(default)]
     pub rules: Option<Vec<LightRule>>,
@@ -168,6 +176,7 @@ impl MusicSettings {
                 _ => default_spectrum_bands(),
             },
             touch: self.touch.corrected(),
+            loudness: self.loudness.map(LoudnessRange::corrected),
             rules: self.rules.map(|rules| rules.into_iter().take(MAXIMUM_LIGHT_RULES).map(LightRule::corrected).collect()),
             ..self
         }
@@ -210,6 +219,8 @@ pub struct MusicSource {
     presence: f32,
     /// From 1 while music plays to 0 in a pause, if the lights go out then.
     pause_light: f32,
+    /// How loud it is, following the sound softly.
+    shown_loudness: f32,
     drift: f32,
     last_moment: Option<Instant>,
     silence_seconds: f32,
@@ -286,6 +297,7 @@ impl MusicSource {
             last_beat_count: 0,
             presence: 0.0,
             pause_light: 1.0,
+            shown_loudness: 0.0,
             drift: 0.0,
             last_moment: None,
             silence_seconds: SILENCE_TOLERANCE_SECONDS,
@@ -600,6 +612,7 @@ impl MusicSource {
                 pulse,
                 presence,
                 strength: settings.strength,
+                goes_dark: settings.loudness.is_some(),
                 white_flash,
                 strict_colors: settings.strict_colors,
                 drift: drift_at_until - drift_speed * seconds_before_until,
@@ -631,6 +644,11 @@ impl MusicSource {
         self.style_pulses = pulses.into();
         self.next_color_pulses = next_color_pulses;
         self.drift = drift_at_until % palette.len().max(1) as f32;
+        let follow_seconds = if sound.loudness > self.shown_loudness { LOUDER_SECONDS } else { QUIETER_SECONDS };
+        self.shown_loudness += (sound.loudness - self.shown_loudness) * (1.0 - (-elapsed / follow_seconds).exp());
+        if let Some(range) = settings.loudness {
+            range.apply(&mut colors, palette, self.shown_loudness);
+        }
         if self.pause_light < 1.0 {
             for [_, _, brightness, _] in &mut colors {
                 *brightness = (f32::from(*brightness) * self.pause_light).round() as u16;
@@ -719,6 +737,7 @@ mod tests {
             note_tint: false,
             strict_colors: false,
             touch: Default::default(),
+            loudness: None,
             rules: None,
         }
     }
@@ -864,6 +883,24 @@ mod tests {
         assert!(after_short_silence > 50, "short silence dimmed the lights to {after_short_silence}");
         let after_long_silence = brightness.last().unwrap().1;
         assert!(after_long_silence < 25, "long silence settles the lights, not {after_long_silence}");
+    }
+
+    #[test]
+    fn the_lights_go_dark_when_quiet_and_white_when_loud_only_if_the_user_wants_that() {
+        let at_loudness = |loudness: f32| move |seconds: f64, start: std::time::Instant| LiveSound { loudness, ..music(seconds, start) };
+        let last = |style, range, loudness| {
+            let chosen = MusicSettings { loudness: range, ..settings(style) };
+            frames_for(chosen, &palette(), &SoundSource::ThisComputer, 60, at_loudness(loudness)).pop().unwrap().segments
+        };
+        let range = Some(LoudnessRange { dark_below: 0.4, white_above: 0.8 });
+        for style in [MusicStyle::Pulse, MusicStyle::Level, MusicStyle::Flow] {
+            assert!(last(style, range, 0.3).iter().all(|segment| segment[2] == 0), "{style:?} is not dark");
+            assert!(last(style, range, 0.85).iter().all(|segment| segment[1] == 0 && segment[2] == 100), "{style:?} is not white");
+            assert!(last(style, range, 0.65).iter().all(|segment| segment[1] == 100), "{style:?} loses its colors");
+            let never_white = Some(LoudnessRange { dark_below: 0.4, white_above: 1.0 });
+            assert!(last(style, never_white, 1.0).iter().all(|segment| segment[1] == 100), "{style:?} is white");
+            assert_eq!(last(style, None, 0.3), last(style, None, 1.0), "{style:?} follows the loudness while it is off");
+        }
     }
 
     #[test]
